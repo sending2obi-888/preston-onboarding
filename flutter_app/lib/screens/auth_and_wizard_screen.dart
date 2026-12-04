@@ -38,7 +38,71 @@ class _AuthScreenState extends State<AuthScreen> {
   String? _outboxCode;
   final _otpCtrl = TextEditingController();
 
+  // Password Recovery controllers
+  final _forgotEmailCtrl = TextEditingController();
+  final _forgotCodeCtrl = TextEditingController();
+  final _forgotNewPwCtrl = TextEditingController();
+  final _forgotConfirmPwCtrl = TextEditingController();
+  String _resetChallengeId = '';
+  String _resetDestinationSummary = '';
+  String? _resetOutboxCode;
+
   final _svc = OnboardingService.instance;
+
+  Future<void> _requestPasswordRecovery() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final res = await _svc.requestPasswordReset(_forgotEmailCtrl.text);
+      setState(() {
+        _resetChallengeId = res['challengeId'].toString();
+        _resetDestinationSummary =
+            '${res['maskedPhone'] ?? 'your phone'} and ${res['email']}';
+        _resetOutboxCode = res['outboxVerificationCode']?.toString();
+        _forgotCodeCtrl.clear();
+        _forgotNewPwCtrl.clear();
+        _forgotConfirmPwCtrl.clear();
+        _mode = 'forgot_confirm';
+      });
+    } catch (e) {
+      setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _confirmPasswordRecovery() async {
+    if (_forgotNewPwCtrl.text.length < 8) {
+      setState(() => _error = 'New password must be at least 8 characters.');
+      return;
+    }
+    if (_forgotNewPwCtrl.text != _forgotConfirmPwCtrl.text) {
+      setState(() => _error = 'New passwords do not match.');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await _svc.confirmPasswordReset(
+        challengeId: _resetChallengeId,
+        code: _forgotCodeCtrl.text,
+        newPassword: _forgotNewPwCtrl.text,
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Password updated! Signed in.')),
+        );
+      }
+    } catch (e) {
+      setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
 
   Future<void> _submitLogin() async {
     setState(() {
@@ -225,7 +289,9 @@ class _AuthScreenState extends State<AuthScreen> {
                       ],
                     ),
                     const SizedBox(height: 18),
-                    if (_mode != 'otp')
+                    if (_mode == 'login' ||
+                        _mode == 'new_emp' ||
+                        _mode == 'admin_invite')
                       SegmentedButton<String>(
                         segments: const [
                           ButtonSegment(value: 'login', label: Text('Sign In')),
@@ -260,6 +326,8 @@ class _AuthScreenState extends State<AuthScreen> {
                     ],
                     const SizedBox(height: 18),
                     if (_mode == 'login') _buildLoginForm(),
+                    if (_mode == 'forgot_request') _buildForgotRequestForm(),
+                    if (_mode == 'forgot_confirm') _buildForgotConfirmForm(),
                     if (_mode == 'new_emp') _buildNewEmployeeForm(),
                     if (_mode == 'admin_invite') _buildAdminInviteForm(),
                     if (_mode == 'otp') _buildOtpForm(),
@@ -293,7 +361,20 @@ class _AuthScreenState extends State<AuthScreen> {
             border: OutlineInputBorder(),
           ),
         ),
-        const SizedBox(height: 16),
+        Align(
+          alignment: Alignment.centerRight,
+          child: TextButton(
+            onPressed: () {
+              setState(() {
+                _error = null;
+                _forgotEmailCtrl.text = _loginEmailCtrl.text.trim();
+                _mode = 'forgot_request';
+              });
+            },
+            child: const Text('Forgot Password?'),
+          ),
+        ),
+        const SizedBox(height: 4),
         FilledButton(
           onPressed: _busy ? null : _submitLogin,
           child: Padding(
@@ -553,6 +634,145 @@ class _AuthScreenState extends State<AuthScreen> {
                 child: const Padding(
                   padding: EdgeInsets.symmetric(vertical: 12),
                   child: Text('Verify & Sign In'),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildForgotRequestForm() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Text(
+          'Password Recovery',
+          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 4),
+        const Text(
+          'Enter your account email address. We will send a 6-digit recovery code to your registered 2FA phone via SMS and to your email.',
+          style: TextStyle(fontSize: 13, color: Colors.black54),
+        ),
+        const SizedBox(height: 14),
+        TextField(
+          controller: _forgotEmailCtrl,
+          decoration: const InputDecoration(
+            labelText: 'Registered Email Address',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 16),
+        Row(
+          children: [
+            OutlinedButton(
+              onPressed: () => setState(() {
+                _error = null;
+                _mode = 'login';
+              }),
+              child: const Text('Back'),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: FilledButton(
+                onPressed: _busy ? null : _requestPasswordRecovery,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  child: Text(_busy ? 'Sending...' : 'Send Recovery Code'),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildForgotConfirmForm() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Text(
+          'Reset Your Password',
+          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          'Enter the 6-digit recovery code sent to $_resetDestinationSummary.',
+          style: const TextStyle(fontSize: 13, color: Colors.black54),
+        ),
+        if (_resetOutboxCode != null && _resetOutboxCode!.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: const Color(0xFFDBEAFE),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  'Instant Outbox Code: $_resetOutboxCode',
+                  style: const TextStyle(
+                      fontWeight: FontWeight.w700, fontSize: 13),
+                ),
+                TextButton(
+                  onPressed: () =>
+                      setState(() => _forgotCodeCtrl.text = _resetOutboxCode!),
+                  child: const Text('Use Code'),
+                ),
+              ],
+            ),
+          ),
+        ],
+        const SizedBox(height: 14),
+        TextField(
+          controller: _forgotCodeCtrl,
+          keyboardType: TextInputType.number,
+          maxLength: 6,
+          decoration: const InputDecoration(
+            labelText: '6-Digit Recovery Code',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 10),
+        TextField(
+          controller: _forgotNewPwCtrl,
+          obscureText: true,
+          decoration: const InputDecoration(
+            labelText: 'New Password (8+ chars)',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _forgotConfirmPwCtrl,
+          obscureText: true,
+          decoration: const InputDecoration(
+            labelText: 'Confirm New Password',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 16),
+        Row(
+          children: [
+            OutlinedButton(
+              onPressed: () => setState(() {
+                _error = null;
+                _mode = 'forgot_request';
+              }),
+              child: const Text('Back'),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: FilledButton(
+                onPressed: _busy ? null : _confirmPasswordRecovery,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  child: Text(_busy ? 'Updating...' : 'Reset & Sign In'),
                 ),
               ),
             ),

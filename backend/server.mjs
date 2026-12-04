@@ -334,6 +334,64 @@ export const server = http.createServer(async (req, res) => {
       });
     }
 
+    if (pathname === '/api/auth/password-reset/request' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const cleanEmail = String(body.email || '').trim().toLowerCase();
+      if (!cleanEmail || !cleanEmail.includes('@')) {
+        return sendJson(res, 400, { error: 'Please enter your registered email address.' });
+      }
+      const rawUser = db.getUserByEmail(cleanEmail);
+      if (!rawUser) {
+        return sendJson(res, 404, { error: 'No account was found matching that email address.' });
+      }
+      if (rawUser.status === 'pending_claim' || !rawUser.password_hash) {
+        return sendJson(res, 400, {
+          error: 'This new employee account has not set an initial password yet. Select "I am a New Employee" and enter your Email + Employee Number.'
+        });
+      }
+
+      const liveSms = isLiveTwilioConfigured();
+      const otp = db.createOtpChallenge(rawUser.id, rawUser.phone, 'password_reset', liveSms);
+
+      const smsDispatch = await dispatchSms(db, {
+        toPhone: rawUser.phone || '(Phone on File)',
+        message: `Preston Automotive Onboarding: Your password recovery code is ${otp.code}. Expires in 10 minutes.`,
+        category: 'password_reset',
+        metadata: { userId: rawUser.id, email: rawUser.email }
+      });
+
+      await dispatchEmail(db, {
+        toEmail: rawUser.email,
+        subject: 'Preston Automotive Onboarding: Password Recovery Code',
+        body: `Hello ${rawUser.name},\n\nWe received a request to reset the password for your Preston Automotive Onboarding account (${rawUser.email}).\n\n• 6-Digit Recovery Code: ${otp.code}\n• Expires in: 10 minutes\n\nEnter this code on the Password Recovery screen to choose a new password. If you did not request this reset, you can safely ignore this message.\n\n— Preston Automotive Group Security`,
+        category: 'password_reset',
+        metadata: { userId: rawUser.id }
+      });
+
+      return sendJson(res, 200, {
+        ok: true,
+        challengeId: otp.challengeId,
+        email: rawUser.email,
+        maskedPhone: maskPhone(rawUser.phone),
+        deliveryStatus: smsDispatch.deliveryStatus,
+        outboxVerificationCode: smsDispatch.deliveryStatus === 'sent_live' ? undefined : otp.code
+      });
+    }
+
+    if (pathname === '/api/auth/password-reset/confirm' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      if (!body.newPassword || String(body.newPassword).length < 8) {
+        return sendJson(res, 400, { error: 'New password must be at least 8 characters long.' });
+      }
+      const verified = db.verifyOtpChallenge(body.challengeId, body.code, 'password_reset');
+      if (!verified.ok) {
+        return sendJson(res, 400, { error: verified.error });
+      }
+      const updatedUser = db.resetUserPassword(verified.userId, body.newPassword);
+      const token = db.createSession(updatedUser.id);
+      return sendJson(res, 200, { ok: true, token, user: updatedUser });
+    }
+
     if (pathname === '/api/auth/logout' && req.method === 'POST') {
       db.deleteSession(getAuthToken(req));
       return sendJson(res, 200, { ok: true });

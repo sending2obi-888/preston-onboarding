@@ -86,10 +86,51 @@
               <input type="email" id="login-email" required autocomplete="username" placeholder="sending2obi@gmail.com" />
             </div>
             <div class="form-group">
-              <label for="login-password">Password</label>
+              <div class="label-split-row">
+                <label for="login-password">Password</label>
+                <button type="button" id="btn-forgot-password" class="inline-link-btn">Forgot Password?</button>
+              </div>
               <input type="password" id="login-password" required autocomplete="current-password" placeholder="Enter your password" />
             </div>
             <button type="submit" id="btn-login-submit" class="btn btn-primary btn-block">Continue with 2FA Security</button>
+          </form>
+
+          <!-- PASSWORD RECOVERY STEP 1: REQUEST CODE -->
+          <form id="form-forgot-request" class="auth-form hidden">
+            <p class="form-helper-note">Enter your account email address. We will send a 6-digit recovery code to your registered 2FA phone number via SMS and to your email.</p>
+            <div class="form-group">
+              <label for="forgot-email-input">Registered Email Address</label>
+              <input type="email" id="forgot-email-input" required placeholder="sending2obi@gmail.com" />
+            </div>
+            <div class="form-actions-split">
+              <button type="button" id="btn-forgot-cancel" class="btn btn-secondary">Back to Sign In</button>
+              <button type="submit" id="btn-forgot-send-code" class="btn btn-primary">Send Recovery Code</button>
+            </div>
+          </form>
+
+          <!-- PASSWORD RECOVERY STEP 2: VERIFY CODE & SET NEW PASSWORD -->
+          <form id="form-forgot-confirm" class="auth-form hidden">
+            <div class="otp-header-box">
+              <strong>Reset Your Password</strong>
+              <p id="forgot-destination-text">Enter the 6-digit recovery code sent to your phone and email.</p>
+            </div>
+            <div id="forgot-outbox-preview" class="otp-preview-banner hidden"></div>
+            <div class="form-group">
+              <label for="forgot-code-input">6-Digit Recovery Code</label>
+              <input type="text" id="forgot-code-input" inputmode="numeric" maxlength="6" required class="mono-input otp-large-input" placeholder="000000" />
+            </div>
+            <div class="form-group">
+              <label for="forgot-new-password">New Password (Min. 8 characters)</label>
+              <input type="password" id="forgot-new-password" required minlength="8" placeholder="Create a new password" />
+            </div>
+            <div class="form-group">
+              <label for="forgot-confirm-password">Confirm New Password</label>
+              <input type="password" id="forgot-confirm-password" required minlength="8" placeholder="Re-enter your new password" />
+            </div>
+            <div class="form-actions-split">
+              <button type="button" id="btn-forgot-back-step1" class="btn btn-secondary">Back</button>
+              <button type="submit" id="btn-forgot-reset-submit" class="btn btn-primary">Reset &amp; Sign In</button>
+            </div>
           </form>
 
           <!-- MODE 2: NEW EMPLOYEE CLAIM (STEP 1: VERIFY EMAIL + EMP #) -->

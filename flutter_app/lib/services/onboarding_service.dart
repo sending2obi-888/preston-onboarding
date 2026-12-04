@@ -563,6 +563,83 @@ class OnboardingService extends ChangeNotifier {
     await _setSessionToken('local-session:$_pendingLocalUserId');
   }
 
+  Future<Map<String, dynamic>> requestPasswordReset(String email) async {
+    if (await checkBackendReachability()) {
+      return await _apiCall(
+        '/api/auth/password-reset/request',
+        method: 'POST',
+        body: {'email': email.trim()},
+      );
+    }
+
+    final cleanEmail = email.trim().toLowerCase();
+    final match = _localUsers.where(
+      (u) => (u['email'] as String).toLowerCase() == cleanEmail,
+    );
+    if (match.isEmpty) {
+      throw Exception('No account was found matching that email address.');
+    }
+    final u = match.first;
+    if (u['status'] == 'pending_claim' || (u['password'] as String).isEmpty) {
+      throw Exception(
+        'This new employee account has not set an initial password yet. Select "New Employee" and enter your Email + Employee Number.',
+      );
+    }
+
+    _pendingLocalOtp = (100000 + Random().nextInt(899999)).toString();
+    _pendingLocalUserId = u['id'] as String;
+    _localOutbox.insert(0, {
+      'channel': 'sms',
+      'recipient': u['phone'] ?? '',
+      'category': 'password_reset',
+      'body': 'Preston Onboarding password recovery code: $_pendingLocalOtp',
+    });
+    final rawPhone = (u['phone'] ?? '').toString();
+    final digits = rawPhone.replaceAll(RegExp(r'\D'), '');
+    final masked = digits.length >= 4
+        ? '(***) ***-${digits.substring(digits.length - 4)}'
+        : 'Phone on file';
+    return {
+      'ok': true,
+      'challengeId': 'local-reset-challenge',
+      'email': u['email'],
+      'maskedPhone': masked,
+      'outboxVerificationCode': _pendingLocalOtp,
+    };
+  }
+
+  Future<void> confirmPasswordReset({
+    required String challengeId,
+    required String code,
+    required String newPassword,
+  }) async {
+    if (newPassword.length < 8) {
+      throw Exception('New password must be at least 8 characters long.');
+    }
+    if (isOnlineBackend && challengeId != 'local-reset-challenge') {
+      final res = await _apiCall(
+        '/api/auth/password-reset/confirm',
+        method: 'POST',
+        body: {
+          'challengeId': challengeId,
+          'code': code.trim(),
+          'newPassword': newPassword,
+        },
+      );
+      await _setSessionToken(res['token'] as String);
+      return;
+    }
+
+    if (code.trim() != _pendingLocalOtp) {
+      throw Exception('Incorrect 6-digit recovery code.');
+    }
+    final idx = _localUsers.indexWhere((u) => u['id'] == _pendingLocalUserId);
+    if (idx < 0) throw Exception('Account not found.');
+    _localUsers[idx]['password'] = newPassword;
+    _saveLocalState();
+    await _setSessionToken('local-session:$_pendingLocalUserId');
+  }
+
   Future<Map<String, dynamic>> verifyNewEmployee(
       String email, String empNo) async {
     if (await checkBackendReachability()) {

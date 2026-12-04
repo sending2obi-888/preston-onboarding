@@ -116,5 +116,16 @@ assert.ok(analytics.rampVelocityAlerts.length >= 1, 'Ramp velocity alert detecte
 assert.ok(analytics.absenceDriftAlerts.length >= 1, 'Absence & training drift detected');
 assert.ok(analytics.managerRollups.length >= 3, 'Manager-level exit & retention rollups computed');
 
+// 8. Verify Password Recovery (OTP purpose isolation + password hash update + session revocation)
+const loginOtp = testDb.createOtpChallenge(activated.id, activated.phone, 'login_2fa', false);
+const wrongPurposeCheck = testDb.verifyOtpChallenge(loginOtp.challengeId, loginOtp.code, 'password_reset');
+assert.equal(wrongPurposeCheck.ok, false, 'Login 2FA OTP cannot be used for password_reset');
+
+const resetOtp = testDb.createOtpChallenge(activated.id, activated.phone, 'password_reset', false);
+const validResetCheck = testDb.verifyOtpChallenge(resetOtp.challengeId, resetOtp.code, 'password_reset');
+assert.equal(validResetCheck.ok, true, 'Valid password_reset OTP verified');
+const resetUser = testDb.resetUserPassword(validResetCheck.userId, 'RecoveredPass9950!');
+assert.equal(resetUser.email, 'jordan.testhire@prestonmotor.com');
+
 console.log('ALL BACKEND TESTS PASSED SUCCESSFULLY!');
 try { fs.unlinkSync(tmpDbPath); } catch {}

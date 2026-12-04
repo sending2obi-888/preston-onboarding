@@ -355,9 +355,12 @@ export class OnboardingDatabase {
     return { challengeId, code, expiresAt: expires.toISOString() };
   }
 
-  verifyOtpChallenge(challengeId, code) {
+  verifyOtpChallenge(challengeId, code, expectedPurpose = null) {
     const row = this.db.prepare('SELECT * FROM otp_challenges WHERE challenge_id = ?').get(challengeId);
     if (!row || row.verified) return { ok: false, error: 'Invalid or already used verification challenge.' };
+    if (expectedPurpose && row.purpose !== expectedPurpose) {
+      return { ok: false, error: 'Invalid verification challenge type.' };
+    }
     if (new Date(row.expires_at).getTime() < Date.now()) {
       return { ok: false, error: 'Verification code expired. Please request a new code.' };
     }
@@ -365,7 +368,20 @@ export class OnboardingDatabase {
       return { ok: false, error: 'Incorrect 6-digit verification code.' };
     }
     this.db.prepare('UPDATE otp_challenges SET verified = 1 WHERE challenge_id = ?').run(challengeId);
-    return { ok: true, userId: row.user_id, phone: row.phone };
+    return { ok: true, userId: row.user_id, phone: row.phone, purpose: row.purpose };
+  }
+
+  resetUserPassword(userId, newPassword) {
+    if (!newPassword || String(newPassword).length < 8) {
+      throw new Error('New password must be at least 8 characters long.');
+    }
+    const rawUser = this.getUserById(userId);
+    if (!rawUser) throw new Error('Account not found.');
+    const now = new Date().toISOString();
+    this.db.prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?')
+      .run(hashPassword(newPassword), now, userId);
+    this.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+    return this.sanitizeUser(this.getUserById(userId));
   }
 
   createPreRegisteredEmployee({

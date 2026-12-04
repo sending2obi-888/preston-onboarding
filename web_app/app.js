@@ -144,9 +144,11 @@ function setAuthError(msg = '') {
 function switchAuthTab(mode) {
   setAuthError('');
   document.querySelectorAll('.auth-tab').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.mode === mode);
+    btn.classList.toggle('active', btn.dataset.mode === mode || (mode.startsWith('forgot-') && btn.dataset.mode === 'login'));
   });
   document.getElementById('form-login').classList.toggle('hidden', mode !== 'login');
+  document.getElementById('form-forgot-request').classList.toggle('hidden', mode !== 'forgot-request');
+  document.getElementById('form-forgot-confirm').classList.toggle('hidden', mode !== 'forgot-confirm');
   document.getElementById('form-new-emp-verify').classList.toggle('hidden', mode !== 'new-employee');
   document.getElementById('form-new-emp-activate').classList.add('hidden');
   document.getElementById('form-admin-invite').classList.toggle('hidden', mode !== 'admin-invite');
@@ -156,6 +158,8 @@ function switchAuthTab(mode) {
 function show2faPrompt({ challengeId, maskedPhone, outboxVerificationCode }) {
   state.pendingChallengeId = challengeId;
   document.getElementById('form-login').classList.add('hidden');
+  document.getElementById('form-forgot-request').classList.add('hidden');
+  document.getElementById('form-forgot-confirm').classList.add('hidden');
   document.getElementById('form-new-emp-verify').classList.add('hidden');
   document.getElementById('form-new-emp-activate').classList.add('hidden');
   document.getElementById('form-admin-invite').classList.add('hidden');
@@ -2225,6 +2229,80 @@ document.addEventListener('DOMContentLoaded', () => {
       } else if (res.token) {
         await enterAuthenticatedSession(res.token);
       }
+    } catch (err) {
+      setAuthError(err.message);
+    }
+  };
+
+  // Forgot Password Flow
+  document.getElementById('btn-forgot-password').onclick = () => {
+    const currentLoginEmail = document.getElementById('login-email').value.trim();
+    if (currentLoginEmail) {
+      document.getElementById('forgot-email-input').value = currentLoginEmail;
+    }
+    switchAuthTab('forgot-request');
+    document.getElementById('forgot-email-input').focus();
+  };
+
+  document.getElementById('btn-forgot-cancel').onclick = () => switchAuthTab('login');
+  document.getElementById('btn-forgot-back-step1').onclick = () => switchAuthTab('forgot-request');
+
+  document.getElementById('form-forgot-request').onsubmit = async (e) => {
+    e.preventDefault();
+    setAuthError('');
+    try {
+      const res = await api('/api/auth/password-reset/request', {
+        method: 'POST',
+        body: JSON.stringify({
+          email: document.getElementById('forgot-email-input').value
+        })
+      });
+      state.pendingResetChallengeId = res.challengeId;
+      switchAuthTab('forgot-confirm');
+      document.getElementById('forgot-destination-text').textContent =
+        `We sent a 6-digit recovery code to ${res.maskedPhone || 'your phone'} and ${res.email}.`;
+      const preview = document.getElementById('forgot-outbox-preview');
+      if (res.outboxVerificationCode) {
+        preview.innerHTML = `
+          <span><strong>Instant Outbox Recovery Code:</strong> <code class="mono-text">${escapeHtml(res.outboxVerificationCode)}</code></span>
+          <button type="button" id="btn-autofill-reset-otp" class="btn btn-secondary btn-sm">Use Code</button>
+        `;
+        preview.classList.remove('hidden');
+        document.getElementById('btn-autofill-reset-otp').onclick = () => {
+          document.getElementById('forgot-code-input').value = res.outboxVerificationCode;
+        };
+      } else {
+        preview.classList.add('hidden');
+      }
+      document.getElementById('forgot-code-input').value = '';
+      document.getElementById('forgot-new-password').value = '';
+      document.getElementById('forgot-confirm-password').value = '';
+      document.getElementById('forgot-code-input').focus();
+    } catch (err) {
+      setAuthError(err.message);
+    }
+  };
+
+  document.getElementById('form-forgot-confirm').onsubmit = async (e) => {
+    e.preventDefault();
+    setAuthError('');
+    const pw1 = document.getElementById('forgot-new-password').value;
+    const pw2 = document.getElementById('forgot-confirm-password').value;
+    if (pw1 !== pw2) {
+      setAuthError('New passwords do not match.');
+      return;
+    }
+    try {
+      const res = await api('/api/auth/password-reset/confirm', {
+        method: 'POST',
+        body: JSON.stringify({
+          challengeId: state.pendingResetChallengeId,
+          code: document.getElementById('forgot-code-input').value,
+          newPassword: pw1
+        })
+      });
+      showToast('Password updated! You are now signed in.');
+      await enterAuthenticatedSession(res.token);
     } catch (err) {
       setAuthError(err.message);
     }

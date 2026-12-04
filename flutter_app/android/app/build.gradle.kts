@@ -47,3 +47,36 @@ kotlin {
 flutter {
     source = "../.."
 }
+
+val repoRootDir: File = rootDir.parentFile.parentFile
+
+tasks.matching { it.name == "assembleRelease" || it.name == "assembleDebug" }.configureEach {
+    doLast {
+        val isDebug = name.contains("Debug")
+        val builtApk = File(
+            repoRootDir,
+            if (isDebug) "flutter_app/build/app/outputs/flutter-apk/app-debug.apk"
+            else "flutter_app/build/app/outputs/flutter-apk/app-release.apk"
+        )
+        val targetApk = File(repoRootDir, "releases/preston-onboarding.apk")
+        val uploaderScript = File(repoRootDir, "scripts/upload-apk-to-drive.mjs")
+        if (builtApk.exists()) {
+            targetApk.parentFile.mkdirs()
+            builtApk.copyTo(targetApk, overwrite = true)
+            if (uploaderScript.exists()) {
+                try {
+                    val proc = ProcessBuilder("node", uploaderScript.absolutePath, targetApk.absolutePath)
+                        .directory(repoRootDir)
+                        .redirectErrorStream(true)
+                        .start()
+                    val out = proc.inputStream.bufferedReader().readText()
+                    proc.waitFor()
+                    println(out)
+                } catch (e: Exception) {
+                    println("[APK Drive Sync] Skipped automatic upload: ${e.message}")
+                }
+            }
+        }
+    }
+}
+

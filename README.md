@@ -84,10 +84,15 @@ Open `http://localhost:8080` (and `http://localhost:8080/flutter/` for the Flutt
 
 *(Until live Twilio SMS credentials are entered in Admin -> Gateways, 6-digit SMS 2FA codes appear immediately in the Instant Outbox banner and Admin Outbox log for zero-friction testing.)*
 
-### 3. Build Flutter Web & Android APK
+### 3. Build Flutter Web & Android APK (with Automatic Google Drive Sync)
+
+Every Android APK build (`assembleRelease` / `assembleDebug` or `./scripts/build-and-upload-apk.sh`) automatically copies the built APK to `releases/preston-onboarding.apk` and uploads it to Google Drive (`Preston Onboarding/preston-onboarding.apk` in-place + timestamped archive in `Preston Onboarding/APK Releases/`):
 
 ```bash
-cd flutter_app
-flutter build web --release --base-href /flutter/
-flutter build apk --release
+# Build & auto-upload Android APK to Google Drive
+./scripts/build-and-upload-apk.sh
+
+# Or build both Flutter Web + Android APK + sync to Google Drive
+./scripts/build-releases.sh
 ```
+

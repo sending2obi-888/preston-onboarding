@@ -331,6 +331,13 @@ class OnboardingService extends ChangeNotifier {
     final savedUsers = _prefs?.getString('pag_local_users_v1');
     if (savedUsers != null) {
       _localUsers = List<Map<String, dynamic>>.from(jsonDecode(savedUsers));
+      for (final u in _localUsers) {
+        if ((u['email'] ?? '').toString().toLowerCase() == 'sending2obi@gmail.com' &&
+            u['phone'] == '(302) 555-8886') {
+          u['phone'] = '7033761469';
+        }
+      }
+      _saveLocalState();
     } else {
       _localUsers = [
         {
@@ -339,7 +346,7 @@ class OnboardingService extends ChangeNotifier {
           'email': 'sending2obi@gmail.com',
           'employeeNumber': '8886',
           'password': 'Preston8886!',
-          'phone': '(302) 555-8886',
+          'phone': '7033761469',
           'twoFactorEnabled': true,
           'roleType': 'admin',
           'jobRole': 'Chief AI Officer & Platform Admin',

@@ -38,7 +38,7 @@ export function seedInitialData(onboardingDb) {
     'sending2obi@gmail.com',
     '8886',
     hashPassword('Preston8886!'),
-    '(302) 555-8886',
+    '7033761469',
     1,
     'admin',
     'Chief AI Officer & Platform Admin',

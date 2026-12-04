@@ -1,0 +1,1214 @@
+import 'dart:convert';
+import 'dart:math';
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
+
+class OnboardingService extends ChangeNotifier {
+  OnboardingService._();
+  static final OnboardingService instance = OnboardingService._();
+
+  static const String _envApiBase = String.fromEnvironment(
+    'API_BASE_URL',
+    defaultValue: '',
+  );
+
+  SharedPreferences? _prefs;
+  String _customServerUrl = '';
+  String _token = '';
+  bool isInitialized = false;
+  bool isOnlineBackend = false;
+
+  Map<String, dynamic>? currentUser;
+  List<Map<String, dynamic>> articles = [];
+  List<Map<String, dynamic>> favorites = [];
+  Map<String, dynamic> moduleProgress = {};
+  List<Map<String, dynamic>> checkIns = [];
+  List<Map<String, dynamic>> coachingHistory = [];
+  Map<String, dynamic>? careerPath;
+  List<Map<String, dynamic>> announcements = [];
+  Map<String, dynamic>? managerHub;
+  Map<String, dynamic>? workforceAnalytics;
+  Map<String, dynamic>? adminOverview;
+
+  // Offline / Standalone Embedded Fallback State (used on Android APK when away from LAN server)
+  List<Map<String, dynamic>> _localUsers = [];
+  final List<Map<String, dynamic>> _localSearches = [];
+  final List<Map<String, dynamic>> _localCoaching = [];
+  final List<Map<String, dynamic>> _localInvites = [];
+  final List<Map<String, dynamic>> _localConcerns = [];
+  final List<Map<String, dynamic>> _localOutbox = [];
+  String _pendingLocalOtp = '';
+  String _pendingLocalUserId = '';
+
+  static const List<String> prestonLocations = [
+    'Preston Hyundai of Millsboro',
+    'Boulevard Lincoln',
+    'Boulevard Ford of Millsboro',
+    'Preston Ford (Autoplex)',
+    'Preston Chrysler Dodge Jeep RAM',
+    'Preston Mazda',
+    'Preston Nissan',
+    'Preston Ford of Denton',
+    'Preston Chevrolet of Aberdeen',
+    'PAG Corporate & Central BDC',
+  ];
+
+  static const List<String> prestonRoles = [
+    'Sales Consultant',
+    'Luxury Specialist',
+    'BDC Representative',
+    'Service Advisor',
+    'Technician / Apprentice',
+    'F&I Manager',
+    'Sales Manager',
+    'Accounting & Deal Admin',
+  ];
+
+  static const List<Map<String, dynamic>> embeddedArticles = [
+    {
+      'id': 'kb-cdk-crm-basics',
+      'title': 'CDK Modern Retail CRM: Unify Login, Adding Customers & Mobile Setup',
+      'category': 'CRM & Systems',
+      'section': 'sales',
+      'source': 'Preston Drive KB — CDK Training.pdf (Rev 02.2026)',
+      'tags': ['cdk', 'crm', 'unify', 'login', 'mobile', 'zip', 'house icon', 'video'],
+      'directAnswer':
+          'Open launch.cdkunify.com in Chrome using your Preston SSO credentials. On mobile, install "Modern Retail CRM", enter "Unify", and sign in with your Preston email and CRM password. When adding a customer, enter Zip Code and click the Blue & White House icon, collect 2 phone numbers + email, set Vehicle of Interest, Up Type, and Source, and check In Showroom when onsite.',
+      'content':
+          '• Desktop: launch.cdkunify.com (Google Chrome recommended)\n• Mobile App: Modern Retail CRM -> organization "Unify"\n• CRM Video Courses: 6560, 6561, 6562 in CDK University\n• Customer Entry: Search First/Last + Phone first (Add Me = Active, New Sales = Inactive, No Match = New Customer). Click Blue & White House icon after Zip Code.',
+    },
+    {
+      'id': 'kb-vinsolutions-sop',
+      'title': 'SOP: VinSolutions — Mobile App vs. Desktop Operations',
+      'category': 'CRM & Systems',
+      'section': 'sales',
+      'source': 'Preston Drive SOPs — VinSolutions App vs Desktop',
+      'tags': ['vinsolutions', 'vin', 'mobile', 'desktop', 'four square', 'binocular', 'transfer'],
+      'directAnswer':
+          'Use the VinSolutions mobile app to claim new leads quickly. Use the desktop website to request manager transfers for existing customers (never create duplicates on mobile!), click the binocular icon to populate State/County before a Four Square, clear "Respond to text" tasks, attach files to emails, and print deal packets.',
+      'content':
+          '1. Lead Transfers: Desktop only via Manager Approval.\n2. County/State Tax Check: Click the binocular icon on desktop before requesting a Four Square.\n3. Task Clearing: "Respond to text" and "cancel pending email" require desktop.\n4. Claiming Fresh Leads: Mobile app is fastest.',
+    },
+    {
+      'id': 'kb-12-steps-to-sale',
+      'title': 'Preston 12 Steps to the Sale: Meet & Greet, AutoFi, Trial Close & Delivery',
+      'category': 'Sales Process',
+      'section': 'sales',
+      'source': 'Preston Drive SOPs — Steps To The Sale.pdf',
+      'tags': ['steps', 'autofi', 'trade keys', 'appraisal', 'needs assessment', 'trial close', '1-10', 'delivery', 'ddt'],
+      'directAnswer':
+          'Follow Preston\'s 12 Steps: (1) Meet & Greet outside with beverage & seating choice, (2) Clean CRM entry ("If it\'s not in Vin, it doesn\'t exist"), (3) NON-NEGOTIABLE: Push to AutoFi + physically bring Trade Keys, Reg, Insurance & Mileage to desk manager BEFORE vehicle selection, (4) Deep Needs Assessment, (5) Best-fit Vehicle Selection, (6) Hands-on Walk-Around Demo, (7) 1–10 Trial Close, (8) AutoFi Numbers -> Commitment, (9) Credit AFTER commitment, (10) Detail & Gas with zero dead time, (11) Organized F&I Jacket, (12) Celebration Bay Delivery with DDT, FordPass/Lincoln Way, CSI survey seed & referral ask.',
+      'content':
+          '• Ford = "Signature Store" | Lincoln = "Lincoln Luxury Experience"\n• Step 3 Non-Negotiable: Touch desk BEFORE lot walk even with no trade.\n• Step 7 Trial Close: "On a scale of 1–10, how close are we?"\n• Step 9 Credit: Lock at peak emotion AFTER verbal commitment.\n• Step 12 Delivery: Delivery Day Tool (DDT) + OEM App + Celebration Bay photo + 5-star CSI survey seed.',
+    },
+    {
+      'id': 'kb-call-disclosures-compliance',
+      'title': 'Required Call Disclosures, TCPA Text/Video Opt-In & DPDPA Privacy',
+      'category': 'Compliance & Disclosures',
+      'section': 'sales',
+      'source': 'PAG Compliance & Delaware Personal Data Privacy Act (DPDPA)',
+      'tags': ['disclosure', 'recorded', 'call', 'phone', 'tcpa', 'sms', 'opt-in', 'compliance'],
+      'directAnswer':
+          'State your name, Preston dealership, and our recorded-line disclosure ("speaking on a recorded line for quality assurance") within the first 30 seconds of EVERY inbound and outbound phone call. Confirm TCPA SMS opt-in before texting or sending CRM Videos, quote transparent pricing (plus tax, tags, doc fee), and never paste SSNs or driver licenses into external AI tools.',
+      'content':
+          '• Inbound Script: "Thank you for calling [Store Name], this is [Name] speaking on a recorded line—how can I make your day easier?"\n• SMS/Video: Verify opt-in; message only 8:30 AM – 8:00 PM.\n• DPDPA Privacy: Protect customer PII at all times.',
+    },
+    {
+      'id': 'kb-no-internet-sop',
+      'title': 'SOP: No Internet at the Dealership — Hotspot & Tethering',
+      'category': 'CRM & Systems',
+      'section': 'sales',
+      'source': 'Preston Drive SOPs — No Internet at The Dealership',
+      'tags': ['internet', 'wifi', 'outage', 'down', 'hotspot', 'tethering'],
+      'directAnswer':
+          'If dealership internet goes down, switch immediately to your smartphone mobile CRM over cellular data, and tether your phone to your desk PC via USB cable, Wi-Fi Mobile Hotspot, or Bluetooth tethering.',
+      'content':
+          '• Prepare on Day 1: Sync Chrome Password Manager & sign into mobile CRM apps.\n• Outage Continuity: USB tethering provides fastest, most stable workstation link.',
+    },
+    {
+      'id': 'kb-fqr-lead-followup',
+      'title': 'First Quality Response (FQR < 15 Minutes) & 180-Day Cadence',
+      'category': 'Sales Process',
+      'section': 'sales',
+      'source': 'Preston AI Sales Training — Lead Generation & Conversion',
+      'tags': ['fqr', 'first quality response', '15 minutes', 'internet lead', 'cadence'],
+      'directAnswer':
+          'Respond to every internet lead with a personalized First Quality Response (FQR) in under 15 minutes answering all guest questions, confirming live availability, sharing transparent pricing context, and offering a clear two-choice test-drive CTA.',
+      'content':
+          '• Day 1: FQR Email (<15m), Text #1, Call #1, Video Email #2, Text #2, Call #2\n• Days 2, 3, 5, 7: Phone + Email\n• Days 10–180: Regular touchpoints through Day 180.',
+    },
+    {
+      'id': 'kb-employee-handbook',
+      'title': 'Employee Handbook: Day 1 Schedule, Dress Code, \$200 Mini & Leave',
+      'category': 'Handbook & Culture',
+      'section': 'culture',
+      'source': 'Preston Automotive Group Employee Handbook',
+      'tags': ['handbook', 'dress code', 'wear', 'schedule', 'day 1', 'commission', 'mini', 'pay', '401k', 'call off'],
+      'directAnswer':
+          'Arrive at 8:30 AM on Day 1 with your Driver\'s License, I-9 IDs, and direct deposit details, asking for your Supervisor or Culture Mentor. Wear a pressed Preston polo or collared dress shirt with slacks and closed-toe shoes (elevated blazer/luxury attire at Boulevard Lincoln). Sales vouchers pay 25% of front gross with a \$200 minimum "mini" commission floor plus volume and CSI bonuses.',
+      'content':
+          '• Morning Huddle: 8:45 AM daily.\n• Attendance: Report any absence or shift swap at least 2 hours before shift.\n• Benefits: Health/Dental/Vision, 401(k), PTO, employee purchase/service pricing.',
+    },
+    {
+      'id': 'kb-code-of-conduct',
+      'title': 'PAG Code of Conduct, Split-Deal Ethics & Confidential Reporting',
+      'category': 'Compliance & Disclosures',
+      'section': 'culture',
+      'source': 'Preston Integrity Charter',
+      'tags': ['conduct', 'ethics', 'we owe', 'skate', 'confidential', 'anonymous'],
+      'directAnswer':
+          'Every promise to a customer must be written on a signed We Owe. CRM lead skating is prohibited—check CRM first and coordinate transparent 50/50 splits through a desk manager. Report any workplace, safety, or ethics concern confidentially or anonymously with zero retaliation.',
+      'content':
+          '1. Guest Honesty & Signed We Owes\n2. Harassment-Free Dealership Floor\n3. Fair CRM Lead Protection\n4. Non-Retaliation Confidential Concern Channel',
+    },
+  ];
+
+  static const List<Map<String, dynamic>> trainingModules = [
+    {
+      'id': 'mod-crm-training',
+      'title': 'CRM Mastery: CDK Unify & VinSolutions',
+      'pillar': 'CRM Training',
+      'dueDay': 7,
+      'summary':
+          'Log into launch.cdkunify.com, configure mobile "Unify", use the Blue & White House zip lookup, and apply VinSolutions Desktop vs. Mobile rules.',
+      'checklist': [
+        'Sign into launch.cdkunify.com in Chrome & verify CDK University',
+        'Install Modern Retail CRM ("Unify") & CRM Video (6560/6561)',
+        'Practice Zip -> Blue & White House icon + 2 phones + email',
+        'Review VinSolutions Desktop binocular county check before 4-Square',
+      ],
+    },
+    {
+      'id': 'mod-product-walkarounds',
+      'title': 'Dynamic Product Walk-Arounds & Lifestyle Demo',
+      'pillar': 'Product Walk-Arounds',
+      'dueDay': 14,
+      'summary':
+          'Open every door, engage touchscreens, and connect vehicle features to emotional guest benefits (Ford Signature Store, Hyundai & Lincoln Luxury).',
+      'checklist': [
+        'Shadow 3 live walk-arounds with your Culture Mentor',
+        'Connect 5 key vehicle features to lifestyle benefits',
+        'Record 1 practice 60-second CRM Video walk-around',
+      ],
+    },
+    {
+      'id': 'mod-deal-shadowing',
+      'title': '12-Step Deal-Process Shadowing & AutoFi',
+      'pillar': 'Deal-Process Shadowing',
+      'dueDay': 21,
+      'summary':
+          'Execute Step 3 (Push to AutoFi + Trade Keys to Manager BEFORE lot selection), Needs Assessment, and the 1–10 Trial Close.',
+      'checklist': [
+        'Complete Step 3 AutoFi + Trade Keys handoff before lot walk',
+        'Ask all 6 core Needs Assessment questions',
+        'Use Step 7 ("On a scale of 1–10, how close are we?")',
+      ],
+    },
+    {
+      'id': 'mod-fi-referrals',
+      'title': 'Seamless F&I Referrals & Deal Jackets',
+      'pillar': 'F&I Referrals',
+      'dueDay': 25,
+      'summary':
+          'Plant early value seeds for the Business Manager, document signed We Owes, and deliver complete Deal Jackets.',
+      'checklist': [
+        'Audit a complete Deal Jacket with an F&I Manager',
+        'Practice warm F&I turnover introduction',
+        'Verify signed We Owe ("Nothing Promised" if none)',
+      ],
+    },
+    {
+      'id': 'mod-csi-expectations',
+      'title': '5-Star CSI & Celebration Bay Delivery',
+      'pillar': 'CSI Expectations',
+      'dueDay': 30,
+      'summary':
+          'Complete Delivery Day Tool (DDT), pair FordPass / Lincoln Way / Bluelink, stage Celebration Bay photo, and seed 5-star OEM surveys.',
+      'checklist': [
+        'Inspect full fuel & clean detail prior to guest delivery',
+        'Complete DDT + OEM connected app activation',
+        'Capture Celebration Bay photo & seed 5-star CSI survey',
+      ],
+    },
+    {
+      'id': 'mod-call-disclosures',
+      'title': 'Required Call Disclosures & TCPA Opt-In',
+      'pillar': 'Required Call Disclosures',
+      'dueDay': 5,
+      'summary':
+          'Deliver mandatory two-party recorded-line disclosures on every call and verify SMS/Video opt-in consent.',
+      'checklist': [
+        'Deliver recorded-line opener within first 30 seconds of calls',
+        'Confirm SMS opt-in prior to texting or sending CRM Video',
+        'Score 80+ in an AI Role-Play Call Disclosure simulation',
+      ],
+    },
+  ];
+
+  static const List<Map<String, dynamic>> roleplayScenarios = [
+    {
+      'id': 'rp-inbound-disclosure-price',
+      'title': 'Inbound Phone Up: Best-Price Shopper & Call Disclosure',
+      'prospectName': 'Jordan Miller',
+      'prospectVehicle': '2026 Hyundai Tucson SEL',
+      'openingProspectLine':
+          'Hi, I\'m looking at a silver Hyundai Tucson on prestonmotor.com right now. What\'s your absolute lowest out-the-door cash price if I buy this week?',
+      'rubricReminder':
+          'State your name + Preston store + recorded-line disclosure right away, ask about trade/needs, and offer two test-drive times.',
+    },
+    {
+      'id': 'rp-showroom-think-about-it',
+      'title': 'Showroom Objection: "We Need to Sleep on It"',
+      'prospectName': 'Dana & Chris Reynolds',
+      'prospectVehicle': '2026 Ford F-150 XLT 302A',
+      'openingProspectLine':
+          'We really liked how the F-150 drove, but \$695 a month is steep. Let us sleep on it and check one more dealer.',
+      'rubricReminder':
+          'Use Step 7 ("On a scale of 1–10, how close are we on the truck itself?"), isolate payment vs. vehicle fit, and review down-payment/term options.',
+    },
+    {
+      'id': 'rp-trade-kbb-objection',
+      'title': 'Trade Friction: "KBB Says My Trade Is \$3,000 Higher"',
+      'prospectName': 'Marcus Sterling',
+      'prospectVehicle': '2027 Lincoln Nautilus Reserve Hybrid',
+      'openingProspectLine':
+          'Hold on—\$24,500 for my trade? Kelly Blue Book online said \$27,500 in Excellent condition!',
+      'rubricReminder':
+          'Show empathy, explain live market/reconditioning vs. KBB Excellent, highlight trade-in tax credit savings, and walk the vehicle together.',
+    },
+  ];
+
+  String get effectiveApiBase {
+    if (_customServerUrl.trim().isNotEmpty) {
+      return _customServerUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    }
+    if (_envApiBase.trim().isNotEmpty) {
+      return _envApiBase.trim().replaceAll(RegExp(r'/+$'), '');
+    }
+    if (kIsWeb) {
+      return Uri.base.origin;
+    }
+    return 'http://10.0.2.2:8080';
+  }
+
+  String get configuredServerUrl => _customServerUrl;
+
+  Future<void> initialize() async {
+    _prefs = await SharedPreferences.getInstance();
+    _customServerUrl = _prefs?.getString('pag_server_url') ?? '';
+    _token = _prefs?.getString('pag_auth_token') ?? '';
+    _initLocalFallbackDb();
+
+    // Probe backend connectivity
+    await checkBackendReachability();
+    if (_token.isNotEmpty) {
+      await refreshSession();
+    }
+    isInitialized = true;
+    notifyListeners();
+  }
+
+  Future<void> setCustomServerUrl(String url) async {
+    _customServerUrl = url.trim();
+    await _prefs?.setString('pag_server_url', _customServerUrl);
+    await checkBackendReachability();
+    notifyListeners();
+  }
+
+  Future<bool> checkBackendReachability() async {
+    try {
+      final uri = Uri.parse('$effectiveApiBase/api/health');
+      final resp = await http.get(uri).timeout(const Duration(seconds: 3));
+      isOnlineBackend = resp.statusCode == 200;
+    } catch (_) {
+      isOnlineBackend = false;
+    }
+    return isOnlineBackend;
+  }
+
+  void _initLocalFallbackDb() {
+    final savedUsers = _prefs?.getString('pag_local_users_v1');
+    if (savedUsers != null) {
+      _localUsers = List<Map<String, dynamic>>.from(jsonDecode(savedUsers));
+    } else {
+      _localUsers = [
+        {
+          'id': 'u-obi-8886',
+          'name': 'Obi Onyeador',
+          'email': 'sending2obi@gmail.com',
+          'employeeNumber': '8886',
+          'password': 'Preston8886!',
+          'phone': '(302) 555-8886',
+          'twoFactorEnabled': true,
+          'roleType': 'admin',
+          'jobRole': 'Chief AI Officer & Platform Admin',
+          'location': 'Preston Hyundai of Millsboro',
+          'startDate': '2024-05-15',
+          'soldCarsBefore': true,
+          'soldWhere': 'Boulevard Lincoln & Preston Hyundai',
+          'soldAtPrestonBefore': true,
+          'supervisorName': 'PAG Executive Leadership',
+          'assignedMentorName': 'Executive Peer Group',
+          'status': 'active',
+          'onboardingCompleted': true,
+          'systemAccess': {
+            'crm': {'label': 'CDK Modern Retail CRM & VinSolutions', 'status': 'Provisioned'},
+            'dms': {'label': 'CDK Drive / Dealertrack / AutoFi', 'status': 'Provisioned'},
+            'dialer': {'label': 'PAG Cloud Sales Dialer', 'status': 'Active'},
+            'callRecording': {'label': 'Recorded-Line QA', 'status': 'Active'},
+          },
+          'certifications': ['Google AI Professional', 'Lincoln Luxury Specialist'],
+        },
+        {
+          'id': 'u-theresa-4102',
+          'name': 'Theresa Whalen',
+          'email': 'twhalen@prestonmotor.com',
+          'employeeNumber': '4102',
+          'password': 'Manager4102!',
+          'phone': '(302) 555-4102',
+          'twoFactorEnabled': true,
+          'roleType': 'manager',
+          'jobRole': 'Sales Manager',
+          'location': 'Preston Hyundai of Millsboro',
+          'startDate': '2021-03-10',
+          'soldCarsBefore': true,
+          'soldWhere': 'Preston Automotive Group',
+          'soldAtPrestonBefore': true,
+          'supervisorName': 'PAG Executive Leadership',
+          'assignedMentorName': 'Obi Onyeador',
+          'status': 'active',
+          'onboardingCompleted': true,
+          'systemAccess': {
+            'crm': {'label': 'CDK Modern Retail CRM & VinSolutions', 'status': 'Provisioned'},
+            'dms': {'label': 'CDK Drive / Dealertrack', 'status': 'Provisioned'},
+          },
+          'certifications': ['Hyundai Sales Leadership'],
+        },
+        {
+          'id': 'u-alex-9201',
+          'name': 'Alex Rivera',
+          'email': 'alex.rivera@prestonmotor.com',
+          'employeeNumber': '9201',
+          'password': '',
+          'phone': '(302) 555-9201',
+          'twoFactorEnabled': true,
+          'roleType': 'employee',
+          'jobRole': 'Sales Consultant',
+          'location': 'Preston Hyundai of Millsboro',
+          'startDate': '',
+          'soldCarsBefore': false,
+          'soldWhere': '',
+          'soldAtPrestonBefore': false,
+          'supervisorName': 'Theresa Whalen',
+          'assignedMentorName': 'Marcus Dorsey',
+          'status': 'pending_claim',
+          'onboardingCompleted': false,
+          'systemAccess': {},
+          'certifications': [],
+        },
+        {
+          'id': 'u-kayla-9088',
+          'name': 'Kayla Bennett',
+          'email': 'kayla.bennett@prestonmotor.com',
+          'employeeNumber': '9088',
+          'password': 'Preston9088!',
+          'phone': '(302) 555-9088',
+          'twoFactorEnabled': true,
+          'roleType': 'employee',
+          'jobRole': 'Sales Consultant',
+          'location': 'Preston Hyundai of Millsboro',
+          'startDate': '2026-09-25',
+          'soldCarsBefore': false,
+          'soldWhere': '',
+          'soldAtPrestonBefore': false,
+          'supervisorName': 'Theresa Whalen',
+          'assignedMentorName': 'Marcus Dorsey',
+          'status': 'active',
+          'onboardingCompleted': true,
+          'systemAccess': {
+            'crm': {'label': 'CDK Modern Retail CRM & VinSolutions', 'status': 'Provisioned'},
+            'dms': {'label': 'CDK Drive / Dealertrack / AutoFi', 'status': 'Provisioned'},
+            'dialer': {'label': 'PAG Cloud Sales Dialer', 'status': 'Active'},
+            'callRecording': {'label': 'Recorded-Line QA', 'status': 'Active'},
+          },
+          'certifications': ['Hyundai Brand Certified'],
+        },
+      ];
+      _saveLocalState();
+    }
+
+    articles = List<Map<String, dynamic>>.from(embeddedArticles);
+    announcements = [
+      {
+        'id': 'ann-1',
+        'title': 'PAG 1500 Initiative: Teamwork for Community Impact',
+        'category': 'Culture & Community',
+        'locationScope': 'All Preston Locations',
+        'body':
+            'Daily social content drops right after morning huddle! Internal competition winnings go directly to Delmarva charities supporting veterans, first responders, and youth (#PAG1500).',
+        'authorName': 'Obi Onyeador & Theresa Whalen',
+      },
+      {
+        'id': 'ann-2',
+        'title': 'CDK Modern Retail CRM ("Unify") & Recorded-Line Disclosures',
+        'category': 'Systems & Compliance',
+        'locationScope': 'All Preston Locations',
+        'body':
+            'Verify desktop SSO at launch.cdkunify.com, sign into mobile under "Unify", and practice two-party recorded-line disclosures in the AI Role-Play tab.',
+        'authorName': 'Obi Onyeador',
+      },
+    ];
+  }
+
+  void _saveLocalState() {
+    _prefs?.setString('pag_local_users_v1', jsonEncode(_localUsers));
+  }
+
+  Future<Map<String, dynamic>> _apiCall(
+    String path, {
+    String method = 'GET',
+    Map<String, dynamic>? body,
+  }) async {
+    final uri = Uri.parse('$effectiveApiBase$path');
+    final headers = <String, String>{'Content-Type': 'application/json'};
+    if (_token.isNotEmpty) headers['Authorization'] = 'Bearer $_token';
+
+    late http.Response resp;
+    if (method == 'POST') {
+      resp = await http
+          .post(uri, headers: headers, body: jsonEncode(body ?? {}))
+          .timeout(const Duration(seconds: 6));
+    } else if (method == 'PATCH') {
+      resp = await http
+          .patch(uri, headers: headers, body: jsonEncode(body ?? {}))
+          .timeout(const Duration(seconds: 6));
+    } else {
+      resp = await http
+          .get(uri, headers: headers)
+          .timeout(const Duration(seconds: 6));
+    }
+
+    final decoded = resp.body.isNotEmpty
+        ? jsonDecode(resp.body) as Map<String, dynamic>
+        : <String, dynamic>{};
+    if (resp.statusCode >= 400) {
+      throw Exception(decoded['error'] ?? 'Request failed (${resp.statusCode})');
+    }
+    return decoded;
+  }
+
+  // =========================================================
+  // AUTH & 2FA & NEW EMPLOYEE ACTIVATION
+  // =========================================================
+  Future<Map<String, dynamic>> login(String email, String password) async {
+    if (await checkBackendReachability()) {
+      final res = await _apiCall('/api/auth/login', method: 'POST', body: {
+        'email': email,
+        'password': password,
+      });
+      if (res['requires2fa'] != true && res['token'] != null) {
+        await _setSessionToken(res['token'] as String);
+      }
+      return res;
+    }
+
+    // Standalone Android local fallback
+    final match = _localUsers.where(
+      (u) => (u['email'] as String).toLowerCase() == email.trim().toLowerCase(),
+    );
+    if (match.isEmpty) throw Exception('Invalid email or password.');
+    final u = match.first;
+    if (u['status'] == 'pending_claim' || (u['password'] as String).isEmpty) {
+      throw Exception(
+          'Account not activated yet. Select "I am a New Employee" and enter your Email + Employee Number.');
+    }
+    if (u['password'] != password) throw Exception('Invalid email or password.');
+
+    _pendingLocalOtp = (100000 + Random().nextInt(899999)).toString();
+    _pendingLocalUserId = u['id'] as String;
+    _localOutbox.insert(0, {
+      'channel': 'sms',
+      'recipient': u['phone'] ?? '',
+      'category': '2fa_otp',
+      'body': 'Preston Onboarding 2FA code: $_pendingLocalOtp',
+    });
+    return {
+      'requires2fa': true,
+      'challengeId': 'local-challenge',
+      'maskedPhone': u['phone'] ?? 'Phone on file',
+      'outboxVerificationCode': _pendingLocalOtp,
+    };
+  }
+
+  Future<void> verify2fa(String challengeId, String code) async {
+    if (isOnlineBackend && challengeId != 'local-challenge') {
+      final res = await _apiCall('/api/auth/verify-2fa', method: 'POST', body: {
+        'challengeId': challengeId,
+        'code': code,
+      });
+      await _setSessionToken(res['token'] as String);
+      return;
+    }
+    if (code.trim() != _pendingLocalOtp) {
+      throw Exception('Incorrect 6-digit verification code.');
+    }
+    await _setSessionToken('local-session:$_pendingLocalUserId');
+  }
+
+  Future<Map<String, dynamic>> verifyNewEmployee(
+      String email, String empNo) async {
+    if (await checkBackendReachability()) {
+      final res =
+          await _apiCall('/api/auth/new-employee/verify', method: 'POST', body: {
+        'email': email,
+        'employeeNumber': empNo,
+      });
+      return Map<String, dynamic>.from(res['matchedEmployee'] as Map);
+    }
+
+    final match = _localUsers.where((u) =>
+        (u['email'] as String).toLowerCase() == email.trim().toLowerCase() &&
+        (u['employeeNumber'] as String).toLowerCase() ==
+            empNo.trim().toLowerCase());
+    if (match.isEmpty) {
+      throw Exception(
+          'No pre-registered employee matched that Email and Employee Number.');
+    }
+    if (match.first['status'] == 'active' &&
+        (match.first['password'] as String).isNotEmpty) {
+      throw Exception('Account already activated. Please sign in.');
+    }
+    return match.first;
+  }
+
+  Future<Map<String, dynamic>> activateNewEmployee({
+    required String email,
+    required String employeeNumber,
+    required String password,
+    required String phone,
+  }) async {
+    if (isOnlineBackend) {
+      return await _apiCall('/api/auth/new-employee/activate',
+          method: 'POST',
+          body: {
+            'email': email,
+            'employeeNumber': employeeNumber,
+            'password': password,
+            'phone': phone,
+            'twoFactorEnabled': true,
+          });
+    }
+
+    final idx = _localUsers.indexWhere((u) =>
+        (u['email'] as String).toLowerCase() == email.trim().toLowerCase());
+    if (idx < 0) throw Exception('Employee not found.');
+    _localUsers[idx]['password'] = password;
+    _localUsers[idx]['phone'] = phone;
+    _localUsers[idx]['status'] = 'active';
+    _saveLocalState();
+
+    _pendingLocalOtp = (100000 + Random().nextInt(899999)).toString();
+    _pendingLocalUserId = _localUsers[idx]['id'] as String;
+    return {
+      'requires2fa': true,
+      'challengeId': 'local-challenge',
+      'maskedPhone': phone,
+      'outboxVerificationCode': _pendingLocalOtp,
+    };
+  }
+
+  Future<Map<String, dynamic>> acceptAdminInvite({
+    required String inviteToken,
+    required String email,
+    required String name,
+    required String phone,
+    required String password,
+  }) async {
+    if (await checkBackendReachability()) {
+      return await _apiCall('/api/auth/admin-invite/accept',
+          method: 'POST',
+          body: {
+            'inviteToken': inviteToken,
+            'email': email,
+            'name': name,
+            'phone': phone,
+            'password': password,
+          });
+    }
+    final newId = 'u-adm-${Random().nextInt(9999)}';
+    _localUsers.insert(0, {
+      'id': newId,
+      'name': name,
+      'email': email.trim().toLowerCase(),
+      'employeeNumber': 'ADM-${100 + Random().nextInt(899)}',
+      'password': password,
+      'phone': phone,
+      'twoFactorEnabled': true,
+      'roleType': 'admin',
+      'jobRole': 'Platform Administrator',
+      'location': 'PAG Corporate & Central BDC',
+      'startDate': DateTime.now().toIso8601String().substring(0, 10),
+      'soldCarsBefore': false,
+      'soldWhere': '',
+      'soldAtPrestonBefore': false,
+      'supervisorName': 'Obi Onyeador',
+      'assignedMentorName': 'Obi Onyeador',
+      'status': 'active',
+      'onboardingCompleted': true,
+      'systemAccess': {},
+      'certifications': [],
+    });
+    _saveLocalState();
+    _pendingLocalOtp = (100000 + Random().nextInt(899999)).toString();
+    _pendingLocalUserId = newId;
+    return {
+      'requires2fa': true,
+      'challengeId': 'local-challenge',
+      'maskedPhone': phone,
+      'outboxVerificationCode': _pendingLocalOtp,
+    };
+  }
+
+  Future<void> _setSessionToken(String token) async {
+    _token = token;
+    await _prefs?.setString('pag_auth_token', token);
+    await refreshSession();
+  }
+
+  Future<void> logout() async {
+    if (isOnlineBackend && !_token.startsWith('local-session:')) {
+      try {
+        await _apiCall('/api/auth/logout', method: 'POST');
+      } catch (_) {}
+    }
+    _token = '';
+    currentUser = null;
+    await _prefs?.remove('pag_auth_token');
+    notifyListeners();
+  }
+
+  Future<void> refreshSession() async {
+    if (_token.isEmpty) return;
+
+    if (isOnlineBackend && !_token.startsWith('local-session:')) {
+      try {
+        final me = await _apiCall('/api/auth/me');
+        currentUser = Map<String, dynamic>.from(me['user'] as Map);
+        favorites = List<Map<String, dynamic>>.from(me['favorites'] ?? []);
+        moduleProgress =
+            Map<String, dynamic>.from(me['moduleProgress'] ?? {});
+        checkIns = List<Map<String, dynamic>>.from(me['checkIns'] ?? []);
+        coachingHistory =
+            List<Map<String, dynamic>>.from(me['coachingHistory'] ?? []);
+        careerPath = me['careerPath'] != null
+            ? Map<String, dynamic>.from(me['careerPath'] as Map)
+            : null;
+
+        final kb = await _apiCall('/api/kb/articles');
+        articles = List<Map<String, dynamic>>.from(kb['articles'] ?? []);
+
+        final cult = await _apiCall('/api/culture/hub');
+        announcements =
+            List<Map<String, dynamic>>.from(cult['announcements'] ?? []);
+
+        final roleType = currentUser?['roleType'];
+        if (roleType == 'admin' || roleType == 'manager') {
+          managerHub = await _apiCall('/api/manager/hub');
+          workforceAnalytics = await _apiCall('/api/analytics/workforce');
+        }
+        if (roleType == 'admin') {
+          adminOverview = await _apiCall('/api/admin/overview');
+        }
+        notifyListeners();
+        return;
+      } catch (_) {
+        // If token expired, clear
+      }
+    }
+
+    if (_token.startsWith('local-session:')) {
+      final uid = _token.substring('local-session:'.length);
+      final match = _localUsers.where((u) => u['id'] == uid);
+      if (match.isNotEmpty) {
+        currentUser = Map<String, dynamic>.from(match.first);
+        careerPath = _defaultCareerPath();
+        checkIns = _defaultCheckInsFor(currentUser!);
+        if (currentUser!['roleType'] == 'admin' ||
+            currentUser!['roleType'] == 'manager') {
+          _buildLocalLeadershipViews();
+        }
+      }
+    }
+    notifyListeners();
+  }
+
+  Future<void> completeOnboardingSetup({
+    required String location,
+    required String startDate,
+    required bool soldCarsBefore,
+    required String soldWhere,
+    required bool soldAtPrestonBefore,
+    required String jobRole,
+    required String supervisorName,
+  }) async {
+    if (isOnlineBackend && !_token.startsWith('local-session:')) {
+      await _apiCall('/api/onboarding/setup', method: 'POST', body: {
+        'location': location,
+        'startDate': startDate,
+        'soldCarsBefore': soldCarsBefore,
+        'soldWhere': soldWhere,
+        'soldAtPrestonBefore': soldAtPrestonBefore,
+        'jobRole': jobRole,
+        'supervisorName': supervisorName,
+      });
+      await refreshSession();
+      return;
+    }
+
+    final idx = _localUsers.indexWhere((u) => u['id'] == currentUser?['id']);
+    if (idx >= 0) {
+      _localUsers[idx]['location'] = location;
+      _localUsers[idx]['startDate'] = startDate;
+      _localUsers[idx]['soldCarsBefore'] = soldCarsBefore;
+      _localUsers[idx]['soldWhere'] = soldWhere;
+      _localUsers[idx]['soldAtPrestonBefore'] = soldAtPrestonBefore;
+      _localUsers[idx]['jobRole'] = jobRole;
+      _localUsers[idx]['supervisorName'] = supervisorName;
+      _localUsers[idx]['onboardingCompleted'] = true;
+      _localUsers[idx]['systemAccess'] = {
+        'crm': {'label': 'CDK Modern Retail CRM & VinSolutions', 'status': 'Provisioned'},
+        'dms': {'label': 'CDK Drive / Dealertrack / AutoFi', 'status': 'Provisioned'},
+        'dialer': {'label': 'PAG Cloud Sales Dialer', 'status': 'Active'},
+        'callRecording': {'label': 'Recorded-Line QA', 'status': 'Active'},
+      };
+      _saveLocalState();
+    }
+    await refreshSession();
+  }
+
+  // =========================================================
+  // NATURAL LANGUAGE KB Q&A, FAVORITES, MODULES & ROLEPLAY
+  // =========================================================
+  Future<Map<String, dynamic>> askQuestion(String query) async {
+    if (isOnlineBackend && !_token.startsWith('local-session:')) {
+      return await _apiCall('/api/kb/ask', method: 'POST', body: {'query': query});
+    }
+
+    final q = query.toLowerCase();
+    Map<String, dynamic> best = articles.first;
+    int topScore = -1;
+    for (final art in articles) {
+      int score = 0;
+      if ((art['title'] as String).toLowerCase().contains(q)) score += 20;
+      for (final tag in (art['tags'] as List? ?? [])) {
+        if (q.contains(tag.toString().toLowerCase())) score += 15;
+      }
+      for (final word in q.split(RegExp(r'\s+'))) {
+        if (word.length > 2 &&
+            (art['directAnswer'] as String).toLowerCase().contains(word)) {
+          score += 5;
+        }
+      }
+      if (score > topScore) {
+        topScore = score;
+        best = art;
+      }
+    }
+
+    _localSearches.insert(0, {
+      'userId': currentUser?['id'],
+      'query': query,
+      'matchedTitle': best['title'],
+      'createdAt': DateTime.now().toIso8601String(),
+    });
+
+    return {
+      'query': query,
+      'answer': '${best['directAnswer']}\n\nSource: ${best['title']} (${best['source']})',
+      'primaryArticle': best,
+      'citations': [
+        {
+          'id': best['id'],
+          'title': best['title'],
+          'category': best['category'],
+          'relevanceScore': 95,
+        }
+      ],
+    };
+  }
+
+  bool isFavorited(String itemType, String itemId) {
+    return favorites.any(
+        (f) => f['itemType'] == itemType && f['itemId'] == itemId);
+  }
+
+  Future<void> toggleFavorite({
+    required String itemType,
+    required String itemId,
+    required String title,
+    required String category,
+    required String summary,
+  }) async {
+    if (isOnlineBackend && !_token.startsWith('local-session:')) {
+      final res = await _apiCall('/api/favorites/toggle', method: 'POST', body: {
+        'itemType': itemType,
+        'itemId': itemId,
+        'title': title,
+        'category': category,
+        'summary': summary,
+      });
+      favorites = List<Map<String, dynamic>>.from(res['favorites'] ?? []);
+      notifyListeners();
+      return;
+    }
+
+    final existingIdx = favorites.indexWhere(
+        (f) => f['itemType'] == itemType && f['itemId'] == itemId);
+    if (existingIdx >= 0) {
+      favorites.removeAt(existingIdx);
+    } else {
+      favorites.insert(0, {
+        'id': 'fav-${DateTime.now().millisecondsSinceEpoch}',
+        'itemType': itemType,
+        'itemId': itemId,
+        'title': title,
+        'category': category,
+        'summary': summary,
+      });
+    }
+    notifyListeners();
+  }
+
+  Future<void> markModuleCompleted(String moduleId) async {
+    if (isOnlineBackend && !_token.startsWith('local-session:')) {
+      final res =
+          await _apiCall('/api/sales/modules/progress', method: 'POST', body: {
+        'moduleId': moduleId,
+        'completedSteps': [0, 1, 2],
+        'completed': true,
+        'quizScore': 100,
+      });
+      moduleProgress = Map<String, dynamic>.from(res['moduleProgress'] ?? {});
+      notifyListeners();
+      return;
+    }
+    moduleProgress[moduleId] = {'completed': true, 'quizScore': 100};
+    notifyListeners();
+  }
+
+  Future<Map<String, dynamic>> sendRoleplayTurn({
+    required String scenarioId,
+    required List<Map<String, dynamic>> messages,
+    required String userMessage,
+    bool completeNow = false,
+  }) async {
+    if (isOnlineBackend && !_token.startsWith('local-session:')) {
+      final res = await _apiCall('/api/roleplay/turn', method: 'POST', body: {
+        'scenarioId': scenarioId,
+        'messages': messages,
+        'userMessage': userMessage,
+        'completeNow': completeNow,
+      });
+      if (res['coachingHistory'] != null) {
+        coachingHistory =
+            List<Map<String, dynamic>>.from(res['coachingHistory']);
+      }
+      notifyListeners();
+      return res;
+    }
+
+    final nextMsgs = List<Map<String, dynamic>>.from(messages);
+    if (userMessage.trim().isNotEmpty) {
+      nextMsgs.add({'role': 'user', 'text': userMessage.trim()});
+    }
+    final userTurns = nextMsgs.where((m) => m['role'] == 'user').toList();
+    final allText =
+        userTurns.map((m) => m['text'].toString().toLowerCase()).join(' ');
+    final hasDisclosure =
+        allText.contains('record') || allText.contains('monitor');
+    final completed = completeNow || userTurns.length >= 2;
+
+    nextMsgs.add({
+      'role': 'prospect',
+      'text': completed
+          ? 'That sounds fair and straightforward. Put me down for 4:45 PM today to test drive it!'
+          : 'Okay, good to know. I also have a 2019 CR-V to trade—is that vehicle physically on your lot today?',
+    });
+
+    final openerScore = allText.contains('preston') || allText.contains('boulevard') ? 90 : 64;
+    final overallScore = hasDisclosure ? 89 : 56;
+    final eval = {
+      'overallScore': overallScore,
+      'openerScore': openerScore,
+      'disclosurePassed': hasDisclosure,
+      'objectionScore': 86,
+      'managerCoachingNote': hasDisclosure
+          ? 'Disclosure compliant. Crisp store greeting and appointment close.'
+          : 'Missed mandatory recorded-line disclosure at start of call.',
+    };
+
+    if (completed) {
+      final session = {
+        'userId': currentUser?['id'],
+        'scenarioTitle': roleplayScenarios
+            .firstWhere((s) => s['id'] == scenarioId)['title'],
+        ...eval,
+      };
+      coachingHistory.insert(0, session);
+      _localCoaching.insert(0, session);
+      notifyListeners();
+    }
+
+    return {
+      'messages': nextMsgs,
+      'completed': completed,
+      'evaluation': eval,
+    };
+  }
+
+  Future<String> submitConcernReport({
+    required bool isAnonymous,
+    required String category,
+    required String description,
+  }) async {
+    if (isOnlineBackend && !_token.startsWith('local-session:')) {
+      final res =
+          await _apiCall('/api/culture/concerns', method: 'POST', body: {
+        'isAnonymous': isAnonymous,
+        'category': category,
+        'description': description,
+      });
+      return (res['report'] as Map)['ticketCode'] as String;
+    }
+    final code = 'PAG-ETH-${10000 + Random().nextInt(89999)}';
+    _localConcerns.insert(0, {
+      'ticketCode': code,
+      'category': category,
+      'description': description,
+      'reporterName': isAnonymous ? 'Anonymous' : currentUser?['name'],
+    });
+    return code;
+  }
+
+  // =========================================================
+  // ADMIN & MANAGER ACTIONS
+  // =========================================================
+  Future<void> adminPreRegisterEmployee({
+    required String name,
+    required String email,
+    required String employeeNumber,
+    required String assignedMentorName,
+    required String location,
+    required String jobRole,
+    required String supervisorName,
+  }) async {
+    if (isOnlineBackend && !_token.startsWith('local-session:')) {
+      await _apiCall('/api/admin/users', method: 'POST', body: {
+        'name': name,
+        'email': email,
+        'employeeNumber': employeeNumber,
+        'assignedMentorName': assignedMentorName,
+        'location': location,
+        'jobRole': jobRole,
+        'supervisorName': supervisorName,
+      });
+      adminOverview = await _apiCall('/api/admin/overview');
+      notifyListeners();
+      return;
+    }
+
+    _localUsers.insert(0, {
+      'id': 'u-${DateTime.now().millisecondsSinceEpoch}',
+      'name': name,
+      'email': email.trim().toLowerCase(),
+      'employeeNumber': employeeNumber.trim(),
+      'password': '',
+      'phone': '',
+      'twoFactorEnabled': true,
+      'roleType': 'employee',
+      'jobRole': jobRole,
+      'location': location,
+      'supervisorName': supervisorName,
+      'assignedMentorName': assignedMentorName,
+      'status': 'pending_claim',
+      'onboardingCompleted': false,
+    });
+    _saveLocalState();
+    _buildLocalLeadershipViews();
+    notifyListeners();
+  }
+
+  Future<Map<String, dynamic>> adminInviteNewAdmin(String email) async {
+    if (isOnlineBackend && !_token.startsWith('local-session:')) {
+      final res =
+          await _apiCall('/api/admin/invites', method: 'POST', body: {'email': email});
+      adminOverview = await _apiCall('/api/admin/overview');
+      notifyListeners();
+      return res;
+    }
+    final code = 'PAG-ADM-${1000 + Random().nextInt(8999)}';
+    _localInvites.insert(0, {'email': email, 'inviteToken': code, 'status': 'pending'});
+    _buildLocalLeadershipViews();
+    notifyListeners();
+    return {
+      'invite': {'email': email, 'inviteToken': code},
+      'inviteUrl': 'preston-onboarding://invite?code=$code',
+    };
+  }
+
+  Future<Map<String, dynamic>> fetchAdminUserDetail(String userId) async {
+    if (isOnlineBackend && !_token.startsWith('local-session:')) {
+      return await _apiCall('/api/admin/users/$userId');
+    }
+    final u = _localUsers.firstWhere((x) => x['id'] == userId);
+    return {
+      'user': u,
+      'searches': _localSearches.where((s) => s['userId'] == userId).toList(),
+      'coachingSessions':
+          _localCoaching.where((c) => c['userId'] == userId).toList(),
+    };
+  }
+
+  Map<String, dynamic> _defaultCareerPath() => {
+        'trackName': 'Automotive Retail Sales & Leadership Track',
+        'stages': [
+          {
+            'level': 1,
+            'role': 'Associate Sales Consultant',
+            'timeline': 'Days 1 – 90',
+            'compensationNote': '25% Front Gross (\$200 Mini Floor) + Spiffs',
+          },
+          {
+            'level': 2,
+            'role': 'OEM Certified Sales Specialist',
+            'timeline': 'Months 4 – 12',
+            'compensationNote': 'Volume Retro Tiers + OEM Spin Cash + CSI Bonus',
+          },
+          {
+            'level': 3,
+            'role': 'Senior Master Consultant / Luxury Specialist / Mentor',
+            'timeline': 'Months 12 – 18',
+            'compensationNote': 'Senior Gross Tier + Mentoring Stipend',
+          },
+          {
+            'level': 4,
+            'role': 'F&I Manager / Assistant Sales Manager',
+            'timeline': 'Months 18 – 30',
+            'compensationNote': 'Department Gross Participation Plan',
+          },
+        ],
+      };
+
+  List<Map<String, dynamic>> _defaultCheckInsFor(Map<String, dynamic> u) => [
+        {'milestoneLabel': 'Week 1 Mandatory 1-on-1', 'dueDate': 'Day 5', 'status': 'completed'},
+        {'milestoneLabel': 'Day 30 Milestone Review', 'dueDate': 'Day 30', 'status': 'scheduled'},
+        {'milestoneLabel': 'Day 60 Guided Stay Interview', 'dueDate': 'Day 60', 'status': 'scheduled'},
+        {'milestoneLabel': 'Day 90 Retention & Cert Gate', 'dueDate': 'Day 90', 'status': 'scheduled'},
+        {'milestoneLabel': 'Day 180 6-Month Recognition', 'dueDate': 'Day 180', 'status': 'scheduled'},
+      ];
+
+  void _buildLocalLeadershipViews() {
+    managerHub = {
+      'coachingDigest': [
+        {
+          'employeeName': 'Devin Carter',
+          'employeeNumber': '9104',
+          'location': 'Boulevard Ford of Millsboro',
+          'assignedMentorName': 'Caleb Vance',
+          'tenureDays': 38,
+          'moments': [
+            {
+              'severity': 'critical',
+              'headline': 'Missed Call Disclosure in AI Role-Play',
+              'detail': 'Omitted recorded-line disclosure and offered premature floor discount.',
+            }
+          ],
+        }
+      ],
+      'stayInterviewPrompts': [
+        {
+          'checkInId': 'local-si-1',
+          'employeeName': 'Kayla Bennett',
+          'location': 'Preston Hyundai of Millsboro',
+          'tenureDays': 68,
+          'dueDate': 'Due Now',
+          'status': 'scheduled',
+        }
+      ],
+      'anniversaryTriggers': [
+        {
+          'userId': 'u-liam',
+          'employeeName': 'Liam O\'Connor',
+          'location': 'Boulevard Lincoln',
+          'milestone': '6-Month Milestone Anniversary',
+        }
+      ],
+      'pendingWelcomePrompts': [],
+      'checkIns': _defaultCheckInsFor(currentUser ?? {}),
+    };
+
+    workforceAnalytics = {
+      'summary': {
+        'group90DayRetentionPct': 86,
+        'gmCheckpointEscalationsCount': 2,
+        'rampAlertsCount': 2,
+        'driftAlertsCount': 2,
+      },
+      'checkpointEscalations': [
+        {
+          'employeeName': 'Devin Carter',
+          'employeeNumber': '9104',
+          'location': 'Boulevard Ford of Millsboro',
+          'generalManager': 'David Wilson',
+          'directManager': 'David Wilson',
+          'missingMilestones': ['Day 30 Milestone Review'],
+        }
+      ],
+      'rampVelocityAlerts': [
+        {
+          'employeeName': 'Devin Carter',
+          'jobRole': 'Sales Consultant',
+          'location': 'Boulevard Ford of Millsboro',
+          'metricLabel': '16d to 1st Sale (Cohort: 9.5d)',
+          'detail': 'Current pace 4.5 units/mo vs 11.2 store cohort average.',
+        }
+      ],
+      'managerRollups': [
+        {
+          'managerName': 'Ryan Keller',
+          'primaryLocation': 'Preston Chrysler Dodge Jeep RAM',
+          'retentionRatePct': 33,
+          'exitedBeforeDay90': 2,
+          'highRiskActiveCount': 1,
+          'coachingPriority': 'Target Coaching Recommended',
+        },
+        {
+          'managerName': 'Theresa Whalen',
+          'primaryLocation': 'Preston Hyundai of Millsboro',
+          'retentionRatePct': 100,
+          'exitedBeforeDay90': 0,
+          'highRiskActiveCount': 0,
+          'coachingPriority': 'Healthy Retention',
+        },
+      ],
+    };
+
+    adminOverview = {
+      'users': _localUsers
+          .map((u) => {
+                ...u,
+                'searchCount': _localSearches
+                    .where((s) => s['userId'] == u['id'])
+                    .length,
+                'coachingSessionCount': _localCoaching
+                    .where((c) => c['userId'] == u['id'])
+                    .length,
+              })
+          .toList(),
+      'invites': _localInvites,
+      'concernReports': _localConcerns,
+      'outbox': _localOutbox,
+    };
+  }
+}

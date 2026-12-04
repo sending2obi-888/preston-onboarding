@@ -1,0 +1,14 @@
+{
+  "name": "preston-onboarding-backend",
+  "version": "1.0.0",
+  "description": "Preston Automotive Group Onboarding, Natural-Language Knowledge Base, AI Role-Play Coaching, Manager Automation & Predictive Workforce Analytics Backend",
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "dev": "node --watch server.mjs",
+    "test": "node test_api.mjs"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  }
+}

@@ -1,0 +1,1445 @@
+import { DatabaseSync } from 'node:sqlite';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { PRESTON_LOCATIONS, SALES_TRAINING_MODULES, CAREER_PATHS } from './knowledge_base.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_DB_DIR = path.join(__dirname, 'data');
+
+const DEFAULT_MENTORS_BY_LOCATION = {
+  'Preston Hyundai of Millsboro': { name: 'Marcus Dorsey', email: 'mdorsey@prestonmotor.com' },
+  'Boulevard Lincoln': { name: 'Elena Rostova', email: 'erostova@prestonmotor.com' },
+  'Boulevard Ford of Millsboro': { name: 'Caleb Vance', email: 'cvance@prestonmotor.com' },
+  'Preston Ford (Autoplex)': { name: 'Devon Brooks', email: 'dbrooks@prestonmotor.com' },
+  'Preston Chrysler Dodge Jeep RAM': { name: 'Hannah Mercer', email: 'hmercer@prestonmotor.com' },
+  default: { name: 'Marcus Dorsey', email: 'mdorsey@prestonmotor.com' }
+};
+
+export function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(String(password), salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+export function verifyPassword(password, storedHash) {
+  if (!storedHash || !storedHash.includes(':')) return false;
+  const [salt, keyHex] = storedHash.split(':');
+  const derived = crypto.scryptSync(String(password), salt, 64);
+  const keyBuf = Buffer.from(keyHex, 'hex');
+  if (derived.length !== keyBuf.length) return false;
+  return crypto.timingSafeEqual(derived, keyBuf);
+}
+
+function addDaysIso(dateStr, days) {
+  const base = dateStr ? new Date(`${dateStr}T12:00:00Z`) : new Date();
+  const validBase = Number.isNaN(base.getTime()) ? new Date() : base;
+  validBase.setUTCDate(validBase.getUTCDate() + days);
+  return validBase.toISOString().slice(0, 10);
+}
+
+function daysBetween(startDateStr, endDate = new Date()) {
+  if (!startDateStr) return 1;
+  const d = new Date(`${startDateStr}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) return 1;
+  return Math.max(1, Math.floor((endDate.getTime() - d.getTime()) / (1000 * 60 * 60 * 24)));
+}
+
+export class OnboardingDatabase {
+  constructor(dbPath = path.join(DEFAULT_DB_DIR, 'preston_onboarding.sqlite')) {
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    this.db = new DatabaseSync(dbPath);
+    this.db.exec('PRAGMA journal_mode = WAL;');
+    this.db.exec('PRAGMA foreign_keys = ON;');
+    this.initSchema();
+  }
+
+  initSchema() {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        email TEXT NOT NULL UNIQUE,
+        employee_number TEXT NOT NULL UNIQUE,
+        password_hash TEXT DEFAULT '',
+        phone TEXT DEFAULT '',
+        two_factor_enabled INTEGER DEFAULT 1,
+        role_type TEXT NOT NULL DEFAULT 'employee',
+        job_role TEXT DEFAULT 'Sales Consultant',
+        location TEXT DEFAULT 'Preston Hyundai of Millsboro',
+        start_date TEXT DEFAULT '',
+        sold_cars_before INTEGER DEFAULT 0,
+        sold_where TEXT DEFAULT '',
+        sold_at_preston_before INTEGER DEFAULT 0,
+        supervisor_name TEXT DEFAULT '',
+        supervisor_email TEXT DEFAULT '',
+        assigned_mentor_name TEXT DEFAULT '',
+        assigned_mentor_email TEXT DEFAULT '',
+        manager_welcome_sent INTEGER DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'pending_claim',
+        onboarding_completed INTEGER DEFAULT 0,
+        system_access_json TEXT DEFAULT '{}',
+        metrics_json TEXT DEFAULT '{}',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS sessions (
+        token TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS otp_challenges (
+        challenge_id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        phone TEXT DEFAULT '',
+        code_hash TEXT NOT NULL,
+        demo_code_hint TEXT DEFAULT '',
+        purpose TEXT NOT NULL DEFAULT 'login_2fa',
+        expires_at TEXT NOT NULL,
+        verified INTEGER DEFAULT 0,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS admin_invites (
+        id TEXT PRIMARY KEY,
+        email TEXT NOT NULL,
+        invite_token TEXT NOT NULL UNIQUE,
+        invited_by_user_id TEXT DEFAULT '',
+        invited_by_name TEXT DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'pending',
+        created_at TEXT NOT NULL,
+        accepted_at TEXT DEFAULT ''
+      );
+
+      CREATE TABLE IF NOT EXISTS search_logs (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        user_name TEXT NOT NULL,
+        user_email TEXT NOT NULL,
+        employee_number TEXT NOT NULL,
+        query TEXT NOT NULL,
+        intent TEXT DEFAULT '',
+        matched_article_id TEXT DEFAULT '',
+        matched_title TEXT DEFAULT '',
+        answer_preview TEXT DEFAULT '',
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS coaching_sessions (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        user_name TEXT NOT NULL,
+        user_email TEXT NOT NULL,
+        employee_number TEXT NOT NULL,
+        scenario_id TEXT NOT NULL,
+        scenario_title TEXT NOT NULL,
+        overall_score INTEGER NOT NULL,
+        opener_score INTEGER NOT NULL,
+        disclosure_passed INTEGER NOT NULL,
+        objection_score INTEGER NOT NULL,
+        manager_coaching_note TEXT NOT NULL,
+        strengths_json TEXT DEFAULT '[]',
+        improvements_json TEXT DEFAULT '[]',
+        transcript_json TEXT DEFAULT '[]',
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS favorites (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        item_type TEXT NOT NULL,
+        item_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        category TEXT DEFAULT '',
+        summary TEXT DEFAULT '',
+        payload_json TEXT DEFAULT '{}',
+        created_at TEXT NOT NULL,
+        UNIQUE(user_id, item_type, item_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS module_progress (
+        user_id TEXT NOT NULL,
+        module_id TEXT NOT NULL,
+        completed INTEGER DEFAULT 0,
+        quiz_score INTEGER DEFAULT 0,
+        completed_steps_json TEXT DEFAULT '[]',
+        completed_at TEXT DEFAULT '',
+        PRIMARY KEY (user_id, module_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS check_ins (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        employee_name TEXT NOT NULL,
+        location TEXT NOT NULL,
+        manager_name TEXT NOT NULL,
+        milestone_type TEXT NOT NULL,
+        milestone_label TEXT NOT NULL,
+        due_date TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'scheduled',
+        gm_flagged INTEGER DEFAULT 0,
+        notes TEXT DEFAULT '',
+        stay_interview_json TEXT DEFAULT '{}',
+        completed_at TEXT DEFAULT '',
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS announcements (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        category TEXT NOT NULL,
+        location_scope TEXT DEFAULT 'All Preston Locations',
+        body TEXT NOT NULL,
+        pinned INTEGER DEFAULT 0,
+        author_name TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS concern_reports (
+        id TEXT PRIMARY KEY,
+        ticket_code TEXT NOT NULL UNIQUE,
+        is_anonymous INTEGER DEFAULT 0,
+        reporter_user_id TEXT DEFAULT '',
+        reporter_name TEXT DEFAULT 'Anonymous Team Member',
+        location TEXT DEFAULT '',
+        category TEXT NOT NULL,
+        severity TEXT DEFAULT 'Standard',
+        description TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open',
+        admin_notes TEXT DEFAULT '',
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS custom_kb_articles (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        category TEXT NOT NULL,
+        section TEXT DEFAULT 'sales',
+        source TEXT DEFAULT 'Admin Knowledge Base',
+        tags_json TEXT DEFAULT '[]',
+        summary TEXT DEFAULT '',
+        direct_answer TEXT NOT NULL,
+        content TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS outbox_messages (
+        id TEXT PRIMARY KEY,
+        channel TEXT NOT NULL,
+        recipient TEXT NOT NULL,
+        subject TEXT DEFAULT '',
+        body TEXT NOT NULL,
+        category TEXT DEFAULT '',
+        delivery_status TEXT DEFAULT 'logged_outbox',
+        metadata_json TEXT DEFAULT '{}',
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS app_settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+    `);
+  }
+
+  getSetting(key) {
+    const row = this.db.prepare('SELECT value FROM app_settings WHERE key = ?').get(key);
+    return row ? row.value : '';
+  }
+
+  setSetting(key, value) {
+    this.db.prepare(`
+      INSERT INTO app_settings (key, value) VALUES (?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value
+    `).run(key, String(value ?? ''));
+  }
+
+  sanitizeUser(row) {
+    if (!row) return null;
+    let systemAccess = {};
+    let metrics = {};
+    try { systemAccess = JSON.parse(row.system_access_json || '{}'); } catch { systemAccess = {}; }
+    try { metrics = JSON.parse(row.metrics_json || '{}'); } catch { metrics = {}; }
+
+    return {
+      id: row.id,
+      name: row.name,
+      email: row.email,
+      employeeNumber: row.employee_number,
+      phone: row.phone || '',
+      twoFactorEnabled: Boolean(row.two_factor_enabled),
+      roleType: row.role_type,
+      jobRole: row.job_role || 'Sales Consultant',
+      location: row.location || '',
+      startDate: row.start_date || '',
+      soldCarsBefore: Boolean(row.sold_cars_before),
+      soldWhere: row.sold_where || '',
+      soldAtPrestonBefore: Boolean(row.sold_at_preston_before),
+      supervisorName: row.supervisor_name || '',
+      supervisorEmail: row.supervisor_email || '',
+      assignedMentorName: row.assigned_mentor_name || '',
+      assignedMentorEmail: row.assigned_mentor_email || '',
+      managerWelcomeSent: Boolean(row.manager_welcome_sent),
+      status: row.status,
+      onboardingCompleted: Boolean(row.onboarding_completed),
+      systemAccess,
+      metrics,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at
+    };
+  }
+
+  getUserByEmail(email) {
+    return this.db.prepare('SELECT * FROM users WHERE lower(email) = lower(?)').get(String(email || '').trim());
+  }
+
+  getUserById(id) {
+    return this.db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+  }
+
+  getUserByEmailAndEmpNo(email, employeeNumber) {
+    return this.db.prepare(
+      'SELECT * FROM users WHERE lower(email) = lower(?) AND lower(employee_number) = lower(?)'
+    ).get(String(email || '').trim(), String(employeeNumber || '').trim());
+  }
+
+  createSession(userId) {
+    const token = crypto.randomBytes(32).toString('hex');
+    const now = new Date();
+    const expires = new Date(now.getTime() + 14 * 24 * 60 * 60 * 1000);
+    this.db.prepare(
+      'INSERT INTO sessions (token, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)'
+    ).run(token, userId, expires.toISOString(), now.toISOString());
+    return token;
+  }
+
+  getUserBySessionToken(token) {
+    if (!token) return null;
+    const sess = this.db.prepare('SELECT * FROM sessions WHERE token = ?').get(token);
+    if (!sess) return null;
+    if (new Date(sess.expires_at).getTime() < Date.now()) {
+      this.db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
+      return null;
+    }
+    return this.getUserById(sess.user_id);
+  }
+
+  deleteSession(token) {
+    if (token) this.db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
+  }
+
+  createOtpChallenge(userId, phone, purpose = 'login_2fa', liveSmsConfigured = false) {
+    const code = String(Math.floor(100000 + Math.random() * 900000));
+    const challengeId = crypto.randomUUID();
+    const now = new Date();
+    const expires = new Date(now.getTime() + 10 * 60 * 1000);
+    this.db.prepare(`
+      INSERT INTO otp_challenges (challenge_id, user_id, phone, code_hash, demo_code_hint, purpose, expires_at, verified, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
+    `).run(
+      challengeId,
+      userId,
+      phone || '',
+      hashPassword(code),
+      liveSmsConfigured ? '' : code,
+      purpose,
+      expires.toISOString(),
+      now.toISOString()
+    );
+    return { challengeId, code, expiresAt: expires.toISOString() };
+  }
+
+  verifyOtpChallenge(challengeId, code) {
+    const row = this.db.prepare('SELECT * FROM otp_challenges WHERE challenge_id = ?').get(challengeId);
+    if (!row || row.verified) return { ok: false, error: 'Invalid or already used verification challenge.' };
+    if (new Date(row.expires_at).getTime() < Date.now()) {
+      return { ok: false, error: 'Verification code expired. Please request a new code.' };
+    }
+    if (!verifyPassword(String(code || '').trim(), row.code_hash)) {
+      return { ok: false, error: 'Incorrect 6-digit verification code.' };
+    }
+    this.db.prepare('UPDATE otp_challenges SET verified = 1 WHERE challenge_id = ?').run(challengeId);
+    return { ok: true, userId: row.user_id, phone: row.phone };
+  }
+
+  createPreRegisteredEmployee({
+    name,
+    email,
+    employeeNumber,
+    assignedMentorName = '',
+    assignedMentorEmail = '',
+    location = 'Preston Hyundai of Millsboro',
+    jobRole = 'Sales Consultant',
+    supervisorName = 'Theresa Whalen',
+    supervisorEmail = 'twhalen@prestonmotor.com',
+    phone = '',
+    roleType = 'employee'
+  }) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanEmpNo = String(employeeNumber || '').trim();
+    if (!name || !cleanEmail || !cleanEmpNo) {
+      throw new Error('Name, Email Address, and Employee Number are required.');
+    }
+    const existingEmail = this.getUserByEmail(cleanEmail);
+    if (existingEmail) throw new Error(`A user with email ${cleanEmail} already exists.`);
+    const existingEmp = this.db.prepare('SELECT id FROM users WHERE lower(employee_number) = lower(?)').get(cleanEmpNo);
+    if (existingEmp) throw new Error(`Employee Number ${cleanEmpNo} is already assigned.`);
+
+    const fallbackMentor = DEFAULT_MENTORS_BY_LOCATION[location] || DEFAULT_MENTORS_BY_LOCATION.default;
+    const mentorName = assignedMentorName || fallbackMentor.name;
+    const mentorEmail = assignedMentorEmail || fallbackMentor.email;
+
+    const now = new Date().toISOString();
+    const id = crypto.randomUUID();
+    const defaultSystems = {
+      crm: { label: 'CDK Modern Retail CRM & VinSolutions', status: 'Pending Onboarding', loginUrl: 'https://launch.cdkunify.com' },
+      dms: { label: 'CDK Drive / Dealertrack DMS', status: 'Pending Onboarding', loginUrl: 'https://www.dealertrack.com' },
+      dialer: { label: 'PAG Cloud Sales Dialer', status: 'Pending Onboarding', loginUrl: 'internal://pag-dialer' },
+      callRecording: { label: 'Recorded-Line QA Vault', status: 'Pending Onboarding', loginUrl: 'internal://pag-qa-vault' }
+    };
+    const defaultMetrics = {
+      timeToFirstSaleDays: null,
+      timeToFirstBilledHourDays: null,
+      monthlyUnits: 0,
+      callOffsLast30d: 0,
+      shiftSwapsLast30d: 0,
+      trainingVelocityDelta: 0,
+      csiScore: null,
+      certifications: [],
+      exited: false,
+      exitDate: null
+    };
+
+    this.db.prepare(`
+      INSERT INTO users (
+        id, name, email, employee_number, password_hash, phone, two_factor_enabled,
+        role_type, job_role, location, supervisor_name, supervisor_email,
+        assigned_mentor_name, assigned_mentor_email, status, onboarding_completed,
+        system_access_json, metrics_json, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, '', ?, 1, ?, ?, ?, ?, ?, ?, ?, 'pending_claim', 0, ?, ?, ?, ?)
+    `).run(
+      id,
+      String(name).trim(),
+      cleanEmail,
+      cleanEmpNo,
+      String(phone || '').trim(),
+      roleType,
+      jobRole,
+      location,
+      supervisorName,
+      supervisorEmail,
+      mentorName,
+      mentorEmail,
+      JSON.stringify(defaultSystems),
+      JSON.stringify(defaultMetrics),
+      now,
+      now
+    );
+
+    return this.sanitizeUser(this.getUserById(id));
+  }
+
+  activateNewEmployeePassword({ email, employeeNumber, password, phone, twoFactorEnabled = true }) {
+    const user = this.getUserByEmailAndEmpNo(email, employeeNumber);
+    if (!user) {
+      throw new Error('No pre-registered employee matched that Email and Employee Number. Please check with your Admin.');
+    }
+    if (user.status === 'active' && user.password_hash) {
+      throw new Error('This employee account has already been activated. Please sign in with your password.');
+    }
+    if (!password || String(password).length < 8) {
+      throw new Error('Password must be at least 8 characters long.');
+    }
+    const now = new Date().toISOString();
+    const updatedPhone = String(phone || user.phone || '').trim();
+    this.db.prepare(`
+      UPDATE users
+      SET password_hash = ?, phone = ?, two_factor_enabled = ?, status = 'active', updated_at = ?
+      WHERE id = ?
+    `).run(hashPassword(password), updatedPhone, twoFactorEnabled ? 1 : 0, now, user.id);
+
+    return this.getUserById(user.id);
+  }
+
+  completeOnboardingSetup(userId, payload) {
+    const user = this.getUserById(userId);
+    if (!user) throw new Error('User not found.');
+
+    const location = String(payload.location || user.location || 'Preston Hyundai of Millsboro').trim();
+    const startDate = String(payload.startDate || new Date().toISOString().slice(0, 10)).trim();
+    const soldCarsBefore = payload.soldCarsBefore ? 1 : 0;
+    const soldAtPrestonBefore = soldCarsBefore && payload.soldAtPrestonBefore ? 1 : 0;
+    let soldWhere = soldCarsBefore ? String(payload.soldWhere || '').trim() : '';
+    if (soldAtPrestonBefore && !/preston|boulevard/i.test(soldWhere)) {
+      soldWhere = soldWhere ? `Preston Automotive Group (${soldWhere})` : 'Preston Automotive Group (Returning Alumni)';
+    }
+    const jobRole = String(payload.jobRole || user.job_role || 'Sales Consultant').trim();
+    const supervisorName = String(payload.supervisorName || user.supervisor_name || 'Theresa Whalen').trim();
+    const supervisorEmail = String(payload.supervisorEmail || user.supervisor_email || 'management@prestonmotor.com').trim();
+
+    const fallbackMentor = DEFAULT_MENTORS_BY_LOCATION[location] || DEFAULT_MENTORS_BY_LOCATION.default;
+    const mentorName = user.assigned_mentor_name || fallbackMentor.name;
+    const mentorEmail = user.assigned_mentor_email || fallbackMentor.email;
+
+    const provisionedSystems = {
+      crm: {
+        label: 'CDK Modern Retail CRM & VinSolutions',
+        status: 'Provisioned',
+        username: user.email,
+        loginUrl: 'https://launch.cdkunify.com',
+        provisionedAt: new Date().toISOString()
+      },
+      dms: {
+        label: 'CDK Drive / Dealertrack / AutoFi',
+        status: 'Provisioned',
+        username: `PAG-${user.employee_number}`,
+        loginUrl: 'https://www.dealertrack.com',
+        provisionedAt: new Date().toISOString()
+      },
+      dialer: {
+        label: 'PAG Cloud Sales Dialer',
+        status: 'Active',
+        extension: `x${String(user.employee_number).slice(-4).padStart(4, '4')}`,
+        provisionedAt: new Date().toISOString()
+      },
+      callRecording: {
+        label: 'Recorded-Line Quality Assurance',
+        status: 'Active (MD/DE Two-Party Disclosure Enabled)',
+        provisionedAt: new Date().toISOString()
+      }
+    };
+
+    const now = new Date().toISOString();
+    this.db.prepare(`
+      UPDATE users
+      SET location = ?, start_date = ?, sold_cars_before = ?, sold_where = ?, sold_at_preston_before = ?,
+          job_role = ?, supervisor_name = ?, supervisor_email = ?,
+          assigned_mentor_name = ?, assigned_mentor_email = ?,
+          onboarding_completed = 1, system_access_json = ?, updated_at = ?
+      WHERE id = ?
+    `).run(
+      location,
+      startDate,
+      soldCarsBefore,
+      soldWhere,
+      soldAtPrestonBefore,
+      jobRole,
+      supervisorName,
+      supervisorEmail,
+      mentorName,
+      mentorEmail,
+      JSON.stringify(provisionedSystems),
+      now,
+      userId
+    );
+
+    // Ensure automated milestone check-ins exist (Week 1, Days 30, 60, 90, 180, 365)
+    this.ensureMilestoneSchedule(userId, user.name, location, supervisorName, startDate);
+
+    return this.sanitizeUser(this.getUserById(userId));
+  }
+
+  ensureMilestoneSchedule(userId, employeeName, location, managerName, startDate) {
+    const existing = this.db.prepare('SELECT count(*) as c FROM check_ins WHERE user_id = ?').get(userId);
+    if (existing && existing.c > 0) return;
+
+    const milestones = [
+      { type: 'week_1', label: 'Week 1 Mandatory 1-on-1 & System Readiness Check', offsetDays: 5 },
+      { type: 'day_30', label: 'Day 30 Milestone Review & Ramp Check', offsetDays: 30 },
+      { type: 'day_60', label: 'Day 60 Milestone + Guided Stay Interview', offsetDays: 60 },
+      { type: 'day_90', label: 'Day 90 Retention Review, Stay Interview & Certification Gate', offsetDays: 90 },
+      { type: 'day_120', label: 'Month 4 Bimonthly Career Path Touchpoint', offsetDays: 120 },
+      { type: 'day_180', label: '6-Month Anniversary Recognition & Mid-Year Progression Review', offsetDays: 180 },
+      { type: 'day_365', label: '1-Year PAG Anniversary Team Recognition & Senior Tier Review', offsetDays: 365 }
+    ];
+
+    const now = new Date().toISOString();
+    const todayStr = now.slice(0, 10);
+    const stmt = this.db.prepare(`
+      INSERT INTO check_ins (
+        id, user_id, employee_name, location, manager_name, milestone_type,
+        milestone_label, due_date, status, gm_flagged, notes, stay_interview_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '{}', ?)
+    `);
+
+    for (const m of milestones) {
+      const due = addDaysIso(startDate, m.offsetDays);
+      const isOverdue = due < todayStr;
+      const gmFlag = isOverdue && (m.type === 'day_30' || m.type === 'day_60') ? 1 : 0;
+      stmt.run(
+        crypto.randomUUID(),
+        userId,
+        employeeName,
+        location,
+        managerName,
+        m.type,
+        m.label,
+        due,
+        isOverdue ? 'overdue' : 'scheduled',
+        gmFlag,
+        now
+      );
+    }
+  }
+
+  createAdminInvite({ email, invitedByUser }) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes('@')) throw new Error('Valid email address required.');
+    const existingUser = this.getUserByEmail(cleanEmail);
+    if (existingUser && existingUser.role_type === 'admin' && existingUser.status === 'active') {
+      throw new Error(`${cleanEmail} is already an active Admin.`);
+    }
+
+    const token = `PAG-ADM-${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    this.db.prepare(`
+      INSERT INTO admin_invites (id, email, invite_token, invited_by_user_id, invited_by_name, status, created_at)
+      VALUES (?, ?, ?, ?, ?, 'pending', ?)
+    `).run(id, cleanEmail, token, invitedByUser.id, invitedByUser.name, now);
+
+    return { id, email: cleanEmail, inviteToken: token, invitedByName: invitedByUser.name, createdAt: now };
+  }
+
+  listAdminInvites() {
+    return this.db.prepare('SELECT * FROM admin_invites ORDER BY created_at DESC').all().map((r) => ({
+      id: r.id,
+      email: r.email,
+      inviteToken: r.invite_token,
+      invitedByName: r.invited_by_name,
+      status: r.status,
+      createdAt: r.created_at,
+      acceptedAt: r.accepted_at
+    }));
+  }
+
+  acceptAdminInvite({ inviteToken, email, name, password, phone = '', employeeNumber = '' }) {
+    const cleanToken = String(inviteToken || '').trim();
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const inv = this.db.prepare(
+      'SELECT * FROM admin_invites WHERE invite_token = ? AND status = \'pending\''
+    ).get(cleanToken);
+
+    if (!inv) throw new Error('Invalid or expired Admin Invite Code.');
+    if (cleanEmail && inv.email.toLowerCase() !== cleanEmail) {
+      throw new Error(`This invite was issued specifically for ${inv.email}.`);
+    }
+    if (!name || String(name).trim().length < 2) throw new Error('Please enter your full name.');
+    if (!password || String(password).length < 8) throw new Error('Password must be at least 8 characters.');
+
+    const now = new Date().toISOString();
+    const existing = this.getUserByEmail(inv.email);
+    let userId;
+
+    if (existing) {
+      userId = existing.id;
+      this.db.prepare(`
+        UPDATE users
+        SET name = ?, password_hash = ?, phone = ?, role_type = 'admin', status = 'active', onboarding_completed = 1, updated_at = ?
+        WHERE id = ?
+      `).run(String(name).trim(), hashPassword(password), String(phone || existing.phone || '').trim(), now, userId);
+    } else {
+      userId = crypto.randomUUID();
+      const empNo = String(employeeNumber || '').trim() || `ADM-${Math.floor(1000 + Math.random() * 9000)}`;
+      this.db.prepare(`
+        INSERT INTO users (
+          id, name, email, employee_number, password_hash, phone, two_factor_enabled,
+          role_type, job_role, location, start_date, supervisor_name, assigned_mentor_name,
+          status, onboarding_completed, system_access_json, metrics_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 1, 'admin', 'Platform Administrator', 'PAG Corporate & Central BDC', ?, 'Obi Onyeador', 'Obi Onyeador', 'active', 1, '{}', '{}', ?, ?)
+      `).run(userId, String(name).trim(), inv.email, empNo, hashPassword(password), String(phone).trim(), now.slice(0, 10), now, now);
+    }
+
+    this.db.prepare('UPDATE admin_invites SET status = \'accepted\', accepted_at = ? WHERE id = ?').run(now, inv.id);
+    return this.sanitizeUser(this.getUserById(userId));
+  }
+
+  logSearch({ user, query, intent, matchedArticleId, matchedTitle, answerPreview }) {
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    this.db.prepare(`
+      INSERT INTO search_logs (
+        id, user_id, user_name, user_email, employee_number,
+        query, intent, matched_article_id, matched_title, answer_preview, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      id,
+      user.id,
+      user.name,
+      user.email,
+      user.employeeNumber,
+      query,
+      intent || '',
+      matchedArticleId || '',
+      matchedTitle || '',
+      String(answerPreview || '').slice(0, 400),
+      now
+    );
+    return id;
+  }
+
+  saveCoachingSession({ user, scenario, evaluation, transcript }) {
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    this.db.prepare(`
+      INSERT INTO coaching_sessions (
+        id, user_id, user_name, user_email, employee_number,
+        scenario_id, scenario_title, overall_score, opener_score, disclosure_passed,
+        objection_score, manager_coaching_note, strengths_json, improvements_json, transcript_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      id,
+      user.id,
+      user.name,
+      user.email,
+      user.employeeNumber,
+      scenario.id,
+      scenario.title,
+      evaluation.overallScore,
+      evaluation.openerScore,
+      evaluation.disclosurePassed ? 1 : 0,
+      evaluation.objectionScore,
+      evaluation.managerCoachingNote,
+      JSON.stringify(evaluation.strengths || []),
+      JSON.stringify(evaluation.improvements || []),
+      JSON.stringify(transcript || []),
+      now
+    );
+    return id;
+  }
+
+  getUserCoachingSessions(userId) {
+    return this.db.prepare('SELECT * FROM coaching_sessions WHERE user_id = ? ORDER BY created_at DESC').all(userId).map((r) => ({
+      id: r.id,
+      userId: r.user_id,
+      userName: r.user_name,
+      scenarioId: r.scenario_id,
+      scenarioTitle: r.scenario_title,
+      overallScore: r.overall_score,
+      openerScore: r.opener_score,
+      disclosurePassed: Boolean(r.disclosure_passed),
+      objectionScore: r.objection_score,
+      managerCoachingNote: r.manager_coaching_note,
+      strengths: JSON.parse(r.strengths_json || '[]'),
+      improvements: JSON.parse(r.improvements_json || '[]'),
+      transcript: JSON.parse(r.transcript_json || '[]'),
+      createdAt: r.created_at
+    }));
+  }
+
+  listFavorites(userId) {
+    return this.db.prepare('SELECT * FROM favorites WHERE user_id = ? ORDER BY created_at DESC').all(userId).map((r) => ({
+      id: r.id,
+      itemType: r.item_type,
+      itemId: r.item_id,
+      title: r.title,
+      category: r.category,
+      summary: r.summary,
+      payload: JSON.parse(r.payload_json || '{}'),
+      createdAt: r.created_at
+    }));
+  }
+
+  toggleFavorite(userId, { itemType, itemId, title, category = '', summary = '', payload = {} }) {
+    const existing = this.db.prepare(
+      'SELECT id FROM favorites WHERE user_id = ? AND item_type = ? AND item_id = ?'
+    ).get(userId, itemType, itemId);
+
+    if (existing) {
+      this.db.prepare('DELETE FROM favorites WHERE id = ?').run(existing.id);
+      return { favorited: false, id: existing.id };
+    }
+    const id = crypto.randomUUID();
+    this.db.prepare(`
+      INSERT INTO favorites (id, user_id, item_type, item_id, title, category, summary, payload_json, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, userId, itemType, itemId, title, category, summary, JSON.stringify(payload), new Date().toISOString());
+    return { favorited: true, id };
+  }
+
+  getModuleProgress(userId) {
+    const rows = this.db.prepare('SELECT * FROM module_progress WHERE user_id = ?').all(userId);
+    const map = {};
+    for (const r of rows) {
+      map[r.module_id] = {
+        moduleId: r.module_id,
+        completed: Boolean(r.completed),
+        quizScore: r.quiz_score,
+        completedSteps: JSON.parse(r.completed_steps_json || '[]'),
+        completedAt: r.completed_at
+      };
+    }
+    return map;
+  }
+
+  updateModuleProgress(userId, { moduleId, completedSteps = [], completed = false, quizScore = 100 }) {
+    const now = completed ? new Date().toISOString() : '';
+    this.db.prepare(`
+      INSERT INTO module_progress (user_id, module_id, completed, quiz_score, completed_steps_json, completed_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(user_id, module_id) DO UPDATE SET
+        completed = excluded.completed,
+        quiz_score = excluded.quiz_score,
+        completed_steps_json = excluded.completed_steps_json,
+        completed_at = CASE WHEN excluded.completed = 1 THEN excluded.completed_at ELSE module_progress.completed_at END
+    `).run(userId, moduleId, completed ? 1 : 0, quizScore, JSON.stringify(completedSteps), now);
+    return this.getModuleProgress(userId);
+  }
+
+  listAnnouncements() {
+    return this.db.prepare('SELECT * FROM announcements ORDER BY pinned DESC, created_at DESC').all().map((r) => ({
+      id: r.id,
+      title: r.title,
+      category: r.category,
+      locationScope: r.location_scope,
+      body: r.body,
+      pinned: Boolean(r.pinned),
+      authorName: r.author_name,
+      createdAt: r.created_at
+    }));
+  }
+
+  createAnnouncement({ title, category, locationScope = 'All Preston Locations', body, pinned = false, authorName }) {
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    this.db.prepare(`
+      INSERT INTO announcements (id, title, category, location_scope, body, pinned, author_name, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, title, category, locationScope, body, pinned ? 1 : 0, authorName, now);
+    return { id, title, category, locationScope, body, pinned, authorName, createdAt: now };
+  }
+
+  submitConcernReport({ user, isAnonymous = false, location, category, severity = 'Standard', description }) {
+    const id = crypto.randomUUID();
+    const ticketCode = `PAG-ETH-${Math.floor(10000 + Math.random() * 90000)}`;
+    const now = new Date().toISOString();
+    this.db.prepare(`
+      INSERT INTO concern_reports (
+        id, ticket_code, is_anonymous, reporter_user_id, reporter_name,
+        location, category, severity, description, status, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)
+    `).run(
+      id,
+      ticketCode,
+      isAnonymous ? 1 : 0,
+      isAnonymous ? '' : (user?.id || ''),
+      isAnonymous ? 'Anonymous Team Member' : (user?.name || 'Team Member'),
+      location || user?.location || 'Preston Automotive Group',
+      category,
+      severity,
+      description,
+      now
+    );
+    return { id, ticketCode, status: 'open', createdAt: now };
+  }
+
+  listConcernReports() {
+    return this.db.prepare('SELECT * FROM concern_reports ORDER BY created_at DESC').all().map((r) => ({
+      id: r.id,
+      ticketCode: r.ticket_code,
+      isAnonymous: Boolean(r.is_anonymous),
+      reporterName: r.reporter_name,
+      location: r.location,
+      category: r.category,
+      severity: r.severity,
+      description: r.description,
+      status: r.status,
+      adminNotes: r.admin_notes,
+      createdAt: r.created_at
+    }));
+  }
+
+  updateConcernReport(id, { status, adminNotes }) {
+    this.db.prepare('UPDATE concern_reports SET status = ?, admin_notes = ? WHERE id = ?').run(
+      status || 'reviewing',
+      adminNotes || '',
+      id
+    );
+  }
+
+  listCustomKbArticles() {
+    return this.db.prepare('SELECT * FROM custom_kb_articles ORDER BY created_at DESC').all().map((r) => ({
+      id: r.id,
+      title: r.title,
+      category: r.category,
+      section: r.section,
+      source: r.source,
+      tags: JSON.parse(r.tags_json || '[]'),
+      summary: r.summary,
+      directAnswer: r.direct_answer,
+      content: r.content
+    }));
+  }
+
+  createCustomKbArticle({ title, category, section = 'sales', source = 'PAG Admin Update', tags = [], directAnswer, content }) {
+    const id = `kb-custom-${crypto.randomBytes(4).toString('hex')}`;
+    const now = new Date().toISOString();
+    this.db.prepare(`
+      INSERT INTO custom_kb_articles (id, title, category, section, source, tags_json, summary, direct_answer, content, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, title, category, section, source, JSON.stringify(tags), String(directAnswer).slice(0, 180), directAnswer, content, now);
+    return id;
+  }
+
+  logOutboxMessage({ channel, recipient, subject = '', body, category = '', deliveryStatus = 'logged_outbox', metadata = {} }) {
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    this.db.prepare(`
+      INSERT INTO outbox_messages (id, channel, recipient, subject, body, category, delivery_status, metadata_json, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, channel, recipient, subject, body, category, deliveryStatus, JSON.stringify(metadata), now);
+    return { id, channel, recipient, subject, category, deliveryStatus, createdAt: now };
+  }
+
+  listOutboxMessages(limit = 50) {
+    return this.db.prepare('SELECT * FROM outbox_messages ORDER BY created_at DESC LIMIT ?').all(limit).map((r) => ({
+      id: r.id,
+      channel: r.channel,
+      recipient: r.recipient,
+      subject: r.subject,
+      body: r.body,
+      category: r.category,
+      deliveryStatus: r.delivery_status,
+      metadata: JSON.parse(r.metadata_json || '{}'),
+      createdAt: r.created_at
+    }));
+  }
+
+  listAllUsersForAdmin() {
+    const users = this.db.prepare('SELECT * FROM users ORDER BY created_at DESC').all();
+    return users.map((u) => {
+      const sanitized = this.sanitizeUser(u);
+      const sCount = this.db.prepare('SELECT count(*) as c FROM search_logs WHERE user_id = ?').get(u.id)?.c || 0;
+      const lastSearch = this.db.prepare('SELECT query, created_at FROM search_logs WHERE user_id = ? ORDER BY created_at DESC LIMIT 1').get(u.id);
+      const coachingStats = this.db.prepare(
+        'SELECT count(*) as c, avg(overall_score) as avgScore, sum(CASE WHEN disclosure_passed = 0 THEN 1 ELSE 0 END) as missedDisclosures FROM coaching_sessions WHERE user_id = ?'
+      ).get(u.id);
+      const modCompleted = this.db.prepare('SELECT count(*) as c FROM module_progress WHERE user_id = ? AND completed = 1').get(u.id)?.c || 0;
+
+      return {
+        ...sanitized,
+        searchCount: sCount,
+        lastSearchQuery: lastSearch?.query || '',
+        coachingSessionCount: coachingStats?.c || 0,
+        avgCoachingScore: coachingStats?.avgScore ? Math.round(coachingStats.avgScore) : null,
+        missedDisclosuresCount: coachingStats?.missedDisclosures || 0,
+        completedModulesCount: modCompleted,
+        totalModulesCount: SALES_TRAINING_MODULES.length
+      };
+    });
+  }
+
+  getUserAdminInspector(userId) {
+    const raw = this.getUserById(userId);
+    if (!raw) throw new Error('User not found.');
+    const user = this.sanitizeUser(raw);
+    const searches = this.db.prepare('SELECT * FROM search_logs WHERE user_id = ? ORDER BY created_at DESC LIMIT 100').all(userId).map((s) => ({
+      id: s.id,
+      query: s.query,
+      intent: s.intent,
+      matchedArticleId: s.matched_article_id,
+      matchedTitle: s.matched_title,
+      answerPreview: s.answer_preview,
+      createdAt: s.created_at
+    }));
+    const coachingSessions = this.getUserCoachingSessions(userId);
+    const moduleProgress = this.getModuleProgress(userId);
+    const checkIns = this.getUserCheckIns(userId);
+    const careerPath = CAREER_PATHS[user.jobRole] || CAREER_PATHS['Sales Consultant'];
+
+    return { user, searches, coachingSessions, moduleProgress, checkIns, careerPath };
+  }
+
+  updateUserAdminFields(userId, { assignedMentorName, assignedMentorEmail, supervisorName, location, jobRole, systemKey, systemStatus, addCertification }) {
+    const raw = this.getUserById(userId);
+    if (!raw) throw new Error('User not found.');
+    const user = this.sanitizeUser(raw);
+
+    const systems = { ...user.systemAccess };
+    if (systemKey && systems[systemKey]) {
+      systems[systemKey] = { ...systems[systemKey], status: systemStatus || 'Provisioned' };
+    } else if (systemKey) {
+      systems[systemKey] = { label: systemKey.toUpperCase(), status: systemStatus || 'Provisioned' };
+    }
+
+    const metrics = { ...user.metrics };
+    if (addCertification) {
+      const certs = Array.isArray(metrics.certifications) ? [...metrics.certifications] : [];
+      if (!certs.includes(addCertification)) certs.push(addCertification);
+      metrics.certifications = certs;
+    }
+
+    this.db.prepare(`
+      UPDATE users
+      SET assigned_mentor_name = ?, assigned_mentor_email = ?, supervisor_name = ?,
+          location = ?, job_role = ?, system_access_json = ?, metrics_json = ?, updated_at = ?
+      WHERE id = ?
+    `).run(
+      assignedMentorName ?? raw.assigned_mentor_name,
+      assignedMentorEmail ?? raw.assigned_mentor_email,
+      supervisorName ?? raw.supervisor_name,
+      location ?? raw.location,
+      jobRole ?? raw.job_role,
+      JSON.stringify(systems),
+      JSON.stringify(metrics),
+      new Date().toISOString(),
+      userId
+    );
+    return this.sanitizeUser(this.getUserById(userId));
+  }
+
+  getUserCheckIns(userId) {
+    return this.db.prepare('SELECT * FROM check_ins WHERE user_id = ? ORDER BY due_date ASC').all(userId).map((c) => ({
+      id: c.id,
+      userId: c.user_id,
+      employeeName: c.employee_name,
+      location: c.location,
+      managerName: c.manager_name,
+      milestoneType: c.milestone_type,
+      milestoneLabel: c.milestone_label,
+      dueDate: c.due_date,
+      status: c.status,
+      gmFlagged: Boolean(c.gm_flagged),
+      notes: c.notes,
+      stayInterview: JSON.parse(c.stay_interview_json || '{}'),
+      completedAt: c.completed_at
+    }));
+  }
+
+  completeCheckIn(checkInId, { notes = '', stayInterview = null }) {
+    const row = this.db.prepare('SELECT * FROM check_ins WHERE id = ?').get(checkInId);
+    if (!row) throw new Error('Check-in milestone not found.');
+    const now = new Date().toISOString();
+    this.db.prepare(`
+      UPDATE check_ins
+      SET status = 'completed', gm_flagged = 0, notes = ?, stay_interview_json = ?, completed_at = ?
+      WHERE id = ?
+    `).run(
+      notes,
+      stayInterview ? JSON.stringify(stayInterview) : row.stay_interview_json,
+      now,
+      checkInId
+    );
+    return this.db.prepare('SELECT * FROM check_ins WHERE id = ?').get(checkInId);
+  }
+
+  markManagerWelcomeSent(userId) {
+    this.db.prepare('UPDATE users SET manager_welcome_sent = 1, updated_at = ? WHERE id = ?').run(new Date().toISOString(), userId);
+  }
+
+  getManagerWorkflowHub(locationFilter = '') {
+    const allUsers = this.db.prepare('SELECT * FROM users WHERE role_type = \'employee\' ORDER BY start_date DESC').all()
+      .map((u) => this.sanitizeUser(u))
+      .filter((u) => !u.metrics?.exited)
+      .filter((u) => !locationFilter || u.location === locationFilter);
+
+    const allCheckIns = this.db.prepare('SELECT * FROM check_ins ORDER BY due_date ASC').all()
+      .map((c) => ({
+        id: c.id,
+        userId: c.user_id,
+        employeeName: c.employee_name,
+        location: c.location,
+        managerName: c.manager_name,
+        milestoneType: c.milestone_type,
+        milestoneLabel: c.milestone_label,
+        dueDate: c.due_date,
+        status: c.status,
+        gmFlagged: Boolean(c.gm_flagged),
+        notes: c.notes,
+        stayInterview: JSON.parse(c.stay_interview_json || '{}'),
+        completedAt: c.completed_at
+      }))
+      .filter((c) => !locationFilter || c.location === locationFilter);
+
+    // Build Weekly Coaching Digests
+    const coachingDigest = [];
+    const stayInterviewPrompts = [];
+    const anniversaryTriggers = [];
+    const pendingWelcomePrompts = [];
+
+    for (const emp of allUsers) {
+      const tenureDays = daysBetween(emp.startDate);
+      const progress = this.getModuleProgress(emp.id);
+      const sessions = this.getUserCoachingSessions(emp.id);
+
+      if (emp.onboardingCompleted && !emp.managerWelcomeSent) {
+        pendingWelcomePrompts.push({
+          userId: emp.id,
+          employeeName: emp.name,
+          email: emp.email,
+          location: emp.location,
+          jobRole: emp.jobRole,
+          startDate: emp.startDate,
+          supervisorName: emp.supervisorName,
+          assignedMentorName: emp.assignedMentorName
+        });
+      }
+
+      const overdueModules = SALES_TRAINING_MODULES.filter(
+        (m) => tenureDays > m.dueDay && !progress[m.id]?.completed
+      );
+
+      const missedDisclosureSessions = sessions.filter((s) => !s.disclosurePassed);
+      const weakOpenerSessions = sessions.filter((s) => s.openerScore < 74);
+
+      const moments = [];
+      if (overdueModules.length > 0) {
+        moments.push({
+          type: 'overdue_modules',
+          severity: 'high',
+          headline: `${overdueModules.length} Overdue Training Module${overdueModules.length > 1 ? 's' : ''}`,
+          detail: `Past Day-${overdueModules[0].dueDay} target: ${overdueModules.map((m) => m.pillar).join(', ')}`
+        });
+      }
+      if (missedDisclosureSessions.length > 0) {
+        moments.push({
+          type: 'missed_disclosure',
+          severity: 'critical',
+          headline: `Missed Call Disclosure (${missedDisclosureSessions.length}x in AI Role-Play)`,
+          detail: `Latest in "${missedDisclosureSessions[0].scenarioTitle}": ${missedDisclosureSessions[0].managerCoachingNote}`
+        });
+      }
+      if (weakOpenerSessions.length > 0) {
+        moments.push({
+          type: 'weak_opener',
+          severity: 'medium',
+          headline: `Weak Call/Showroom Opener (Score ${weakOpenerSessions[0].openerScore}/100)`,
+          detail: 'Needs coaching on warm store branding + crisp authority in first 15 seconds.'
+        });
+      }
+      if ((emp.metrics?.callOffsLast30d || 0) >= 2 || (emp.metrics?.trainingVelocityDelta || 0) <= -30) {
+        moments.push({
+          type: 'drift_warning',
+          severity: 'high',
+          headline: 'Attendance / Training Velocity Drift',
+          detail: `${emp.metrics.callOffsLast30d || 0} last-minute call-offs & ${emp.metrics.shiftSwapsLast30d || 0} shift swaps in last 30d.`
+        });
+      }
+
+      if (moments.length > 0) {
+        coachingDigest.push({
+          userId: emp.id,
+          employeeName: emp.name,
+          employeeNumber: emp.employeeNumber,
+          location: emp.location,
+          jobRole: emp.jobRole,
+          supervisorName: emp.supervisorName,
+          assignedMentorName: emp.assignedMentorName,
+          tenureDays,
+          moments
+        });
+      }
+
+      // Days 60 to 95 Stay Interview window
+      const stayCheckIn = allCheckIns.find(
+        (c) => c.userId === emp.id && (c.milestoneType === 'day_60' || c.milestoneType === 'day_90') && c.status !== 'completed'
+      );
+      if ((tenureDays >= 50 && tenureDays <= 110) || stayCheckIn) {
+        if (stayCheckIn && (tenureDays >= 45 || stayCheckIn.status === 'overdue')) {
+          stayInterviewPrompts.push({
+            checkInId: stayCheckIn.id,
+            userId: emp.id,
+            employeeName: emp.name,
+            location: emp.location,
+            supervisorName: emp.supervisorName,
+            tenureDays,
+            milestoneLabel: stayCheckIn.milestoneLabel,
+            dueDate: stayCheckIn.dueDate,
+            status: stayCheckIn.status
+          });
+        }
+      }
+
+      // 6-Month (165–200d) and 1-Year (350–390d) Anniversary Recognition
+      if ((tenureDays >= 165 && tenureDays <= 205) || (tenureDays >= 350 && tenureDays <= 400)) {
+        anniversaryTriggers.push({
+          userId: emp.id,
+          employeeName: emp.name,
+          location: emp.location,
+          jobRole: emp.jobRole,
+          tenureDays,
+          milestone: tenureDays >= 340 ? '1-Year PAG Anniversary' : '6-Month Milestone Anniversary',
+          certifications: emp.metrics?.certifications || []
+        });
+      }
+    }
+
+    return {
+      checkIns: allCheckIns,
+      coachingDigest,
+      stayInterviewPrompts,
+      anniversaryTriggers,
+      pendingWelcomePrompts
+    };
+  }
+
+  computeWorkforceAnalytics() {
+    const rawEmployees = this.db.prepare('SELECT * FROM users WHERE role_type = \'employee\'').all().map((u) => this.sanitizeUser(u));
+    const allCheckIns = this.db.prepare('SELECT * FROM check_ins').all();
+
+    // Cohort averages
+    const salesCohortAvgFirstSaleDays = 9.5;
+    const salesCohortAvgMonthlyUnits = 11.2;
+    const serviceCohortAvgFirstBilledDays = 4.2;
+
+    const checkpointEscalations = [];
+    const rampVelocityAlerts = [];
+    const absenceDriftAlerts = [];
+    const employeeRiskRows = [];
+    const managerMap = new Map();
+
+    for (const emp of rawEmployees) {
+      const mgr = emp.supervisorName || 'Unassigned Manager';
+      if (!managerMap.has(mgr)) {
+        managerMap.set(mgr, {
+          managerName: mgr,
+          primaryLocation: emp.location,
+          totalManaged: 0,
+          activeCount: 0,
+          exitedCount: 0,
+          exitedBeforeDay90: 0,
+          highRiskActiveCount: 0,
+          overdueCheckpoints: 0,
+          completedStayInterviews: 0
+        });
+      }
+      const mStats = managerMap.get(mgr);
+      mStats.totalManaged += 1;
+
+      const tenureDays = emp.metrics?.exited
+        ? (emp.metrics.daysEmployedAtExit || 45)
+        : daysBetween(emp.startDate);
+
+      if (emp.metrics?.exited) {
+        mStats.exitedCount += 1;
+        if (tenureDays < 90) mStats.exitedBeforeDay90 += 1;
+        continue;
+      }
+
+      mStats.activeCount += 1;
+      const empCheckIns = allCheckIns.filter((c) => c.user_id === emp.id);
+      const completedStay = empCheckIns.filter((c) => c.status === 'completed' && c.stay_interview_json && c.stay_interview_json !== '{}').length;
+      mStats.completedStayInterviews += completedStay;
+
+      const progress = this.getModuleProgress(emp.id);
+      const completedModCount = Object.values(progress).filter((p) => p.completed).length;
+      const completionPct = Math.round((completedModCount / SALES_TRAINING_MODULES.length) * 100);
+
+      let riskScore = 12;
+      const riskSignals = [];
+
+      // 1. Missing 30 or 60 day check-in -> GM Escalation
+      const missing30or60 = empCheckIns.filter(
+        (c) => (c.milestone_type === 'day_30' || c.milestone_type === 'day_60') &&
+               (c.status === 'overdue' || (tenureDays > (c.milestone_type === 'day_30' ? 32 : 62) && c.status !== 'completed'))
+      );
+
+      if (missing30or60.length > 0) {
+        const locObj = PRESTON_LOCATIONS.find((l) => l.name === emp.location) || PRESTON_LOCATIONS[0];
+        riskScore += 26;
+        mStats.overdueCheckpoints += missing30or60.length;
+        riskSignals.push(`Missing ${missing30or60.map((x) => x.milestone_type.replace('_', ' ').toUpperCase()).join(' & ')} check-in`);
+        checkpointEscalations.push({
+          userId: emp.id,
+          employeeName: emp.name,
+          employeeNumber: emp.employeeNumber,
+          location: emp.location,
+          generalManager: locObj.gm,
+          directManager: mgr,
+          tenureDays,
+          missingMilestones: missing30or60.map((x) => x.milestone_label),
+          dueDate: missing30or60[0].due_date
+        });
+      }
+
+      // 2. Ramp Velocity vs Store & Role Cohort
+      const isFixedOps = /service|tech|apprentice/i.test(emp.jobRole);
+      if (!isFixedOps && tenureDays >= 14) {
+        const firstSale = emp.metrics?.timeToFirstSaleDays;
+        const units = emp.metrics?.monthlyUnits ?? 0;
+        if (firstSale === null || firstSale > salesCohortAvgFirstSaleDays * 1.45 || (tenureDays >= 35 && units < 6)) {
+          riskScore += 24;
+          const detail = firstSale === null
+            ? `Day ${tenureDays} with 0 delivered sales (Store cohort avg: ${salesCohortAvgFirstSaleDays}d to 1st sale)`
+            : `First sale took ${firstSale}d vs ${salesCohortAvgFirstSaleDays}d cohort avg • Current pace: ${units} units/mo (Cohort: ${salesCohortAvgMonthlyUnits})`;
+          riskSignals.push('Behind cohort ramp velocity');
+          rampVelocityAlerts.push({
+            userId: emp.id,
+            employeeName: emp.name,
+            location: emp.location,
+            jobRole: emp.jobRole,
+            directManager: mgr,
+            metricLabel: firstSale === null ? 'No First Sale Yet' : `${firstSale}d to 1st Sale`,
+            cohortBenchmark: `${salesCohortAvgFirstSaleDays}d / ${salesCohortAvgMonthlyUnits} units`,
+            monthlyUnits: units,
+            detail
+          });
+        }
+      } else if (isFixedOps && tenureDays >= 7) {
+        const firstBilled = emp.metrics?.timeToFirstBilledHourDays;
+        if (firstBilled === null || firstBilled > serviceCohortAvgFirstBilledDays * 1.6) {
+          riskScore += 22;
+          riskSignals.push('Slow time-to-first-billed-hour');
+          rampVelocityAlerts.push({
+            userId: emp.id,
+            employeeName: emp.name,
+            location: emp.location,
+            jobRole: emp.jobRole,
+            directManager: mgr,
+            metricLabel: firstBilled === null ? '0 Billed Hours' : `${firstBilled}d to 1st Billed Hr`,
+            cohortBenchmark: `${serviceCohortAvgFirstBilledDays}d cohort avg`,
+            monthlyUnits: 0,
+            detail: `Technician/Advisor ramp lagging fixed-ops cohort (${serviceCohortAvgFirstBilledDays}d benchmark).`
+          });
+        }
+      }
+
+      // 3. Absence & Training Drift
+      const callOffs = emp.metrics?.callOffsLast30d || 0;
+      const swaps = emp.metrics?.shiftSwapsLast30d || 0;
+      const velocityDelta = emp.metrics?.trainingVelocityDelta || 0;
+      if (callOffs >= 2 || swaps >= 3 || velocityDelta <= -25) {
+        const driftPoints = Math.min(36, callOffs * 9 + swaps * 4 + (velocityDelta <= -25 ? 14 : 0));
+        riskScore += driftPoints;
+        riskSignals.push(`${callOffs} call-offs, ${swaps} shift swaps, ${velocityDelta}% training velocity shift`);
+        absenceDriftAlerts.push({
+          userId: emp.id,
+          employeeName: emp.name,
+          location: emp.location,
+          directManager: mgr,
+          callOffsLast30d: callOffs,
+          shiftSwapsLast30d: swaps,
+          trainingCompletionPct: completionPct,
+          trainingVelocityDelta: velocityDelta
+        });
+      }
+
+      riskScore = Math.min(97, riskScore);
+      const riskBand = riskScore >= 70 ? 'Critical' : riskScore >= 48 ? 'High' : riskScore >= 28 ? 'Moderate' : 'Low';
+      if (riskScore >= 48) mStats.highRiskActiveCount += 1;
+
+      employeeRiskRows.push({
+        userId: emp.id,
+        name: emp.name,
+        employeeNumber: emp.employeeNumber,
+        location: emp.location,
+        jobRole: emp.jobRole,
+        directManager: mgr,
+        mentor: emp.assignedMentorName,
+        tenureDays,
+        trainingCompletionPct: completionPct,
+        riskScore,
+        riskBand,
+        riskSignals
+      });
+    }
+
+    employeeRiskRows.sort((a, b) => b.riskScore - a.riskScore);
+
+    const managerRollups = Array.from(managerMap.values()).map((m) => {
+      const retentionPct = m.totalManaged > 0
+        ? Math.round(((m.totalManaged - m.exitedCount) / m.totalManaged) * 100)
+        : 100;
+      return {
+        ...m,
+        retentionRatePct: retentionPct,
+        coachingPriority: m.exitedBeforeDay90 >= 2 || m.highRiskActiveCount >= 2 || m.overdueCheckpoints >= 2
+          ? 'Target Coaching Recommended'
+          : 'Healthy Retention'
+      };
+    }).sort((a, b) => a.retentionRatePct - b.retentionRatePct || b.highRiskActiveCount - a.highRiskActiveCount);
+
+    return {
+      summary: {
+        activeEmployees: employeeRiskRows.length,
+        criticalOrHighRiskCount: employeeRiskRows.filter((e) => e.riskScore >= 48).length,
+        gmCheckpointEscalationsCount: checkpointEscalations.length,
+        rampAlertsCount: rampVelocityAlerts.length,
+        driftAlertsCount: absenceDriftAlerts.length,
+        group90DayRetentionPct: rawEmployees.length
+          ? Math.round(((rawEmployees.length - rawEmployees.filter((e) => e.metrics?.exited && (e.metrics.daysEmployedAtExit || 45) < 90).length) / rawEmployees.length) * 100)
+          : 100,
+        industryBenchmarkFirstYearTurnoverPct: 58,
+        industryBenchmarkPre90DayTurnoverPct: 27.6
+      },
+      checkpointEscalations,
+      rampVelocityAlerts,
+      absenceDriftAlerts,
+      managerRollups,
+      employeeRiskRows
+    };
+  }
+
+  importWorkforceRecords(records = []) {
+    let updated = 0;
+    let created = 0;
+    const now = new Date().toISOString();
+
+    for (const rec of records) {
+      const empNo = String(rec.employeeNumber || rec.employee_number || '').trim();
+      const email = String(rec.email || '').trim().toLowerCase();
+      if (!empNo && !email) continue;
+
+      let existing = empNo
+        ? this.db.prepare('SELECT * FROM users WHERE lower(employee_number) = lower(?)').get(empNo)
+        : null;
+      if (!existing && email) existing = this.getUserByEmail(email);
+
+      const incomingMetrics = {
+        timeToFirstSaleDays: rec.timeToFirstSaleDays !== undefined && rec.timeToFirstSaleDays !== '' ? Number(rec.timeToFirstSaleDays) : null,
+        timeToFirstBilledHourDays: rec.timeToFirstBilledHourDays !== undefined && rec.timeToFirstBilledHourDays !== '' ? Number(rec.timeToFirstBilledHourDays) : null,
+        monthlyUnits: Number(rec.monthlyUnits || 0),
+        callOffsLast30d: Number(rec.callOffsLast30d || 0),
+        shiftSwapsLast30d: Number(rec.shiftSwapsLast30d || 0),
+        trainingVelocityDelta: Number(rec.trainingVelocityDelta || 0),
+        certifications: Array.isArray(rec.certifications)
+          ? rec.certifications
+          : String(rec.certifications || '').split(';').map((s) => s.trim()).filter(Boolean),
+        exited: Boolean(rec.exited === true || rec.exited === 'true' || rec.exited === '1'),
+        daysEmployedAtExit: rec.daysEmployedAtExit ? Number(rec.daysEmployedAtExit) : null
+      };
+
+      if (existing) {
+        const mergedMetrics = { ...JSON.parse(existing.metrics_json || '{}'), ...incomingMetrics };
+        this.db.prepare(`
+          UPDATE users
+          SET location = COALESCE(NULLIF(?, ''), location),
+              supervisor_name = COALESCE(NULLIF(?, ''), supervisor_name),
+              job_role = COALESCE(NULLIF(?, ''), job_role),
+              metrics_json = ?, updated_at = ?
+          WHERE id = ?
+        `).run(
+          rec.location || '',
+          rec.supervisorName || '',
+          rec.jobRole || '',
+          JSON.stringify(mergedMetrics),
+          now,
+          existing.id
+        );
+        updated += 1;
+      } else if (rec.name && email && empNo) {
+        const createdUser = this.createPreRegisteredEmployee({
+          name: rec.name,
+          email,
+          employeeNumber: empNo,
+          location: rec.location || 'Preston Hyundai of Millsboro',
+          jobRole: rec.jobRole || 'Sales Consultant',
+          supervisorName: rec.supervisorName || 'Theresa Whalen'
+        });
+        this.db.prepare('UPDATE users SET start_date = ?, metrics_json = ? WHERE id = ?').run(
+          rec.startDate || now.slice(0, 10),
+          JSON.stringify(incomingMetrics),
+          createdUser.id
+        );
+        created += 1;
+      }
+    }
+    return { updated, created, totalProcessed: updated + created };
+  }
+}

@@ -1,0 +1,740 @@
+import 'package:material_ui/material_ui.dart';
+import '../services/onboarding_service.dart';
+
+class AuthScreen extends StatefulWidget {
+  const AuthScreen({super.key});
+
+  @override
+  State<AuthScreen> createState() => _AuthScreenState();
+}
+
+class _AuthScreenState extends State<AuthScreen> {
+  String _mode = 'login'; // 'login' | 'new_emp' | 'admin_invite' | 'otp'
+  bool _busy = false;
+  String? _error;
+
+  // Login controllers
+  final _loginEmailCtrl = TextEditingController(text: 'sending2obi@gmail.com');
+  final _loginPwCtrl = TextEditingController(text: 'Preston8886!');
+
+  // New Employee Claim controllers
+  final _claimEmailCtrl = TextEditingController();
+  final _claimEmpNoCtrl = TextEditingController();
+  Map<String, dynamic>? _matchedEmployee;
+  final _newPhoneCtrl = TextEditingController();
+  final _newPwCtrl = TextEditingController();
+  final _newPwConfirmCtrl = TextEditingController();
+
+  // Admin Invite controllers
+  final _invCodeCtrl = TextEditingController();
+  final _invEmailCtrl = TextEditingController();
+  final _invNameCtrl = TextEditingController();
+  final _invPhoneCtrl = TextEditingController();
+  final _invPwCtrl = TextEditingController();
+
+  // 2FA OTP controllers
+  String _challengeId = '';
+  String _maskedPhone = '';
+  String? _outboxCode;
+  final _otpCtrl = TextEditingController();
+
+  final _svc = OnboardingService.instance;
+
+  Future<void> _submitLogin() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final res = await _svc.login(_loginEmailCtrl.text, _loginPwCtrl.text);
+      if (res['requires2fa'] == true) {
+        setState(() {
+          _challengeId = res['challengeId'] as String;
+          _maskedPhone = (res['maskedPhone'] ?? 'your phone').toString();
+          _outboxCode = res['outboxVerificationCode']?.toString();
+          _mode = 'otp';
+        });
+      }
+    } catch (e) {
+      setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _verifyNewEmpMatch() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final emp = await _svc.verifyNewEmployee(
+        _claimEmailCtrl.text,
+        _claimEmpNoCtrl.text,
+      );
+      setState(() {
+        _matchedEmployee = emp;
+        _newPhoneCtrl.text = (emp['phone'] ?? '').toString();
+      });
+    } catch (e) {
+      setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _activateNewEmp() async {
+    if (_newPwCtrl.text.length < 8) {
+      setState(() => _error = 'Password must be at least 8 characters.');
+      return;
+    }
+    if (_newPwCtrl.text != _newPwConfirmCtrl.text) {
+      setState(() => _error = 'Passwords do not match.');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final res = await _svc.activateNewEmployee(
+        email: _matchedEmployee!['email'] as String,
+        employeeNumber: _matchedEmployee!['employeeNumber'] as String,
+        password: _newPwCtrl.text,
+        phone: _newPhoneCtrl.text,
+      );
+      if (res['requires2fa'] == true) {
+        setState(() {
+          _challengeId = res['challengeId'] as String;
+          _maskedPhone = (res['maskedPhone'] ?? 'your phone').toString();
+          _outboxCode = res['outboxVerificationCode']?.toString();
+          _mode = 'otp';
+        });
+      }
+    } catch (e) {
+      setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _acceptAdminInvite() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final res = await _svc.acceptAdminInvite(
+        inviteToken: _invCodeCtrl.text,
+        email: _invEmailCtrl.text,
+        name: _invNameCtrl.text,
+        phone: _invPhoneCtrl.text,
+        password: _invPwCtrl.text,
+      );
+      if (res['requires2fa'] == true) {
+        setState(() {
+          _challengeId = res['challengeId'] as String;
+          _maskedPhone = (res['maskedPhone'] ?? 'your phone').toString();
+          _outboxCode = res['outboxVerificationCode']?.toString();
+          _mode = 'otp';
+        });
+      }
+    } catch (e) {
+      setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _submitOtp() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await _svc.verify2fa(_challengeId, _otpCtrl.text);
+    } catch (e) {
+      setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: const Color(0xFF121E2F),
+      body: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(20),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 480),
+            child: Card(
+              elevation: 4,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          width: 44,
+                          height: 44,
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF121E2F),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          alignment: Alignment.center,
+                          child: const Text(
+                            'P',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w800,
+                              fontSize: 22,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        const Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'PRESTON AUTOMOTIVE GROUP',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: 0.8,
+                                  color: Color(0xFF1363C6),
+                                ),
+                              ),
+                              Text(
+                                'Onboarding & AI Coaching',
+                                style: TextStyle(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 18),
+                    if (_mode != 'otp')
+                      SegmentedButton<String>(
+                        segments: const [
+                          ButtonSegment(value: 'login', label: Text('Sign In')),
+                          ButtonSegment(
+                              value: 'new_emp', label: Text('New Employee')),
+                          ButtonSegment(
+                              value: 'admin_invite', label: Text('Admin Invite')),
+                        ],
+                        selected: {_mode},
+                        onSelectionChanged: (s) {
+                          setState(() {
+                            _mode = s.first;
+                            _error = null;
+                            _matchedEmployee = null;
+                          });
+                        },
+                      ),
+                    if (_error != null) ...[
+                      const SizedBox(height: 14),
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFEE2E2),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          _error!,
+                          style: const TextStyle(
+                              color: Color(0xFFB91C1C), fontSize: 13),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 18),
+                    if (_mode == 'login') _buildLoginForm(),
+                    if (_mode == 'new_emp') _buildNewEmployeeForm(),
+                    if (_mode == 'admin_invite') _buildAdminInviteForm(),
+                    if (_mode == 'otp') _buildOtpForm(),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLoginForm() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TextField(
+          controller: _loginEmailCtrl,
+          decoration: const InputDecoration(
+            labelText: 'Email Address',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _loginPwCtrl,
+          obscureText: true,
+          decoration: const InputDecoration(
+            labelText: 'Password',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 16),
+        FilledButton(
+          onPressed: _busy ? null : _submitLogin,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Text(_busy ? 'Verifying...' : 'Continue with Phone 2FA'),
+          ),
+        ),
+        const SizedBox(height: 14),
+        const Text(
+          'Quick Demo Personas:',
+          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            ActionChip(
+              label: const Text('Admin: Obi (#8886)'),
+              onPressed: () {
+                setState(() {
+                  _loginEmailCtrl.text = 'sending2obi@gmail.com';
+                  _loginPwCtrl.text = 'Preston8886!';
+                });
+              },
+            ),
+            ActionChip(
+              label: const Text('New Hire: Alex (#9201)'),
+              onPressed: () {
+                setState(() {
+                  _mode = 'new_emp';
+                  _claimEmailCtrl.text = 'alex.rivera@prestonmotor.com';
+                  _claimEmpNoCtrl.text = '9201';
+                });
+              },
+            ),
+            ActionChip(
+              label: const Text('Manager: Theresa'),
+              onPressed: () {
+                setState(() {
+                  _loginEmailCtrl.text = 'twhalen@prestonmotor.com';
+                  _loginPwCtrl.text = 'Manager4102!';
+                });
+              },
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildNewEmployeeForm() {
+    if (_matchedEmployee == null) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text(
+            'Welcome to Preston! Enter the Email and Employee Number registered by your Admin to set up your password.',
+            style: TextStyle(fontSize: 13, color: Colors.black87),
+          ),
+          const SizedBox(height: 14),
+          TextField(
+            controller: _claimEmailCtrl,
+            decoration: const InputDecoration(
+              labelText: 'Registered Email Address',
+              hintText: 'alex.rivera@prestonmotor.com',
+              border: OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _claimEmpNoCtrl,
+            decoration: const InputDecoration(
+              labelText: 'Employee Number',
+              hintText: '9201',
+              border: OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 16),
+          FilledButton(
+            onPressed: _busy ? null : _verifyNewEmpMatch,
+            child: const Padding(
+              padding: EdgeInsets.symmetric(vertical: 12),
+              child: Text('Verify Employee Record'),
+            ),
+          ),
+        ],
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: const Color(0xFFE0F2FE),
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Text(
+            'Matched: ${_matchedEmployee!['name']} (#${_matchedEmployee!['employeeNumber']})\nMentor: ${_matchedEmployee!['assignedMentorName']} • ${_matchedEmployee!['location']}',
+            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+          ),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _newPhoneCtrl,
+          decoration: const InputDecoration(
+            labelText: 'Mobile Phone (for SMS 2FA)',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _newPwCtrl,
+          obscureText: true,
+          decoration: const InputDecoration(
+            labelText: 'Create New Password (8+ chars)',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _newPwConfirmCtrl,
+          obscureText: true,
+          decoration: const InputDecoration(
+            labelText: 'Confirm Password',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 16),
+        FilledButton(
+          onPressed: _busy ? null : _activateNewEmp,
+          child: const Padding(
+            padding: EdgeInsets.symmetric(vertical: 12),
+            child: Text('Create Password & Verify Phone'),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildAdminInviteForm() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TextField(
+          controller: _invCodeCtrl,
+          decoration: const InputDecoration(
+            labelText: 'Admin Invite Code (PAG-ADM-...)',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 10),
+        TextField(
+          controller: _invEmailCtrl,
+          decoration: const InputDecoration(
+            labelText: 'Invited Email Address',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 10),
+        TextField(
+          controller: _invNameCtrl,
+          decoration: const InputDecoration(
+            labelText: 'Your Full Name',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 10),
+        TextField(
+          controller: _invPhoneCtrl,
+          decoration: const InputDecoration(
+            labelText: 'Mobile Phone (for 2FA)',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 10),
+        TextField(
+          controller: _invPwCtrl,
+          obscureText: true,
+          decoration: const InputDecoration(
+            labelText: 'Create Admin Password',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 16),
+        FilledButton(
+          onPressed: _busy ? null : _acceptAdminInvite,
+          child: const Padding(
+            padding: EdgeInsets.symmetric(vertical: 12),
+            child: Text('Create Admin Account'),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildOtpForm() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Text(
+          'Phone 2-Factor Verification',
+          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          'Enter the 6-digit SMS code sent to $_maskedPhone.',
+          style: const TextStyle(fontSize: 13, color: Colors.black54),
+        ),
+        if (_outboxCode != null && _outboxCode!.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: const Color(0xFFDBEAFE),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  'Instant Outbox SMS Code: $_outboxCode',
+                  style: const TextStyle(
+                      fontWeight: FontWeight.w700, fontSize: 13),
+                ),
+                TextButton(
+                  onPressed: () => setState(() => _otpCtrl.text = _outboxCode!),
+                  child: const Text('Use Code'),
+                ),
+              ],
+            ),
+          ),
+        ],
+        const SizedBox(height: 14),
+        TextField(
+          controller: _otpCtrl,
+          keyboardType: TextInputType.number,
+          maxLength: 6,
+          decoration: const InputDecoration(
+            labelText: '6-Digit Verification Code',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            OutlinedButton(
+              onPressed: () => setState(() => _mode = 'login'),
+              child: const Text('Back'),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: FilledButton(
+                onPressed: _busy ? null : _submitOtp,
+                child: const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 12),
+                  child: Text('Verify & Sign In'),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+// =========================================================
+// 6-QUESTION ONBOARDING SETUP WIZARD
+// =========================================================
+class OnboardingWizardScreen extends StatefulWidget {
+  const OnboardingWizardScreen({super.key});
+
+  @override
+  State<OnboardingWizardScreen> createState() => _OnboardingWizardScreenState();
+}
+
+class _OnboardingWizardScreenState extends State<OnboardingWizardScreen> {
+  final _svc = OnboardingService.instance;
+  late String _location;
+  late String _role;
+  final _startDateCtrl = TextEditingController(
+      text: DateTime.now().toIso8601String().substring(0, 10));
+  bool _soldCarsBefore = false;
+  bool _soldAtPrestonBefore = false;
+  final _soldWhereCtrl = TextEditingController();
+  final _supervisorCtrl = TextEditingController(text: 'Theresa Whalen');
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _location = _svc.currentUser?['location']?.toString() ??
+        OnboardingService.prestonLocations.first;
+    if (!OnboardingService.prestonLocations.contains(_location)) {
+      _location = OnboardingService.prestonLocations.first;
+    }
+    _role = _svc.currentUser?['jobRole']?.toString() ??
+        OnboardingService.prestonRoles.first;
+    if (!OnboardingService.prestonRoles.contains(_role)) {
+      _role = OnboardingService.prestonRoles.first;
+    }
+  }
+
+  Future<void> _submit() async {
+    setState(() => _saving = true);
+    try {
+      await _svc.completeOnboardingSetup(
+        location: _location,
+        startDate: _startDateCtrl.text,
+        soldCarsBefore: _soldCarsBefore,
+        soldWhere: _soldCarsBefore ? _soldWhereCtrl.text : '',
+        soldAtPrestonBefore: _soldCarsBefore && _soldAtPrestonBefore,
+        jobRole: _role,
+        supervisorName: _supervisorCtrl.text,
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+                'Welcome Packet emailed, CRM/DMS logins provisioned & Culture Mentor assigned!'),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Preston Onboarding Setup')),
+      body: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(20),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 640),
+            child: Card(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Text(
+                      'Complete Your 6 Onboarding Questions',
+                      style:
+                          TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
+                    ),
+                    const SizedBox(height: 6),
+                    const Text(
+                      'This configures your dealership profile, provisions CRM/DMS/Dialer logins, pairs your Culture Mentor, and dispatches your Day 1 Welcome Packet.',
+                      style: TextStyle(color: Colors.black54),
+                    ),
+                    const SizedBox(height: 20),
+                    DropdownButtonFormField<String>(
+                      initialValue: _location,
+                      decoration: const InputDecoration(
+                        labelText: '1. What location are you at?',
+                        border: OutlineInputBorder(),
+                      ),
+                      items: OnboardingService.prestonLocations
+                          .map((l) =>
+                              DropdownMenuItem(value: l, child: Text(l)))
+                          .toList(),
+                      onChanged: (v) =>
+                          setState(() => _location = v ?? _location),
+                    ),
+                    const SizedBox(height: 14),
+                    TextField(
+                      controller: _startDateCtrl,
+                      decoration: const InputDecoration(
+                        labelText: '2. What was your start date? (YYYY-MM-DD)',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('3. Have you sold cars before?'),
+                      value: _soldCarsBefore,
+                      onChanged: (v) => setState(() => _soldCarsBefore = v),
+                    ),
+                    if (_soldCarsBefore) ...[
+                      TextField(
+                        controller: _soldWhereCtrl,
+                        decoration: const InputDecoration(
+                          labelText:
+                              '4. If so, then where? (Dealership / Group)',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                      CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text(
+                            'I previously sold at Preston Automotive Group'),
+                        value: _soldAtPrestonBefore,
+                        onChanged: (v) =>
+                            setState(() => _soldAtPrestonBefore = v ?? false),
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String>(
+                      initialValue: _role,
+                      decoration: const InputDecoration(
+                        labelText: '5. What is your role?',
+                        border: OutlineInputBorder(),
+                      ),
+                      items: OnboardingService.prestonRoles
+                          .map((r) =>
+                              DropdownMenuItem(value: r, child: Text(r)))
+                          .toList(),
+                      onChanged: (v) => setState(() => _role = v ?? _role),
+                    ),
+                    const SizedBox(height: 14),
+                    TextField(
+                      controller: _supervisorCtrl,
+                      decoration: const InputDecoration(
+                        labelText: '6. Who is your supervisor?',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                    FilledButton(
+                      onPressed: _saving ? null : _submit,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        child: Text(_saving
+                            ? 'Provisioning Access...'
+                            : 'Provision Logins, Assign Buddy & Launch App'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Preston Automotive Onboarding — Knowledge Base, Coaching &amp; Workforce Platform</title>
+  <meta name="description" content="Preston Automotive Group employee onboarding hub with natural-language knowledge base answers, AI role-play sales simulations, manager check-in automation, career pathing, and predictive retention analytics." />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <!-- =========================================================
+       AUTHENTICATION & NEW EMPLOYEE CLAIM VIEW
+       ========================================================= -->
+  <section id="auth-screen" class="auth-shell">
+    <div class="auth-layout">
+      <aside class="auth-brand-panel">
+        <div class="brand-lockup">
+          <img src="/icon.svg" alt="Preston Automotive Logo" class="brand-mark" />
+          <div>
+            <span class="brand-kicker">Preston Automotive Group</span>
+            <strong class="brand-name">Onboarding &amp; Coaching Hub</strong>
+          </div>
+        </div>
+
+        <div class="auth-hero-copy">
+          <h1 id="auth-main-heading">Every answer, milestone, and sales playbook from Day 1 forward.</h1>
+          <p>Ask natural-language questions across Preston SOPs and CRM guides, practice recorded-line disclosures in AI role-play, track your career path, and stay connected with your Culture Mentor.</p>
+        </div>
+
+        <div class="auth-highlights">
+          <div class="auth-highlight-item">
+            <span class="highlight-num">01</span>
+            <div>
+              <strong>Natural-Language Knowledge Base</strong>
+              <span>Instant cited answers from CDK Unify, VinSolutions, 12 Steps to the Sale, and Employee Handbook.</span>
+            </div>
+          </div>
+          <div class="auth-highlight-item">
+            <span class="highlight-num">02</span>
+            <div>
+              <strong>AI Role-Play &amp; Disclosure Coaching</strong>
+              <span>Practice live phone and showroom objections with automated feedback before taking live ups.</span>
+            </div>
+          </div>
+          <div class="auth-highlight-item">
+            <span class="highlight-num">03</span>
+            <div>
+              <strong>Day 1 to Year 1 Career Pathing</strong>
+              <span>Automated mentor pairing, system provisioning, check-ins, and transparent promotion criteria.</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="quick-demo-strip">
+          <span class="demo-strip-title">Quick Test Access (Pre-Seeded Accounts)</span>
+          <div class="demo-btn-row">
+            <button type="button" id="btn-demo-admin" class="demo-chip-btn">Admin: Obi Onyeador (#8886)</button>
+            <button type="button" id="btn-demo-newhire" class="demo-chip-btn">New Employee: Alex Rivera (#9201)</button>
+            <button type="button" id="btn-demo-manager" class="demo-chip-btn">Manager: Theresa Whalen</button>
+            <button type="button" id="btn-demo-consultant" class="demo-chip-btn">Consultant: Kayla Bennett</button>
+          </div>
+        </div>
+      </aside>
+
+      <div class="auth-card-wrap">
+        <div class="auth-card">
+          <div class="auth-mode-tabs" role="tablist" aria-label="Sign in options">
+            <button type="button" id="tab-auth-login" class="auth-tab active" data-mode="login">Sign In</button>
+            <button type="button" id="tab-auth-new-emp" class="auth-tab" data-mode="new-employee">I am a New Employee</button>
+            <button type="button" id="tab-auth-admin-invite" class="auth-tab" data-mode="admin-invite">Admin Invite</button>
+          </div>
+
+          <div id="auth-error-banner" class="alert-banner alert-error hidden" role="alert"></div>
+
+          <!-- MODE 1: EXISTING USER SIGN IN -->
+          <form id="form-login" class="auth-form">
+            <div class="form-group">
+              <label for="login-email">Work or Personal Email</label>
+              <input type="email" id="login-email" required autocomplete="username" placeholder="sending2obi@gmail.com" />
+            </div>
+            <div class="form-group">
+              <label for="login-password">Password</label>
+              <input type="password" id="login-password" required autocomplete="current-password" placeholder="Enter your password" />
+            </div>
+            <button type="submit" id="btn-login-submit" class="btn btn-primary btn-block">Continue with 2FA Security</button>
+          </form>
+
+          <!-- MODE 2: NEW EMPLOYEE CLAIM (STEP 1: VERIFY EMAIL + EMP #) -->
+          <form id="form-new-emp-verify" class="auth-form hidden">
+            <p class="form-helper-note">Welcome aboard! Enter the Email Address and Employee Number your Administrator registered for you to create your password.</p>
+            <div class="form-group">
+              <label for="claim-email">Registered Email Address</label>
+              <input type="email" id="claim-email" required placeholder="alex.rivera@prestonmotor.com" />
+            </div>
+            <div class="form-group">
+              <label for="claim-emp-no">Employee Number</label>
+              <input type="text" id="claim-emp-no" required placeholder="e.g. 9201" />
+            </div>
+            <button type="submit" id="btn-claim-verify" class="btn btn-primary btn-block">Verify Employee Record</button>
+          </form>
+
+          <!-- MODE 2B: NEW EMPLOYEE CREATE PASSWORD & PHONE 2FA -->
+          <form id="form-new-emp-activate" class="auth-form hidden">
+            <div id="matched-emp-summary" class="matched-emp-box"></div>
+            <div class="form-group">
+              <label for="activate-phone">Mobile Phone Number (Preferred for SMS 2FA)</label>
+              <input type="tel" id="activate-phone" required placeholder="(302) 555-0199" />
+            </div>
+            <div class="form-group">
+              <label for="activate-password">Create New Password (Min. 8 characters)</label>
+              <input type="password" id="activate-password" required minlength="8" placeholder="Create a strong password" />
+            </div>
+            <div class="form-group">
+              <label for="activate-password-confirm">Confirm New Password</label>
+              <input type="password" id="activate-password-confirm" required minlength="8" placeholder="Re-enter your password" />
+            </div>
+            <button type="submit" id="btn-claim-activate" class="btn btn-primary btn-block">Set Password &amp; Verify Phone</button>
+          </form>
+
+          <!-- MODE 3: ACCEPT ADMIN INVITE -->
+          <form id="form-admin-invite" class="auth-form hidden">
+            <p class="form-helper-note">Received an Administrator invite email? Enter your Invite Code below to establish your Admin credentials.</p>
+            <div class="form-group">
+              <label for="invite-code-input">Admin Invite Code</label>
+              <input type="text" id="invite-code-input" required placeholder="PAG-ADM-XXXXXX" />
+            </div>
+            <div class="form-group">
+              <label for="invite-email-input">Invited Email Address</label>
+              <input type="email" id="invite-email-input" required placeholder="you@prestonmotor.com" />
+            </div>
+            <div class="form-row-2">
+              <div class="form-group">
+                <label for="invite-name-input">Full Name</label>
+                <input type="text" id="invite-name-input" required placeholder="First &amp; Last Name" />
+              </div>
+              <div class="form-group">
+                <label for="invite-empno-input">Employee # (Optional)</label>
+                <input type="text" id="invite-empno-input" placeholder="e.g. 8899" />
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="invite-phone-input">Mobile Phone Number (for SMS 2FA)</label>
+              <input type="tel" id="invite-phone-input" required placeholder="(302) 555-0140" />
+            </div>
+            <div class="form-group">
+              <label for="invite-password-input">Create Admin Password</label>
+              <input type="password" id="invite-password-input" required minlength="8" placeholder="Minimum 8 characters" />
+            </div>
+            <button type="submit" id="btn-accept-invite" class="btn btn-primary btn-block">Create Admin Account</button>
+          </form>
+
+          <!-- STEP: PHONE 2FA VERIFICATION -->
+          <form id="form-2fa-verify" class="auth-form hidden">
+            <div class="otp-header-box">
+              <strong>Two-Factor Phone Verification</strong>
+              <p id="otp-destination-text">We sent a 6-digit SMS verification code to your phone.</p>
+            </div>
+            <div id="otp-outbox-preview" class="otp-preview-banner hidden"></div>
+            <div class="form-group">
+              <label for="otp-code-input">6-Digit Verification Code</label>
+              <input type="text" id="otp-code-input" inputmode="numeric" maxlength="6" required class="mono-input otp-large-input" placeholder="000000" />
+            </div>
+            <div class="form-actions-split">
+              <button type="button" id="btn-otp-back" class="btn btn-secondary">Back</button>
+              <button type="submit" id="btn-otp-verify" class="btn btn-primary">Verify &amp; Sign In</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- =========================================================
+       NEW EMPLOYEE 6-QUESTION SETUP WIZARD
+       ========================================================= -->
+  <section id="setup-wizard-screen" class="wizard-shell hidden">
+    <div class="wizard-card">
+      <div class="wizard-header">
+        <span class="section-eyebrow">Step 2 of 2 • Employee Profile &amp; System Provisioning</span>
+        <h1>Complete Your Preston Onboarding Setup</h1>
+        <p>Answer these six quick questions so we can configure your dealership location, provision your CRM/DMS/Dialer logins, assign your Culture Mentor, and email your Day 1 Welcome Packet.</p>
+      </div>
+
+      <form id="form-onboarding-setup" class="wizard-form">
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="setup-location">1. What location are you at?</label>
+            <select id="setup-location" required></select>
+          </div>
+          <div class="form-group">
+            <label for="setup-start-date">2. What was your start date?</label>
+            <input type="date" id="setup-start-date" required />
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="setup-sold-before">3. Have you sold cars before?</label>
+            <select id="setup-sold-before" required>
+              <option value="no">No — New to automotive sales</option>
+              <option value="yes">Yes — I have prior car sales experience</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="setup-role">5. What is your role?</label>
+            <select id="setup-role" required></select>
+          </div>
+        </div>
+
+        <div id="setup-prior-sales-group" class="conditional-panel hidden">
+          <div class="form-row-2">
+            <div class="form-group">
+              <label for="setup-sold-where">4. If so, then where? (Dealership / Group Name)</label>
+              <input type="text" id="setup-sold-where" placeholder="e.g. Preston Ford, Boulevard Lincoln, or other dealer" />
+            </div>
+            <div class="form-group checkbox-callout-group">
+              <label class="checkbox-label" for="setup-preston-alumni">
+                <input type="checkbox" id="setup-preston-alumni" />
+                <span><strong>I previously sold at Preston Automotive Group</strong> (Returning PAG Alumni)</span>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="setup-supervisor">6. Who is your supervisor?</label>
+            <input type="text" id="setup-supervisor" required placeholder="e.g. Theresa Whalen, Marcus Vance, Brian Summers" />
+          </div>
+          <div class="form-group">
+            <label for="setup-supervisor-email">Supervisor Email (for Personal Welcome Prompt)</label>
+            <input type="email" id="setup-supervisor-email" placeholder="management@prestonmotor.com" />
+          </div>
+        </div>
+
+        <div class="wizard-actions">
+          <button type="submit" id="btn-complete-setup" class="btn btn-primary btn-lg">Provision Logins, Assign Buddy &amp; Launch App</button>
+        </div>
+      </form>
+    </div>
+  </section>
+
+  <!-- =========================================================
+       MAIN APPLICATION WORKSPACE
+       ========================================================= -->
+  <div id="app-workspace" class="workspace-shell hidden">
+    <aside class="sidebar-nav" aria-label="Primary Navigation">
+      <div class="sidebar-brand">
+        <img src="/icon.svg" alt="Preston" class="sidebar-logo" />
+        <div>
+          <strong class="sidebar-title">Preston Auto</strong>
+          <span id="sidebar-location-sub" class="sidebar-sub">Onboarding Hub</span>
+        </div>
+      </div>
+
+      <nav class="nav-list" id="primary-nav-list">
+        <button type="button" class="nav-item active" data-view="ask" id="nav-btn-ask">
+          <span class="nav-label">Ask Preston KB</span>
+        </button>
+        <button type="button" class="nav-item" data-view="culture" id="nav-btn-culture">
+          <span class="nav-label">Culture &amp; Compliance</span>
+        </button>
+        <button type="button" class="nav-item" data-view="sales" id="nav-btn-sales">
+          <span class="nav-label">Sales Consultants</span>
+        </button>
+        <button type="button" class="nav-item" data-view="roleplay" id="nav-btn-roleplay">
+          <span class="nav-label">AI Role-Play Coach</span>
+        </button>
+        <button type="button" class="nav-item" data-view="favorites" id="nav-btn-favorites">
+          <span class="nav-label">Favorites</span>
+          <span id="nav-fav-count" class="nav-count-badge">0</span>
+        </button>
+        <button type="button" class="nav-item" data-view="account" id="nav-btn-account">
+          <span class="nav-label">Account &amp; Career</span>
+        </button>
+
+        <div id="nav-leadership-divider" class="nav-section-title hidden">Leadership &amp; Back-End</div>
+        <button type="button" class="nav-item hidden" data-view="manager" id="nav-btn-manager">
+          <span class="nav-label">Manager Automation</span>
+        </button>
+        <button type="button" class="nav-item hidden" data-view="analytics" id="nav-btn-analytics">
+          <span class="nav-label">Workforce Analytics</span>
+        </button>
+        <button type="button" class="nav-item hidden" data-view="admin" id="nav-btn-admin">
+          <span class="nav-label">Admin Back-End</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="user-mini-card">
+          <div class="user-avatar" id="sidebar-user-initials">OO</div>
+          <div class="user-mini-meta">
+            <strong id="sidebar-user-name">Obi Onyeador</strong>
+            <span id="sidebar-user-empno" class="mono-text">Emp #8886</span>
+          </div>
+        </div>
+        <button type="button" id="btn-logout" class="btn btn-ghost btn-sm btn-block">Sign Out</button>
+      </div>
+    </aside>
+
+    <main class="main-stage">
+      <header class="topbar">
+        <div>
+          <h1 id="stage-page-title" class="stage-heading">Ask Preston Knowledge Base</h1>
+          <p id="stage-page-subtitle" class="stage-subtitle">Ask any question in plain English—grounded in Preston Automotive Group SOPs, CRM guides, and policies.</p>
+        </div>
+        <div class="topbar-meta">
+          <span id="topbar-emp-badge" class="emp-pill mono-text">#8886</span>
+          <span id="topbar-loc-badge" class="loc-pill">Preston Hyundai of Millsboro</span>
+        </div>
+      </header>
+
+      <div id="stage-content" class="stage-content"></div>
+    </main>
+  </div>
+
+  <!-- MODAL FOR ADMIN USER INSPECTOR / STAY INTERVIEW -->
+  <div id="modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-panel">
+      <div class="modal-header">
+        <h2 id="modal-title">Details</h2>
+        <button type="button" id="btn-modal-close" class="icon-close-btn" aria-label="Close modal">&times;</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

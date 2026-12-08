@@ -2,12 +2,16 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 class OnboardingService extends ChangeNotifier {
   OnboardingService._();
   static final OnboardingService instance = OnboardingService._();
+
+  static const MethodChannel _filesChannel =
+      MethodChannel('com.prestonmotor.onboarding/files');
 
   static const String _envApiBase = String.fromEnvironment(
     'API_BASE_URL',
@@ -73,6 +77,7 @@ class OnboardingService extends ChangeNotifier {
   List<Map<String, dynamic>> _localApprovedCustomKb = [];
   List<Map<String, dynamic>> _localPendingKb = [];
   List<Map<String, dynamic>> _localKbEditSuggestions = [];
+  List<Map<String, dynamic>> _localKbAttachments = [];
   List<Map<String, dynamic>> _cachedServerKb = [];
   final List<Map<String, dynamic>> _localSearches = [];
   final List<Map<String, dynamic>> _localCoaching = [];
@@ -155,10 +160,71 @@ class OnboardingService extends ChangeNotifier {
     return '$hh:$mm:$ss';
   }
 
+  static String formatBytesLabel(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) {
+      return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    }
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB';
+  }
+
+  static Map<String, dynamic> _enrichWithAttachments(
+    Map<String, dynamic> article,
+    List<Map<String, dynamic>> extraAttachments,
+  ) {
+    final id = (article['id'] ?? '').toString();
+    final existing = (article['attachments'] is List)
+        ? List<Map<String, dynamic>>.from(
+            (article['attachments'] as List).whereType<Map>())
+        : <Map<String, dynamic>>[];
+    final matchingExtra = extraAttachments
+        .where((a) => a['articleId']?.toString() == id)
+        .map((a) {
+      final copy = Map<String, dynamic>.from(a);
+      copy.remove('dataUrl');
+      return copy;
+    }).toList();
+
+    final seenIds = <String>{};
+    final combined = <Map<String, dynamic>>[];
+    for (final att in [...matchingExtra, ...existing]) {
+      final attId = (att['id'] ?? '').toString();
+      if (attId.isNotEmpty && seenIds.add(attId)) {
+        combined.add(att);
+      }
+    }
+
+    String effectiveUpdatedIso = (article['updatedAt'] ??
+            article['reviewedAt'] ??
+            article['uploadedAt'] ??
+            article['createdAt'] ??
+            '')
+        .toString();
+    int maxMs = DateTime.tryParse(effectiveUpdatedIso)?.millisecondsSinceEpoch ?? 0;
+    for (final att in combined) {
+      final attIso = (att['createdAt'] ?? '').toString();
+      final attMs = DateTime.tryParse(attIso)?.millisecondsSinceEpoch ?? 0;
+      if (attMs > maxMs) {
+        maxMs = attMs;
+        effectiveUpdatedIso = attIso;
+      }
+    }
+
+    return {
+      ...article,
+      if (effectiveUpdatedIso.isNotEmpty) 'updatedAt': effectiveUpdatedIso,
+      if (effectiveUpdatedIso.isNotEmpty)
+        'uploadedDateLabel': formatIsoDate(effectiveUpdatedIso),
+      'attachments': combined,
+      'attachmentCount': combined.length,
+    };
+  }
+
   static List<Map<String, dynamic>> mergeKbArticles(
     List<Map<String, dynamic>> customArticles,
-    List<Map<String, dynamic>> baseArticles,
-  ) {
+    List<Map<String, dynamic>> baseArticles, [
+    List<Map<String, dynamic>> localAttachments = const [],
+  ]) {
     final baseIds = baseArticles
         .map((b) => (b['id'] ?? '').toString())
         .where((id) => id.isNotEmpty)
@@ -167,7 +233,8 @@ class OnboardingService extends ChangeNotifier {
     final brandNewCustom = <Map<String, dynamic>>[];
 
     for (final raw in customArticles) {
-      final c = Map<String, dynamic>.from(raw);
+      final c =
+          _enrichWithAttachments(Map<String, dynamic>.from(raw), localAttachments);
       final id = (c['id'] ?? '').toString();
       if (id.isEmpty) continue;
       if (baseIds.contains(id)) {
@@ -181,7 +248,7 @@ class OnboardingService extends ChangeNotifier {
     final mergedBase = baseArticles.map((raw) {
       final b = Map<String, dynamic>.from(raw);
       final id = (b['id'] ?? '').toString();
-      return overridesById[id] ?? b;
+      return overridesById[id] ?? _enrichWithAttachments(b, localAttachments);
     }).toList();
 
     return [...brandNewCustom, ...mergedBase];
@@ -642,6 +709,11 @@ class OnboardingService extends ChangeNotifier {
       _localKbEditSuggestions =
           List<Map<String, dynamic>>.from(jsonDecode(savedKbEdits));
     }
+    final savedKbAttachments = _prefs?.getString('pag_local_kb_attachments_v1');
+    if (savedKbAttachments != null) {
+      _localKbAttachments =
+          List<Map<String, dynamic>>.from(jsonDecode(savedKbAttachments));
+    }
     final savedCachedServerKb = _prefs?.getString('pag_cached_server_kb_v1');
     if (savedCachedServerKb != null) {
       _cachedServerKb =
@@ -664,9 +736,7 @@ class OnboardingService extends ChangeNotifier {
         ..addAll(List<Map<String, dynamic>>.from(jsonDecode(savedOutbox)));
     }
 
-    articles = _cachedServerKb.isNotEmpty
-        ? mergeKbArticles(_localApprovedCustomKb, _cachedServerKb)
-        : mergeKbArticles(_localApprovedCustomKb, embeddedArticles);
+    _rebuildOfflineArticles();
     lastKbSyncedAt = _formatClockNow();
     announcements = [
       {
@@ -690,6 +760,18 @@ class OnboardingService extends ChangeNotifier {
     ];
   }
 
+  void _rebuildOfflineArticles() {
+    articles = _cachedServerKb.isNotEmpty
+        ? mergeKbArticles(
+            _localApprovedCustomKb, _cachedServerKb, _localKbAttachments)
+        : mergeKbArticles(
+            _localApprovedCustomKb, embeddedArticles, _localKbAttachments);
+    for (var i = 0; i < _localPendingKb.length; i++) {
+      _localPendingKb[i] =
+          _enrichWithAttachments(_localPendingKb[i], _localKbAttachments);
+    }
+  }
+
   void _saveLocalState() {
     _prefs?.setString('pag_local_users_v1', jsonEncode(_localUsers));
     _prefs?.setString(
@@ -698,6 +780,8 @@ class OnboardingService extends ChangeNotifier {
         'pag_local_pending_kb_v1', jsonEncode(_localPendingKb));
     _prefs?.setString('pag_local_kb_edit_suggestions_v1',
         jsonEncode(_localKbEditSuggestions));
+    _prefs?.setString(
+        'pag_local_kb_attachments_v1', jsonEncode(_localKbAttachments));
     _prefs?.setString('pag_local_concerns_v1', jsonEncode(_localConcerns));
     _prefs?.setString('pag_local_outbox_v1', jsonEncode(_localOutbox));
   }
@@ -706,6 +790,7 @@ class OnboardingService extends ChangeNotifier {
     String path, {
     String method = 'GET',
     Map<String, dynamic>? body,
+    Duration timeout = const Duration(seconds: 12),
   }) async {
     final uri = Uri.parse('$effectiveApiBase$path');
     final headers = <String, String>{'Content-Type': 'application/json'};
@@ -715,19 +800,19 @@ class OnboardingService extends ChangeNotifier {
     if (method == 'POST') {
       resp = await http
           .post(uri, headers: headers, body: jsonEncode(body ?? {}))
-          .timeout(const Duration(seconds: 6));
+          .timeout(timeout);
     } else if (method == 'PATCH') {
       resp = await http
           .patch(uri, headers: headers, body: jsonEncode(body ?? {}))
-          .timeout(const Duration(seconds: 6));
+          .timeout(timeout);
     } else if (method == 'DELETE') {
       resp = await http
           .delete(uri, headers: headers)
-          .timeout(const Duration(seconds: 6));
+          .timeout(timeout);
     } else {
       resp = await http
           .get(uri, headers: headers)
-          .timeout(const Duration(seconds: 6));
+          .timeout(timeout);
     }
 
     final decoded = resp.body.isNotEmpty
@@ -1068,9 +1153,7 @@ class OnboardingService extends ChangeNotifier {
           }
         } catch (_) {}
       } else {
-        articles = _cachedServerKb.isNotEmpty
-            ? mergeKbArticles(_localApprovedCustomKb, _cachedServerKb)
-            : mergeKbArticles(_localApprovedCustomKb, embeddedArticles);
+        _rebuildOfflineArticles();
         if (_token.startsWith('local-session:') && currentUser != null) {
           final uid = currentUser!['id']?.toString() ?? '';
           myPendingKbSubmissions = _localPendingKb
@@ -1173,9 +1256,7 @@ class OnboardingService extends ChangeNotifier {
       if (match.isNotEmpty) {
         currentUser = Map<String, dynamic>.from(match.first);
         isGuestMode = false;
-        articles = _cachedServerKb.isNotEmpty
-            ? mergeKbArticles(_localApprovedCustomKb, _cachedServerKb)
-            : mergeKbArticles(_localApprovedCustomKb, embeddedArticles);
+        _rebuildOfflineArticles();
         lastKbSyncedAt = _formatClockNow();
         myPendingKbSubmissions = _localPendingKb
             .where((p) => p['submittedByUserId'] == uid)
@@ -1242,6 +1323,245 @@ class OnboardingService extends ChangeNotifier {
   }
 
   // =========================================================
+  // DEVICE FILE PICKER / SAVER & KB RECORD ATTACHMENTS
+  // =========================================================
+  Future<List<Map<String, dynamic>>> pickFilesFromDevice() async {
+    final dynamic rawList = await _filesChannel.invokeMethod('pickFiles');
+    if (rawList is! List) return [];
+    final picked = <Map<String, dynamic>>[];
+    for (final item in rawList) {
+      if (item is Map) {
+        final m = Map<String, dynamic>.from(item);
+        final sizeBytes = (m['sizeBytes'] is int)
+            ? (m['sizeBytes'] as int)
+            : int.tryParse((m['sizeBytes'] ?? '0').toString()) ?? 0;
+        picked.add({
+          'fileName': (m['fileName'] ?? 'attachment.bin').toString(),
+          'mimeType': (m['mimeType'] ?? 'application/octet-stream').toString(),
+          'sizeBytes': sizeBytes,
+          'sizeLabel': formatBytesLabel(sizeBytes),
+          'dataUrl': (m['dataUrl'] ?? '').toString(),
+          'textExcerpt': (m['textExcerpt'] ?? '').toString(),
+        });
+      }
+    }
+    return picked;
+  }
+
+  Future<Map<String, dynamic>> fetchFullKbAttachment(
+    Map<String, dynamic> attMeta,
+  ) async {
+    if ((attMeta['dataUrl'] ?? '').toString().isNotEmpty) {
+      return attMeta;
+    }
+    final attId = (attMeta['id'] ?? '').toString();
+    if (attId.isEmpty) return attMeta;
+
+    final localMatch =
+        _localKbAttachments.where((a) => a['id']?.toString() == attId);
+    if (localMatch.isNotEmpty &&
+        (localMatch.first['dataUrl'] ?? '').toString().isNotEmpty) {
+      return Map<String, dynamic>.from(localMatch.first);
+    }
+
+    if (await checkBackendReachability() &&
+        !_token.startsWith('local-session:')) {
+      final res = await _apiCall(
+        '/api/kb/attachments/${Uri.encodeComponent(attId)}?format=json',
+        timeout: const Duration(seconds: 25),
+      );
+      if (res['attachment'] is Map) {
+        return Map<String, dynamic>.from(res['attachment'] as Map);
+      }
+    }
+    return attMeta;
+  }
+
+  Future<bool> saveAttachmentToDevice(Map<String, dynamic> attachment) async {
+    final full = await fetchFullKbAttachment(attachment);
+    final dataUrl = (full['dataUrl'] ?? '').toString();
+    if (dataUrl.isEmpty) {
+      throw Exception('Attachment file content is unavailable offline.');
+    }
+    final ok = await _filesChannel.invokeMethod('saveFile', {
+      'fileName': (full['fileName'] ?? 'attachment.bin').toString(),
+      'mimeType': (full['mimeType'] ?? 'application/octet-stream').toString(),
+      'dataUrl': dataUrl,
+    });
+    return ok == true;
+  }
+
+  List<Map<String, dynamic>> _persistOfflineAttachmentsForArticle({
+    required String articleId,
+    required List<Map<String, dynamic>> attachments,
+    required String uploadedByName,
+    required String uploadedByUserId,
+  }) {
+    final nowIso = DateTime.now().toIso8601String();
+    final createdMetas = <Map<String, dynamic>>[];
+    for (var i = 0; i < attachments.length; i++) {
+      final raw = attachments[i];
+      final dataUrl = (raw['dataUrl'] ?? '').toString();
+      if (dataUrl.isEmpty) continue;
+      final sizeBytes = (raw['sizeBytes'] is int)
+          ? (raw['sizeBytes'] as int)
+          : int.tryParse((raw['sizeBytes'] ?? '0').toString()) ?? 0;
+      final id =
+          'kb-att-${DateTime.now().millisecondsSinceEpoch}-$i-${Random().nextInt(9999)}';
+      final fullRecord = <String, dynamic>{
+        'id': id,
+        'articleId': articleId,
+        'fileName': (raw['fileName'] ?? 'attachment.bin').toString(),
+        'mimeType': (raw['mimeType'] ?? 'application/octet-stream').toString(),
+        'sizeBytes': sizeBytes,
+        'sizeLabel': formatBytesLabel(sizeBytes),
+        'dataUrl': dataUrl,
+        'textExcerpt': (raw['textExcerpt'] ?? '').toString(),
+        'uploadedByUserId': uploadedByUserId,
+        'uploadedByName': uploadedByName,
+        'createdAt': nowIso,
+        'uploadedDateLabel': formatIsoDate(nowIso),
+      };
+      _localKbAttachments.insert(0, fullRecord);
+      final meta = Map<String, dynamic>.from(fullRecord)..remove('dataUrl');
+      createdMetas.add(meta);
+    }
+    return createdMetas;
+  }
+
+  Future<Map<String, dynamic>> addAttachmentsToKbRecord({
+    required String articleId,
+    required List<Map<String, dynamic>> attachments,
+    String guestName = '',
+  }) async {
+    if (attachments.isEmpty) {
+      throw Exception('Please select at least one file to attach.');
+    }
+
+    if (await checkBackendReachability() &&
+        !_token.startsWith('local-session:')) {
+      final res = await _apiCall(
+        '/api/kb/articles/${Uri.encodeComponent(articleId)}/attachments',
+        method: 'POST',
+        timeout: const Duration(seconds: 25),
+        body: {
+          'attachments': attachments,
+          if (guestName.trim().isNotEmpty) 'guestName': guestName.trim(),
+        },
+      );
+      if (res['articles'] is List) {
+        articles = List<Map<String, dynamic>>.from(res['articles'] as List);
+        _cachedServerKb = articles;
+        await _prefs?.setString(
+            'pag_cached_server_kb_v1', jsonEncode(_cachedServerKb));
+      } else {
+        await syncKnowledgeBaseNow(silent: true);
+      }
+      if (res['myPendingKbSubmissions'] is List) {
+        myPendingKbSubmissions = List<Map<String, dynamic>>.from(
+            res['myPendingKbSubmissions'] as List);
+      }
+      final roleType = currentUser?['roleType'];
+      if (roleType == 'admin' || roleType == 'manager') {
+        managerHub = await _apiCall('/api/manager/hub');
+      }
+      if (roleType == 'admin') {
+        adminOverview = await _apiCall('/api/admin/overview');
+      }
+      lastKbSyncedAt = _formatClockNow();
+      notifyListeners();
+      return res;
+    }
+
+    final user = currentUser ?? {};
+    final uploaderName =
+        (user['name'] ?? guestName.trim()).toString().trim().isNotEmpty
+            ? (user['name'] ?? guestName.trim()).toString().trim()
+            : 'Team Member (Guest)';
+    final added = _persistOfflineAttachmentsForArticle(
+      articleId: articleId,
+      attachments: attachments,
+      uploadedByName: uploaderName,
+      uploadedByUserId: (user['id'] ?? '').toString(),
+    );
+
+    final nowIso = DateTime.now().toIso8601String();
+    final customIdx =
+        _localApprovedCustomKb.indexWhere((a) => a['id'] == articleId);
+    if (customIdx >= 0) {
+      _localApprovedCustomKb[customIdx]['updatedAt'] = nowIso;
+      _localApprovedCustomKb[customIdx]['uploadedDateLabel'] =
+          formatIsoDate(nowIso);
+    }
+    final pendingIdx = _localPendingKb.indexWhere((p) => p['id'] == articleId);
+    if (pendingIdx >= 0) {
+      _localPendingKb[pendingIdx]['updatedAt'] = nowIso;
+      _localPendingKb[pendingIdx]['uploadedDateLabel'] = formatIsoDate(nowIso);
+    }
+
+    _rebuildOfflineArticles();
+    if (user['id'] != null) {
+      myPendingKbSubmissions = _localPendingKb
+          .where((p) => p['submittedByUserId'] == user['id'])
+          .toList();
+    }
+    lastKbSyncedAt = _formatClockNow();
+    _saveLocalState();
+    _buildLocalLeadershipViews();
+    notifyListeners();
+
+    final updatedArt = articles.firstWhere(
+      (a) => a['id'].toString() == articleId,
+      orElse: () => _localPendingKb.firstWhere(
+        (p) => p['id'].toString() == articleId,
+        orElse: () => <String, dynamic>{'id': articleId},
+      ),
+    );
+    return {
+      'ok': true,
+      'addedAttachments': added,
+      'article': updatedArt,
+    };
+  }
+
+  Future<void> deleteKbAttachment(String articleId, String attachmentId) async {
+    if (await checkBackendReachability() &&
+        !_token.startsWith('local-session:')) {
+      final res = await _apiCall(
+        '/api/kb/articles/${Uri.encodeComponent(articleId)}/attachments/${Uri.encodeComponent(attachmentId)}',
+        method: 'DELETE',
+      );
+      if (res['articles'] is List) {
+        articles = List<Map<String, dynamic>>.from(res['articles'] as List);
+        _cachedServerKb = articles;
+        await _prefs?.setString(
+            'pag_cached_server_kb_v1', jsonEncode(_cachedServerKb));
+      } else {
+        await syncKnowledgeBaseNow(silent: true);
+      }
+      if (res['myPendingKbSubmissions'] is List) {
+        myPendingKbSubmissions = List<Map<String, dynamic>>.from(
+            res['myPendingKbSubmissions'] as List);
+      }
+      lastKbSyncedAt = _formatClockNow();
+      notifyListeners();
+      return;
+    }
+
+    _localKbAttachments.removeWhere((a) => a['id']?.toString() == attachmentId);
+    _rebuildOfflineArticles();
+    if (currentUser?['id'] != null) {
+      myPendingKbSubmissions = _localPendingKb
+          .where((p) => p['submittedByUserId'] == currentUser!['id'])
+          .toList();
+    }
+    lastKbSyncedAt = _formatClockNow();
+    _saveLocalState();
+    _buildLocalLeadershipViews();
+    notifyListeners();
+  }
+
+  // =========================================================
   // NATURAL LANGUAGE KB Q&A, KB SUBMISSIONS, EDIT SUGGESTIONS, FAVORITES, MODULES & ROLEPLAY
   // =========================================================
   Future<Map<String, dynamic>> submitKbEntry({
@@ -1252,6 +1572,7 @@ class OnboardingService extends ChangeNotifier {
     required String directAnswer,
     required String content,
     String guestName = '',
+    List<Map<String, dynamic>> attachments = const [],
   }) async {
     final parsedTags = tags
         .split(',')
@@ -1266,15 +1587,21 @@ class OnboardingService extends ChangeNotifier {
     final categoryLabel = effectiveCategories.join(' • ');
 
     if (await checkBackendReachability() && !_token.startsWith('local-session:')) {
-      final res = await _apiCall('/api/kb/submit', method: 'POST', body: {
-        'title': title,
-        'categories': effectiveCategories,
-        'category': categoryLabel,
-        'tags': parsedTags,
-        'directAnswer': directAnswer,
-        'content': content,
-        if (guestName.trim().isNotEmpty) 'guestName': guestName.trim(),
-      });
+      final res = await _apiCall(
+        '/api/kb/submit',
+        method: 'POST',
+        timeout: const Duration(seconds: 25),
+        body: {
+          'title': title,
+          'categories': effectiveCategories,
+          'category': categoryLabel,
+          'tags': parsedTags,
+          'directAnswer': directAnswer,
+          'content': content,
+          if (guestName.trim().isNotEmpty) 'guestName': guestName.trim(),
+          if (attachments.isNotEmpty) 'attachments': attachments,
+        },
+      );
       if (res['articles'] is List) {
         articles = List<Map<String, dynamic>>.from(res['articles'] as List);
         _cachedServerKb = articles;
@@ -1312,8 +1639,18 @@ class OnboardingService extends ChangeNotifier {
         ? (user['name'] ?? guestName.trim()).toString().trim()
         : 'Team Member (Guest)';
     final nowIso = DateTime.now().toIso8601String();
+    final newId = 'kb-custom-${DateTime.now().millisecondsSinceEpoch}';
+    final attachedMetas = attachments.isNotEmpty
+        ? _persistOfflineAttachmentsForArticle(
+            articleId: newId,
+            attachments: attachments,
+            uploadedByName: submitterName,
+            uploadedByUserId: (user['id'] ?? '').toString(),
+          )
+        : <Map<String, dynamic>>[];
+
     final entry = <String, dynamic>{
-      'id': 'kb-custom-${DateTime.now().millisecondsSinceEpoch}',
+      'id': newId,
       'title': title,
       'category': categoryLabel,
       'categories': effectiveCategories,
@@ -1339,13 +1676,13 @@ class OnboardingService extends ChangeNotifier {
       'uploadedAt': nowIso,
       'updatedAt': nowIso,
       'uploadedDateLabel': formatIsoDate(nowIso),
+      'attachments': attachedMetas,
+      'attachmentCount': attachedMetas.length,
     };
 
     if (isAdmin) {
       _localApprovedCustomKb.insert(0, entry);
-      articles = _cachedServerKb.isNotEmpty
-          ? mergeKbArticles(_localApprovedCustomKb, _cachedServerKb)
-          : mergeKbArticles(_localApprovedCustomKb, embeddedArticles);
+      _rebuildOfflineArticles();
       lastKbSyncedAt = _formatClockNow();
       _saveLocalState();
       _buildLocalLeadershipViews();
@@ -1359,6 +1696,7 @@ class OnboardingService extends ChangeNotifier {
     }
 
     _localPendingKb.insert(0, entry);
+    _rebuildOfflineArticles();
     final admins = _localUsers
         .where((u) => u['roleType'] == 'admin' && u['status'] == 'active')
         .toList();
@@ -1369,7 +1707,7 @@ class OnboardingService extends ChangeNotifier {
         'category': 'kb_approval_request',
         'subject': '[Action Required] Approve New KB Entry: $title',
         'body':
-            '$submitterName submitted "$title" on the Ask KB page. Review & approve in Admin Alerts or the Manager page.',
+            '$submitterName submitted "$title" (${attachedMetas.length} attached file(s)) on the Ask KB page. Review & approve in Admin Alerts or the Manager page.',
       });
     }
     if (user['id'] != null) {
@@ -1429,9 +1767,7 @@ class OnboardingService extends ChangeNotifier {
         _localApprovedCustomKb.removeWhere((a) => a['id'] == entry['id']);
         _localApprovedCustomKb.insert(0, entry);
       }
-      articles = _cachedServerKb.isNotEmpty
-          ? mergeKbArticles(_localApprovedCustomKb, _cachedServerKb)
-          : mergeKbArticles(_localApprovedCustomKb, embeddedArticles);
+      _rebuildOfflineArticles();
       lastKbSyncedAt = _formatClockNow();
       pendingKbApprovalCount =
           currentUser?['roleType'] == 'admin' ? _localPendingKb.length : 0;
@@ -1450,6 +1786,7 @@ class OnboardingService extends ChangeNotifier {
     required String proposedContent,
     required String reason,
     String guestName = '',
+    List<Map<String, dynamic>> attachments = const [],
   }) async {
     final parsedTags = proposedTags
         .split(',')
@@ -1467,6 +1804,7 @@ class OnboardingService extends ChangeNotifier {
       final res = await _apiCall(
         '/api/kb/articles/${Uri.encodeComponent(articleId)}/suggest-edit',
         method: 'POST',
+        timeout: const Duration(seconds: 25),
         body: {
           'proposedTitle': proposedTitle.trim(),
           'proposedCategories': effectiveCats,
@@ -1477,8 +1815,12 @@ class OnboardingService extends ChangeNotifier {
               : proposedContent.trim(),
           'reason': reason.trim(),
           if (guestName.trim().isNotEmpty) 'guestName': guestName.trim(),
+          if (attachments.isNotEmpty) 'attachments': attachments,
         },
       );
+      if (attachments.isNotEmpty) {
+        await syncKnowledgeBaseNow(silent: true);
+      }
       if (res['myPendingKbEditSuggestions'] is List) {
         myPendingKbEditSuggestions = List<Map<String, dynamic>>.from(
             res['myPendingKbEditSuggestions'] as List);
@@ -1501,6 +1843,15 @@ class OnboardingService extends ChangeNotifier {
     final submitterName = (user['name'] ?? guestName.trim()).toString().trim().isNotEmpty
         ? (user['name'] ?? guestName.trim()).toString().trim()
         : 'Team Member (Guest)';
+    if (attachments.isNotEmpty) {
+      _persistOfflineAttachmentsForArticle(
+        articleId: articleId,
+        attachments: attachments,
+        uploadedByName: submitterName,
+        uploadedByUserId: (user['id'] ?? '').toString(),
+      );
+      _rebuildOfflineArticles();
+    }
     final nowIso = DateTime.now().toIso8601String();
     final suggestion = <String, dynamic>{
       'id': 'kb-edit-${DateTime.now().millisecondsSinceEpoch}',
@@ -1628,9 +1979,7 @@ class OnboardingService extends ChangeNotifier {
       _localApprovedCustomKb.insert(0, updatedEntry);
     }
 
-    articles = _cachedServerKb.isNotEmpty
-        ? mergeKbArticles(_localApprovedCustomKb, _cachedServerKb)
-        : mergeKbArticles(_localApprovedCustomKb, embeddedArticles);
+    _rebuildOfflineArticles();
     lastKbSyncedAt = _formatClockNow();
     _saveLocalState();
     _buildLocalLeadershipViews();
@@ -1677,8 +2026,17 @@ class OnboardingService extends ChangeNotifier {
       final tags = (art['tags'] as List? ?? [])
           .map((t) => t.toString().toLowerCase())
           .toList();
+      final artAttachments = (art['attachments'] as List? ?? [])
+          .whereType<Map>()
+          .map((a) => Map<String, dynamic>.from(a))
+          .toList();
+      final attachmentTextLower = artAttachments
+          .map((a) => '${a['fileName'] ?? ''} ${a['textExcerpt'] ?? ''}')
+          .join(' ')
+          .toLowerCase();
 
       if (q.isNotEmpty && titleLower.contains(q)) score += 28;
+      if (q.isNotEmpty && attachmentTextLower.contains(q)) score += 16;
       for (final tag in tags) {
         if (q.contains(tag)) score += 16;
       }
@@ -1692,6 +2050,7 @@ class OnboardingService extends ChangeNotifier {
         if (catLower.contains(tok)) score += 6;
         if (directLower.contains(tok)) score += 5;
         if (contentLower.contains(tok)) score += 3;
+        if (attachmentTextLower.contains(tok)) score += 8;
       }
 
       final updatedRaw = (art['updatedAt'] ??
@@ -1719,6 +2078,10 @@ class OnboardingService extends ChangeNotifier {
         ? Map<String, dynamic>.from(topMatches.first['art'] as Map)
         : Map<String, dynamic>.from(articles.first);
     final bestDate = formatKbDate(best);
+    final bestAttachments = (best['attachments'] as List? ?? [])
+        .whereType<Map>()
+        .map((a) => Map<String, dynamic>.from(a))
+        .toList();
 
     _localSearches.insert(0, {
       'userId': currentUser?['id'],
@@ -1735,6 +2098,10 @@ class OnboardingService extends ChangeNotifier {
         .map((m) {
       final a = Map<String, dynamic>.from(m['art'] as Map);
       final sc = m['score'] as int;
+      final aAtts = (a['attachments'] as List? ?? [])
+          .whereType<Map>()
+          .map((x) => Map<String, dynamic>.from(x))
+          .toList();
       return {
         'id': a['id'],
         'title': a['title'],
@@ -1743,10 +2110,15 @@ class OnboardingService extends ChangeNotifier {
         'uploadedAt': a['uploadedAt'] ?? a['createdAt'],
         'updatedAt': a['updatedAt'] ?? a['reviewedAt'] ?? a['createdAt'],
         'uploadedDateLabel': formatKbDate(a),
+        'attachments': aAtts,
+        'attachmentCount': aAtts.length,
         'relevanceScore': sc > 99 ? 99 : (sc < 60 ? 75 : sc),
       };
     }).toList();
 
+    final attachmentNote = bestAttachments.isNotEmpty
+        ? '\nAttached Files (${bestAttachments.length}): ${bestAttachments.map((a) => '${a['fileName']} (${a['sizeLabel'] ?? ''})').join(', ')}'
+        : '';
     final secondaryText = topMatches.length > 1
         ? '\n\nRelated Guide: ${(topMatches[1]['art'] as Map)['title']} (Updated: ${formatKbDate(Map<String, dynamic>.from(topMatches[1]['art'] as Map))})'
         : '';
@@ -1756,11 +2128,15 @@ class OnboardingService extends ChangeNotifier {
       'uploadedAt': best['uploadedAt'] ?? best['createdAt'],
       'updatedAt': best['updatedAt'] ?? best['reviewedAt'] ?? best['createdAt'],
       'uploadedDateLabel': bestDate,
+      'attachments': bestAttachments,
+      'attachmentCount': bestAttachments.length,
       'answer':
-          '${best['directAnswer']}\n\nSource: ${best['title']} (${best['source']})\nUploaded / Updated: $bestDate$secondaryText',
+          '${best['directAnswer']}\n\nSource: ${best['title']} (${best['source']})\nUploaded / Updated: $bestDate$attachmentNote$secondaryText',
       'primaryArticle': {
         ...best,
         'uploadedDateLabel': bestDate,
+        'attachments': bestAttachments,
+        'attachmentCount': bestAttachments.length,
       },
       'citations': citations,
     };

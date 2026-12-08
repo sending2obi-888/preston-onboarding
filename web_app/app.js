@@ -814,6 +814,427 @@ function readSelectedCategories(container, inputName) {
 }
 
 // =========================================================
+// KNOWLEDGE BASE FILE ATTACHMENT HELPERS (SUBMIT & POST-SUBMIT)
+// =========================================================
+function formatBytesLabel(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function getAttachmentIcon(fileName = '', mimeType = '') {
+  const lower = `${fileName} ${mimeType}`.toLowerCase();
+  if (/image\/|\.(png|jpe?g|gif|webp|svg|bmp)\b/.test(lower)) return '🖼️';
+  if (/pdf|\.pdf\b/.test(lower)) return '📕';
+  if (/csv|spreadsheet|excel|\.(csv|xlsx?|ods)\b/.test(lower)) return '📊';
+  if (/word|document|\.(docx?|rtf|odt)\b/.test(lower)) return '📝';
+  return '📄';
+}
+
+function readSingleFileAsAttachment(file) {
+  return new Promise((resolve, reject) => {
+    if (file.size > 15 * 1024 * 1024) {
+      reject(new Error(`File "${file.name}" exceeds the 15 MB per-file limit.`));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error(`Could not read file "${file.name}".`));
+    reader.onload = async () => {
+      const dataUrl = String(reader.result || '');
+      const mimeType = file.type || 'application/octet-stream';
+      let textExcerpt = '';
+      if (
+        mimeType.startsWith('text/') ||
+        /json|csv|xml/i.test(mimeType) ||
+        /\.(txt|md|csv|json|tsv|log)$/i.test(file.name)
+      ) {
+        try {
+          textExcerpt = (await file.text()).replace(/\0/g, '').trim().slice(0, 1500);
+        } catch {
+          textExcerpt = '';
+        }
+      }
+      resolve({
+        fileName: file.name,
+        mimeType,
+        sizeBytes: file.size,
+        sizeLabel: formatBytesLabel(file.size),
+        dataUrl,
+        textExcerpt
+      });
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function renderFilePickerWidgetHtml(pickerId, labelText = 'Attach Files (Optional — PDFs, Images, Docs, Spreadsheets, SOP Checklists)') {
+  return `
+    <div class="form-group" id="${escapeHtml(pickerId)}-wrap">
+      <label for="${escapeHtml(pickerId)}-input">${escapeHtml(labelText)}</label>
+      <div id="${escapeHtml(pickerId)}-dropzone" style="border:1.5px dashed hsl(215, 35%, 72%); background:var(--bg-surface-subtle); border-radius:10px; padding:0.85rem 1rem; text-align:center; cursor:pointer; transition:border-color 0.15s ease;">
+        <input type="file" id="${escapeHtml(pickerId)}-input" multiple style="display:none;" />
+        <div style="font-size:0.88rem; font-weight:600; color:var(--brand-cobalt);">📎 Click to Choose Files or Drag &amp; Drop Here</div>
+        <div style="font-size:0.77rem; color:var(--text-muted); margin-top:0.2rem;">Supports PDF, PNG/JPG, Word, Excel/CSV, TXT/Markdown &amp; checklists (up to 15 MB per file)</div>
+      </div>
+      <div id="${escapeHtml(pickerId)}-staged" style="display:flex; flex-direction:column; gap:0.4rem; margin-top:0.55rem;"></div>
+    </div>
+  `;
+}
+
+function wireFilePickerWidget(container, pickerId) {
+  const staged = [];
+  if (!container) {
+    return { getStagedFiles: () => staged, clear: () => {} };
+  }
+  const dropzone = container.querySelector(`#${pickerId}-dropzone`);
+  const input = container.querySelector(`#${pickerId}-input`);
+  const listEl = container.querySelector(`#${pickerId}-staged`);
+
+  const renderStaged = () => {
+    if (!listEl) return;
+    if (staged.length === 0) {
+      listEl.innerHTML = '';
+      return;
+    }
+    listEl.innerHTML = staged
+      .map(
+        (f, idx) => `
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:0.6rem; padding:0.45rem 0.7rem; background:#ffffff; border:1px solid var(--border-subtle); border-radius:8px; font-size:0.82rem;">
+            <div style="display:flex; align-items:center; gap:0.45rem; min-width:0;">
+              <span>${getAttachmentIcon(f.fileName, f.mimeType)}</span>
+              <strong style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(f.fileName)}</strong>
+              <span class="badge badge-neutral">${escapeHtml(f.sizeLabel)}</span>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm btn-remove-staged-file" data-idx="${idx}" style="padding:0.15rem 0.5rem;">✕ Remove</button>
+          </div>
+        `
+      )
+      .join('');
+    listEl.querySelectorAll('.btn-remove-staged-file').forEach((btn) => {
+      btn.onclick = () => {
+        const i = Number(btn.dataset.idx);
+        if (!Number.isNaN(i)) {
+          staged.splice(i, 1);
+          renderStaged();
+        }
+      };
+    });
+  };
+
+  const ingestFileList = async (fileList) => {
+    if (!fileList || !fileList.length) return;
+    for (const file of Array.from(fileList)) {
+      try {
+        const parsed = await readSingleFileAsAttachment(file);
+        staged.push(parsed);
+      } catch (err) {
+        showToast(err.message);
+      }
+    }
+    if (input) input.value = '';
+    renderStaged();
+  };
+
+  if (dropzone && input) {
+    dropzone.onclick = () => input.click();
+    input.onchange = () => ingestFileList(input.files);
+    dropzone.ondragover = (ev) => {
+      ev.preventDefault();
+      dropzone.style.borderColor = 'var(--brand-cobalt)';
+    };
+    dropzone.ondragleave = () => {
+      dropzone.style.borderColor = 'hsl(215, 35%, 72%)';
+    };
+    dropzone.ondrop = (ev) => {
+      ev.preventDefault();
+      dropzone.style.borderColor = 'hsl(215, 35%, 72%)';
+      ingestFileList(ev.dataTransfer?.files);
+    };
+  }
+
+  return {
+    getStagedFiles: () => [...staged],
+    clear: () => {
+      staged.length = 0;
+      renderStaged();
+    }
+  };
+}
+
+function dataUrlToBlob(dataUrl, fallbackMime = 'application/octet-stream') {
+  const str = String(dataUrl || '');
+  const commaIdx = str.indexOf(',');
+  const meta = commaIdx >= 0 ? str.slice(0, commaIdx) : '';
+  const b64 = commaIdx >= 0 ? str.slice(commaIdx + 1) : str;
+  const mimeMatch = meta.match(/data:([^;]+)/i);
+  const mime = mimeMatch ? mimeMatch[1] : fallbackMime;
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], { type: mime });
+}
+
+async function fetchFullKbAttachment(attId) {
+  const res = await api(`/api/kb/attachments/${encodeURIComponent(attId)}?format=json`);
+  if (!res?.attachment?.dataUrl) {
+    throw new Error('Attachment file content could not be loaded.');
+  }
+  return res.attachment;
+}
+
+async function downloadKbAttachment(attId, fallbackFileName = 'attachment') {
+  try {
+    const full = await fetchFullKbAttachment(attId);
+    const blob = dataUrlToBlob(full.dataUrl, full.mimeType);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = full.fileName || fallbackFileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 15000);
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+async function openKbAttachmentViewer(attId) {
+  try {
+    const full = await fetchFullKbAttachment(attId);
+    const mime = String(full.mimeType || '').toLowerCase();
+    const lowerName = String(full.fileName || '').toLowerCase();
+    const blob = dataUrlToBlob(full.dataUrl, full.mimeType);
+    const blobUrl = URL.createObjectURL(blob);
+
+    let previewHtml = '';
+    if (mime.startsWith('image/') || /\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(lowerName)) {
+      previewHtml = `
+        <div style="text-align:center; background:var(--bg-surface-subtle); padding:0.75rem; border-radius:10px; border:1px solid var(--border-subtle);">
+          <img src="${escapeHtml(blobUrl)}" alt="${escapeHtml(full.fileName)}" style="max-width:100%; max-height:62vh; border-radius:6px; object-fit:contain;" />
+        </div>
+      `;
+    } else if (mime.includes('pdf') || /\.pdf$/i.test(lowerName)) {
+      previewHtml = `
+        <iframe src="${escapeHtml(blobUrl)}" title="${escapeHtml(full.fileName)}" style="width:100%; height:64vh; border:1px solid var(--border-subtle); border-radius:8px;"></iframe>
+      `;
+    } else if (full.textExcerpt) {
+      previewHtml = `
+        <pre style="white-space:pre-wrap; max-height:55vh; overflow:auto; padding:0.9rem; background:var(--bg-surface-subtle); border:1px solid var(--border-subtle); border-radius:8px; font-size:0.83rem;">${escapeHtml(full.textExcerpt)}</pre>
+      `;
+    } else {
+      previewHtml = `
+        <div style="padding:1.25rem; text-align:center; background:var(--bg-surface-subtle); border:1px solid var(--border-subtle); border-radius:8px;">
+          <div style="font-size:2rem; margin-bottom:0.4rem;">${getAttachmentIcon(full.fileName, full.mimeType)}</div>
+          <strong>${escapeHtml(full.fileName)}</strong> (${escapeHtml(full.sizeLabel || formatBytesLabel(full.sizeBytes))})
+          <p style="font-size:0.84rem; color:var(--text-secondary); margin-top:0.35rem;">Click <strong>Download File</strong> below to open this document on your device.</p>
+        </div>
+      `;
+    }
+
+    openModal(`Attached File: ${full.fileName}`, `
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem; margin-bottom:0.85rem;">
+        <div style="font-size:0.83rem; color:var(--text-secondary);">
+          <span class="badge badge-neutral">${escapeHtml(full.sizeLabel || formatBytesLabel(full.sizeBytes))}</span>
+          <span style="margin-left:0.35rem;">Uploaded by <strong>${escapeHtml(full.uploadedByName || 'Team Member')}</strong> • ${escapeHtml(full.uploadedDateLabel || '')}</span>
+        </div>
+        <div style="display:flex; gap:0.45rem;">
+          <a href="${escapeHtml(blobUrl)}" target="_blank" rel="noopener" class="btn btn-secondary btn-sm" style="text-decoration:none;">Open in New Tab</a>
+          <a href="${escapeHtml(blobUrl)}" download="${escapeHtml(full.fileName)}" class="btn btn-primary btn-sm" style="text-decoration:none;">⬇ Download File</a>
+        </div>
+      </div>
+      ${previewHtml}
+    `);
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+function renderAttachmentListHtml(attachments = [], articleId = '', { compact = false } = {}) {
+  const list = Array.isArray(attachments) ? attachments : [];
+  if (list.length === 0) return '';
+  if (compact) {
+    return `
+      <div style="margin-top:0.6rem; display:flex; flex-wrap:wrap; gap:0.4rem; align-items:center;">
+        <span style="font-size:0.76rem; font-weight:700; color:var(--brand-cobalt);">📎 Files (${list.length}):</span>
+        ${list.map((att) => `
+          <button type="button" class="prompt-chip btn-preview-kb-att" data-att-id="${escapeHtml(att.id)}" title="Preview or download ${escapeHtml(att.fileName)}" style="font-size:0.76rem; padding:0.2rem 0.55rem;">
+            ${getAttachmentIcon(att.fileName, att.mimeType)} ${escapeHtml(att.fileName)} (${escapeHtml(att.sizeLabel || formatBytesLabel(att.sizeBytes))})
+          </button>
+        `).join('')}
+      </div>
+    `;
+  }
+
+  const canDeleteFn = (att) =>
+    Boolean(state.user && (state.user.roleType === 'admin' || (att.uploadedByUserId && att.uploadedByUserId === state.user.id)));
+
+  return `
+    <div style="display:flex; flex-direction:column; gap:0.45rem; margin-top:0.55rem;">
+      ${list.map((att) => `
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem; padding:0.55rem 0.8rem; background:#ffffff; border:1px solid var(--border-subtle); border-radius:8px; font-size:0.83rem;">
+          <div style="display:flex; align-items:center; gap:0.5rem; min-width:0;">
+            <span style="font-size:1.1rem;">${getAttachmentIcon(att.fileName, att.mimeType)}</span>
+            <div>
+              <strong style="word-break:break-all;">${escapeHtml(att.fileName)}</strong>
+              <div style="font-size:0.76rem; color:var(--text-muted);">
+                ${escapeHtml(att.sizeLabel || formatBytesLabel(att.sizeBytes))} • Added by ${escapeHtml(att.uploadedByName || 'Team Member')} • ${escapeHtml(att.uploadedDateLabel || '')}
+              </div>
+            </div>
+          </div>
+          <div style="display:flex; gap:0.4rem; align-items:center;">
+            <button type="button" class="btn btn-secondary btn-sm btn-preview-kb-att" data-att-id="${escapeHtml(att.id)}">Preview</button>
+            <button type="button" class="btn btn-secondary btn-sm btn-download-kb-att" data-att-id="${escapeHtml(att.id)}" data-file-name="${escapeHtml(att.fileName)}">⬇ Download</button>
+            ${articleId && canDeleteFn(att) ? `
+              <button type="button" class="btn btn-danger-outline btn-sm btn-delete-kb-att" data-art-id="${escapeHtml(articleId)}" data-att-id="${escapeHtml(att.id)}" title="Remove attached file">✕</button>
+            ` : ''}
+          </div>
+        </div>
+      `).join('')}
+    </div>
+  `;
+}
+
+function wireAttachmentActions(container, onChanged = null) {
+  if (!container) return;
+  container.querySelectorAll('.btn-preview-kb-att').forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      openKbAttachmentViewer(btn.dataset.attId);
+    };
+  });
+  container.querySelectorAll('.btn-download-kb-att').forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      downloadKbAttachment(btn.dataset.attId, btn.dataset.fileName);
+    };
+  });
+  container.querySelectorAll('.btn-delete-kb-att').forEach((btn) => {
+    btn.onclick = async (e) => {
+      e.stopPropagation();
+      btn.disabled = true;
+      try {
+        const res = await api(
+          `/api/kb/articles/${encodeURIComponent(btn.dataset.artId)}/attachments/${encodeURIComponent(btn.dataset.attId)}`,
+          { method: 'DELETE' }
+        );
+        if (res.articles) state.articles = res.articles;
+        if (res.myPendingKbSubmissions) state.myPendingKbSubmissions = res.myPendingKbSubmissions;
+        showToast('Removed attached file.');
+        if (typeof onChanged === 'function') onChanged(res);
+      } catch (err) {
+        btn.disabled = false;
+        showToast(err.message);
+      }
+    };
+  });
+}
+
+function findAnyKnownKbRecord(articleId) {
+  return (
+    state.articles.find((a) => a.id === articleId) ||
+    (state.myPendingKbSubmissions || []).find((a) => a.id === articleId) ||
+    (state.managerHub?.pendingKbApprovals || []).find((a) => a.id === articleId) ||
+    (state.adminOverview?.adminAlerts?.pendingKbSubmissions || []).find((a) => a.id === articleId) ||
+    null
+  );
+}
+
+function openAttachFilesModal(articleId, { onComplete = null } = {}) {
+  const art = findAnyKnownKbRecord(articleId);
+  if (!art) {
+    showToast('Knowledge Base record not found.');
+    return;
+  }
+  const isGuest = !state.user;
+  const existingAtts = Array.isArray(art.attachments) ? art.attachments : [];
+
+  openModal(`Add Files to: ${art.title}`, `
+    <div style="margin-bottom:0.85rem; padding:0.75rem 0.95rem; background:var(--bg-surface-subtle); border:1px solid var(--border-subtle); border-radius:8px; font-size:0.84rem;">
+      <div><strong>Knowledge Base Record:</strong> ${escapeHtml(art.title)} • <span class="badge badge-info">Updated ${escapeHtml(getArticleDateLabel(art))}</span></div>
+      <div style="color:var(--text-secondary); margin-top:0.25rem;">Attach supporting PDFs, screenshots, checklists, spreadsheets, or SOP documents directly to this record. Files sync immediately across all users.</div>
+    </div>
+
+    ${existingAtts.length > 0 ? `
+      <div style="margin-bottom:0.95rem;">
+        <strong style="font-size:0.84rem;">Currently Attached Files (${existingAtts.length}):</strong>
+        ${renderAttachmentListHtml(existingAtts, art.id, { compact: false })}
+      </div>
+    ` : ''}
+
+    <form id="form-attach-kb-files">
+      ${isGuest ? `
+        <div class="form-group">
+          <label for="att-guest-name">Your Name (Optional)</label>
+          <input type="text" id="att-guest-name" placeholder="e.g. Jordan Brooks (Boulevard Lincoln)" />
+        </div>
+      ` : ''}
+      ${renderFilePickerWidgetHtml('kb-post-attach', 'Select One or More Files to Add *')}
+      <div style="display:flex; justify-content:flex-end; gap:0.6rem; margin-top:0.85rem;">
+        <button type="button" id="btn-cancel-attach-files" class="btn btn-secondary">Cancel</button>
+        <button type="submit" id="btn-save-attach-files" class="btn btn-primary">📎 Upload &amp; Attach Files</button>
+      </div>
+    </form>
+  `);
+
+  const modalBody = document.getElementById('modal-body');
+  wireAttachmentActions(modalBody, () => {
+    openAttachFilesModal(articleId, { onComplete });
+    if (typeof onComplete === 'function') onComplete();
+  });
+
+  const attachForm = document.getElementById('form-attach-kb-files');
+  const picker = wireFilePickerWidget(attachForm, 'kb-post-attach');
+  document.getElementById('btn-cancel-attach-files').onclick = () => closeModal();
+
+  attachForm.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const stagedFiles = picker.getStagedFiles();
+    if (stagedFiles.length === 0) {
+      showToast('Please select at least one file to attach.');
+      return;
+    }
+    const saveBtn = document.getElementById('btn-save-attach-files');
+    saveBtn.disabled = true;
+    saveBtn.textContent = 'Uploading...';
+    try {
+      const res = await api(`/api/kb/articles/${encodeURIComponent(art.id)}/attachments`, {
+        method: 'POST',
+        body: JSON.stringify({
+          guestName: document.getElementById('att-guest-name')?.value || '',
+          attachments: stagedFiles
+        })
+      });
+      if (res.articles) state.articles = res.articles;
+      if (res.myPendingKbSubmissions) state.myPendingKbSubmissions = res.myPendingKbSubmissions;
+      if (state.lastQaResult?.primaryArticle?.id === art.id && res.article) {
+        state.lastQaResult.attachments = res.article.attachments || [];
+        state.lastQaResult.primaryArticle = {
+          ...state.lastQaResult.primaryArticle,
+          attachments: res.article.attachments || [],
+          attachmentCount: (res.article.attachments || []).length,
+          uploadedDateLabel: res.article.uploadedDateLabel || state.lastQaResult.primaryArticle.uploadedDateLabel
+        };
+      }
+      state.lastKbSyncedAt = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+      closeModal();
+      showToast(`Attached ${stagedFiles.length} file${stagedFiles.length === 1 ? '' : 's'} to "${art.title}"!`);
+      if (typeof onComplete === 'function') {
+        onComplete(res);
+      } else {
+        const stage = document.getElementById('view-stage');
+        if (stage && state.currentView === 'ask') renderAskView(stage);
+      }
+    } catch (err) {
+      saveBtn.disabled = false;
+      saveBtn.textContent = '📎 Upload & Attach Files';
+      showToast(err.message);
+    }
+  };
+}
+
+// =========================================================
 // VIEW 1: ASK PRESTON NATURAL-LANGUAGE KNOWLEDGE BASE
 // =========================================================
 function renderAskView(stage) {
@@ -837,7 +1258,8 @@ function renderAskView(stage) {
       (a.summary || '').toLowerCase().includes(q) ||
       (a.directAnswer || '').toLowerCase().includes(q) ||
       artCats.some((c) => c.toLowerCase().includes(q)) ||
-      (a.tags || []).some((t) => t.toLowerCase().includes(q));
+      (a.tags || []).some((t) => t.toLowerCase().includes(q)) ||
+      (a.attachments || []).some((f) => (f.fileName || '').toLowerCase().includes(q));
     return matchCat && matchText;
   });
 
@@ -870,8 +1292,11 @@ function renderAskView(stage) {
     ? (() => {
         const qaId = `qa-${state.lastQaResult.query.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 48)}`;
         const fav = isFavorited('qa', qaId);
-        const primaryArt = state.lastQaResult.primaryArticle;
-        const primaryDate = getArticleDateLabel(primaryArt || state.lastQaResult);
+        const livePrimary = state.lastQaResult.primaryArticle?.id
+          ? (state.articles.find((a) => a.id === state.lastQaResult.primaryArticle.id) || state.lastQaResult.primaryArticle)
+          : state.lastQaResult.primaryArticle;
+        const primaryDate = getArticleDateLabel(livePrimary || state.lastQaResult);
+        const qaAttachments = livePrimary?.attachments || state.lastQaResult.attachments || [];
         return `
           <article class="answer-result-box" id="nl-answer-card">
             <div class="card-header-row">
@@ -879,23 +1304,26 @@ function renderAskView(stage) {
                 <div class="badge-row">
                   <span class="badge badge-info">Grounded Answer</span>
                   <span class="badge badge-ok">Uploaded / Updated: ${escapeHtml(primaryDate)}</span>
-                  ${getArticleCategories(primaryArt).map((c) => `<span class="badge badge-neutral">${escapeHtml(c)}</span>`).join('')}
+                  ${getArticleCategories(livePrimary).map((c) => `<span class="badge badge-neutral">${escapeHtml(c)}</span>`).join('')}
+                  ${qaAttachments.length > 0 ? `<span class="badge badge-info">📎 ${qaAttachments.length} Attached File${qaAttachments.length === 1 ? '' : 's'}</span>` : ''}
                 </div>
                 <h3 style="margin-top:0.45rem;">${escapeHtml(state.lastQaResult.query)}</h3>
               </div>
               <div style="display:flex; gap:0.45rem; flex-wrap:wrap; align-items:center;">
-                ${primaryArt?.id ? `<button type="button" class="btn btn-secondary btn-sm btn-suggest-edit" data-id="${escapeHtml(primaryArt.id)}">✎ Suggest Edit</button>` : ''}
+                ${livePrimary?.id ? `<button type="button" class="btn btn-secondary btn-sm btn-attach-files" data-id="${escapeHtml(livePrimary.id)}">📎 Add Files</button>` : ''}
+                ${livePrimary?.id ? `<button type="button" class="btn btn-secondary btn-sm btn-suggest-edit" data-id="${escapeHtml(livePrimary.id)}">✎ Suggest Edit</button>` : ''}
                 <button type="button" id="btn-fav-qa" class="fav-star-btn ${fav ? 'favorited' : ''}">
                   ${fav ? '★ Favorited' : '☆ Favorite Answer'}
                 </button>
               </div>
             </div>
             <div class="formatted-md">${formatSimpleMarkdown(state.lastQaResult.answer)}</div>
+            ${qaAttachments.length > 0 ? renderAttachmentListHtml(qaAttachments, livePrimary?.id || '', { compact: true }) : ''}
             <div style="margin-top:0.9rem; padding-top:0.75rem; border-top:1px solid var(--border-subtle); display:flex; flex-wrap:wrap; gap:0.45rem; align-items:center;">
               <span style="font-size:0.78rem; color:var(--text-secondary); font-weight:600;">Matched Sources:</span>
               ${state.lastQaResult.citations.map((c) => `
                 <button type="button" class="prompt-chip btn-open-citation" data-article-id="${escapeHtml(c.id)}">
-                  ${escapeHtml(c.title)} • Updated ${escapeHtml(getArticleDateLabel(c))} (${c.relevanceScore}%)
+                  ${escapeHtml(c.title)} • Updated ${escapeHtml(getArticleDateLabel(c))}${c.attachmentCount ? ` • 📎 ${c.attachmentCount}` : ''} (${c.relevanceScore}%)
                 </button>
               `).join('')}
             </div>
@@ -915,8 +1343,8 @@ function renderAskView(stage) {
             <h2 style="margin-top:0.45rem;">Add Information to Knowledge Base</h2>
             <p class="stage-subtitle">
               ${isAdmin
-                ? 'Entries you save as an Administrator sync immediately across the Knowledge Base.'
-                : 'Your submission notifies all Administrators and appears in the Manager & Admin Alert queues for approval.'}
+                ? 'Entries and attached files you save as an Administrator sync immediately across the Knowledge Base.'
+                : 'Your submission and attached files notify all Administrators and appear in the Manager & Admin Alert queues for approval.'}
             </p>
           </div>
           <button type="button" id="btn-close-add-kb" class="btn btn-secondary btn-sm">Cancel</button>
@@ -955,6 +1383,8 @@ function renderAskView(stage) {
             <textarea id="kb-sub-content" rows="4" placeholder="Add numbered steps, scripts, or bullet points..."></textarea>
           </div>
 
+          ${renderFilePickerWidgetHtml('kb-sub-files', 'Attach Files to This Knowledge Base Record (Optional — PDFs, Images, Docs, Sheets)')}
+
           <div style="display:flex; justify-content:flex-end; gap:0.65rem;">
             <button type="submit" id="btn-save-kb-entry" class="btn btn-primary">
               ${isAdmin ? 'Publish &amp; Sync Immediately' : 'Submit for Admin Approval'}
@@ -980,14 +1410,19 @@ function renderAskView(stage) {
         </div>
         <div style="display:flex; flex-direction:column; gap:0.5rem;">
           ${myPendingSubs.map((sub) => `
-            <div style="background:#ffffff; padding:0.7rem 0.9rem; border-radius:8px; border:1px solid var(--border-subtle); font-size:0.85rem;">
-              <div style="display:flex; flex-wrap:wrap; gap:0.45rem; align-items:center;">
-                <span class="badge badge-warn">New Entry</span>
-                <strong>${escapeHtml(sub.title)}</strong>
-                ${renderCategoryBadges(sub, 'badge-neutral')}
-                <span class="badge badge-info">Uploaded ${escapeHtml(getArticleDateLabel(sub))}</span>
+            <div style="background:#ffffff; padding:0.75rem 0.95rem; border-radius:8px; border:1px solid var(--border-subtle); font-size:0.85rem;">
+              <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:0.5rem; align-items:center;">
+                <div style="display:flex; flex-wrap:wrap; gap:0.45rem; align-items:center;">
+                  <span class="badge badge-warn">New Entry</span>
+                  <strong>${escapeHtml(sub.title)}</strong>
+                  ${renderCategoryBadges(sub, 'badge-neutral')}
+                  <span class="badge badge-info">Uploaded ${escapeHtml(getArticleDateLabel(sub))}</span>
+                  ${(sub.attachments || []).length > 0 ? `<span class="badge badge-neutral">📎 ${sub.attachments.length} File${sub.attachments.length === 1 ? '' : 's'}</span>` : ''}
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm btn-attach-files" data-id="${escapeHtml(sub.id)}">📎 Add Files</button>
               </div>
               <div style="color:var(--text-secondary); margin-top:0.25rem;">${escapeHtml(sub.directAnswer)}</div>
+              ${renderAttachmentListHtml(sub.attachments || [], sub.id, { compact: true })}
             </div>
           `).join('')}
           ${myPendingEdits.map((ed) => `
@@ -1013,7 +1448,7 @@ function renderAskView(stage) {
       <div class="card-header-row">
         <div>
           <h2>Ask Any Question in Natural Language</h2>
-          <p class="stage-subtitle">Your question is parsed automatically against live-synced Preston Automotive Group procedures, scripts, and policies with upload/update dates.</p>
+          <p class="stage-subtitle">Your question is parsed automatically against live-synced Preston Automotive Group procedures, scripts, policies, and attached documents with upload/update dates.</p>
         </div>
         <div style="display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center;">
           <button type="button" id="btn-sync-kb-now" class="btn btn-secondary btn-sm" title="Refresh Knowledge Base now">
@@ -1044,10 +1479,10 @@ function renderAskView(stage) {
       <div class="card-header-row">
         <div>
           <h2>Knowledge Base &amp; SOP Library</h2>
-          <p class="stage-subtitle">Sourced from Preston Drive Knowledge Base, CDK &amp; VinSolutions SOPs, 12 Steps to the Sale, and Employee Handbook — showing upload/update dates and 1-click <strong>Suggest Edit</strong> on every entry.</p>
+          <p class="stage-subtitle">Sourced from Preston Drive Knowledge Base, CDK &amp; VinSolutions SOPs, 12 Steps to the Sale, and Employee Handbook — showing upload/update dates, attached files, <strong>📎 Add Files</strong>, and <strong>✎ Suggest Edit</strong> on every entry.</p>
         </div>
         <div style="min-width:240px;">
-          <input type="text" id="input-kb-filter" placeholder="Filter guides by keyword..." value="${escapeHtml(state.kbSearchFilter)}" />
+          <input type="text" id="input-kb-filter" placeholder="Filter guides or files by keyword..." value="${escapeHtml(state.kbSearchFilter)}" />
         </div>
       </div>
 
@@ -1063,12 +1498,14 @@ function renderAskView(stage) {
         ${filteredArticles.map((art) => {
           const fav = isFavorited('kb_article', art.id);
           const dateLabel = getArticleDateLabel(art);
+          const atts = Array.isArray(art.attachments) ? art.attachments : [];
           return `
             <article class="surface-card" style="margin-bottom:0;">
               <div class="card-header-row">
                 <div style="display:flex; flex-wrap:wrap; gap:0.35rem; align-items:center;">
                   ${renderCategoryBadges(art, 'badge-neutral')}
                   <span class="badge badge-info">Updated ${escapeHtml(dateLabel)}</span>
+                  ${atts.length > 0 ? `<span class="badge badge-ok">📎 ${atts.length} File${atts.length === 1 ? '' : 's'}</span>` : ''}
                 </div>
                 <button type="button" class="fav-star-btn btn-fav-article ${fav ? 'favorited' : ''}" data-id="${escapeHtml(art.id)}">
                   ${fav ? '★ Saved' : '☆ Favorite'}
@@ -1076,9 +1513,11 @@ function renderAskView(stage) {
               </div>
               <h3>${escapeHtml(art.title)}</h3>
               <p style="font-size:0.88rem; color:var(--text-secondary);">${escapeHtml(art.summary || art.directAnswer.slice(0, 150))}</p>
+              ${renderAttachmentListHtml(atts, art.id, { compact: true })}
               <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap; margin-top:0.85rem;">
                 <span style="font-size:0.76rem; color:var(--text-muted);">${escapeHtml(art.source)} • Uploaded / Updated: <strong>${escapeHtml(dateLabel)}</strong></span>
-                <div style="display:flex; gap:0.4rem; align-items:center;">
+                <div style="display:flex; gap:0.4rem; flex-wrap:wrap; align-items:center;">
+                  <button type="button" class="btn btn-secondary btn-sm btn-attach-files" data-id="${escapeHtml(art.id)}">📎 Add Files</button>
                   <button type="button" class="btn btn-secondary btn-sm btn-suggest-edit" data-id="${escapeHtml(art.id)}">✎ Suggest Edit</button>
                   <button type="button" class="btn btn-secondary btn-sm btn-read-article" data-id="${escapeHtml(art.id)}">Read Full Guide</button>
                 </div>
@@ -1089,6 +1528,8 @@ function renderAskView(stage) {
       </div>
     </section>
   `;
+
+  wireAttachmentActions(stage, () => renderAskView(stage));
 
   const guestSignInCta = document.getElementById('btn-guest-signin-cta');
   if (guestSignInCta) {
@@ -1116,6 +1557,7 @@ function renderAskView(stage) {
   const submitKbForm = document.getElementById('form-submit-kb');
   if (submitKbForm) {
     wireMultiCategoryPicker(submitKbForm, 'kb-sub-categories');
+    const subFilePicker = wireFilePickerWidget(submitKbForm, 'kb-sub-files');
     submitKbForm.onsubmit = async (e) => {
       e.preventDefault();
       const selectedCategories = readSelectedCategories(submitKbForm, 'kb-sub-categories');
@@ -1123,6 +1565,7 @@ function renderAskView(stage) {
         showToast('Please select at least one category for this Knowledge Base entry.');
         return;
       }
+      const stagedAttachments = subFilePicker.getStagedFiles();
       const saveBtn = document.getElementById('btn-save-kb-entry');
       saveBtn.disabled = true;
       try {
@@ -1135,7 +1578,8 @@ function renderAskView(stage) {
             category: selectedCategories.join(' • '),
             tags: document.getElementById('kb-sub-tags').value,
             directAnswer: document.getElementById('kb-sub-direct').value,
-            content: document.getElementById('kb-sub-content').value
+            content: document.getElementById('kb-sub-content').value,
+            attachments: stagedAttachments
           })
         });
         state.articles = res.articles || state.articles;
@@ -1149,10 +1593,13 @@ function renderAskView(stage) {
         }
         updateNavBadges();
         state.showAddKbForm = false;
+        const fileToastNote = stagedAttachments.length
+          ? ` (${stagedAttachments.length} file${stagedAttachments.length === 1 ? '' : 's'} attached)`
+          : '';
         showToast(
           res.publishedImmediately
-            ? 'Published & synced to Knowledge Base immediately!'
-            : `Submitted for approval! Notification sent to ${res.notifiedAdminCount || 'all'} Admin(s).`
+            ? `Published & synced to Knowledge Base immediately${fileToastNote}!`
+            : `Submitted for approval${fileToastNote}! Notification sent to ${res.notifiedAdminCount || 'all'} Admin(s).`
         );
         renderAskView(stage);
       } catch (err) {
@@ -1278,6 +1725,7 @@ function renderAskView(stage) {
           <label for="sug-content">Proposed Full Step-by-Step Guide / Details</label>
           <textarea id="sug-content" rows="5">${escapeHtml(art.content || '')}</textarea>
         </div>
+        ${renderFilePickerWidgetHtml('sug-attach-files', 'Attach Supporting Files to This Record (Optional)')}
         <div style="display:flex; justify-content:flex-end; gap:0.6rem;">
           <button type="button" id="btn-cancel-sug-edit" class="btn btn-secondary">Cancel</button>
           <button type="submit" id="btn-submit-sug-edit" class="btn btn-primary">Send Suggested Edit to Admins</button>
@@ -1287,6 +1735,7 @@ function renderAskView(stage) {
 
     const sugForm = document.getElementById('form-suggest-kb-edit');
     wireMultiCategoryPicker(sugForm, 'sug-categories');
+    const sugFilePicker = wireFilePickerWidget(sugForm, 'sug-attach-files');
     document.getElementById('btn-cancel-sug-edit').onclick = () => closeModal();
     sugForm.onsubmit = async (ev) => {
       ev.preventDefault();
@@ -1308,9 +1757,11 @@ function renderAskView(stage) {
             proposedCategories: chosenCats,
             proposedCategory: chosenCats.join(' • '),
             proposedDirectAnswer: document.getElementById('sug-direct').value,
-            proposedContent: document.getElementById('sug-content').value
+            proposedContent: document.getElementById('sug-content').value,
+            attachments: sugFilePicker.getStagedFiles()
           })
         });
+        if (res.articles) state.articles = res.articles;
         if (res.myPendingKbEditSuggestions) {
           state.myPendingKbEditSuggestions = res.myPendingKbEditSuggestions;
         }
@@ -1331,6 +1782,7 @@ function renderAskView(stage) {
   const openArticleModal = (artId) => {
     const art = state.articles.find((a) => a.id === artId);
     if (!art) return;
+    const atts = Array.isArray(art.attachments) ? art.attachments : [];
     openModal(art.title, `
       <div style="margin-bottom:0.85rem; display:flex; justify-content:space-between; flex-wrap:wrap; align-items:center; gap:0.5rem;">
         <div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.5rem;">
@@ -1338,19 +1790,51 @@ function renderAskView(stage) {
           <span class="badge badge-ok">Uploaded / Updated: ${escapeHtml(getArticleDateLabel(art))}</span>
           <span style="font-size:0.8rem; color:var(--text-muted);">Source: ${escapeHtml(art.source)}</span>
         </div>
-        <button type="button" id="btn-modal-suggest-edit" class="btn btn-secondary btn-sm">✎ Suggest Edit to This Guide</button>
+        <div style="display:flex; gap:0.45rem; flex-wrap:wrap;">
+          <button type="button" id="btn-modal-attach-files" class="btn btn-secondary btn-sm">📎 Add Files</button>
+          <button type="button" id="btn-modal-suggest-edit" class="btn btn-secondary btn-sm">✎ Suggest Edit to This Guide</button>
+        </div>
       </div>
       <div class="matched-emp-box" style="color:var(--text-primary); background:var(--brand-cobalt-soft);">
         <strong>Quick Takeaway:</strong> ${escapeHtml(art.directAnswer)}
       </div>
       <div class="formatted-md">${formatSimpleMarkdown(art.content)}</div>
+
+      <div style="margin-top:1.15rem; padding-top:0.95rem; border-top:1px solid var(--border-subtle);">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
+          <strong style="font-size:0.92rem;">📎 Attached Files &amp; Reference Documents (${atts.length})</strong>
+          <button type="button" id="btn-modal-attach-files-bottom" class="btn btn-primary btn-sm">+ Add Files to This Record</button>
+        </div>
+        ${atts.length === 0
+          ? `<p style="font-size:0.83rem; color:var(--text-muted); margin:0.4rem 0 0 0;">No files attached yet. Click <strong>+ Add Files to This Record</strong> to upload PDFs, images, spreadsheets, or SOP documents.</p>`
+          : renderAttachmentListHtml(atts, art.id, { compact: false })}
+      </div>
     `);
+    const modalBody = document.getElementById('modal-body');
+    wireAttachmentActions(modalBody, () => {
+      renderAskView(stage);
+      openArticleModal(art.id);
+    });
+    const launchAttachFromModal = () =>
+      openAttachFilesModal(art.id, {
+        onComplete: () => {
+          renderAskView(stage);
+          openArticleModal(art.id);
+        }
+      });
+    const modalAttachTop = document.getElementById('btn-modal-attach-files');
+    if (modalAttachTop) modalAttachTop.onclick = launchAttachFromModal;
+    const modalAttachBottom = document.getElementById('btn-modal-attach-files-bottom');
+    if (modalAttachBottom) modalAttachBottom.onclick = launchAttachFromModal;
     const modalSugBtn = document.getElementById('btn-modal-suggest-edit');
     if (modalSugBtn) {
       modalSugBtn.onclick = () => openSuggestEditModal(art.id);
     }
   };
 
+  stage.querySelectorAll('.btn-attach-files').forEach((btn) => {
+    btn.onclick = () => openAttachFilesModal(btn.dataset.id, { onComplete: () => renderAskView(stage) });
+  });
   stage.querySelectorAll('.btn-suggest-edit').forEach((btn) => {
     btn.onclick = () => openSuggestEditModal(btn.dataset.id);
   });
@@ -2191,7 +2675,8 @@ function renderManagerView(stage) {
                   </div>
                   <h3 style="margin-top:0.4rem; margin-bottom:0.3rem;">${escapeHtml(req.title)}</h3>
                 </div>
-                <div style="display:flex; gap:0.5rem; align-items:center;">
+                <div style="display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center;">
+                  <button type="button" class="btn btn-secondary btn-sm btn-mgr-attach-files" data-id="${escapeHtml(req.id)}">📎 Add Files</button>
                   ${isAdmin ? `
                     <button type="button" class="btn btn-secondary btn-sm btn-review-kb" data-id="${escapeHtml(req.id)}" data-action="reject">Decline</button>
                     <button type="button" class="btn btn-primary btn-sm btn-review-kb" data-id="${escapeHtml(req.id)}" data-action="approve">Approve &amp; Publish</button>
@@ -2204,6 +2689,7 @@ function renderManagerView(stage) {
                   ${formatSimpleMarkdown(req.content)}
                 </div>
               ` : ''}
+              ${renderAttachmentListHtml(req.attachments || [], req.id, { compact: false })}
             </article>
           `).join('')}
         </div>
@@ -2349,6 +2835,21 @@ function renderManagerView(stage) {
       </div>
     </section>
   `;
+
+  wireAttachmentActions(stage, async () => {
+    state.managerHub = await api('/api/manager/hub');
+    renderManagerView(stage);
+  });
+
+  stage.querySelectorAll('.btn-mgr-attach-files').forEach((btn) => {
+    btn.onclick = () =>
+      openAttachFilesModal(btn.dataset.id, {
+        onComplete: async () => {
+          state.managerHub = await api('/api/manager/hub');
+          renderManagerView(stage);
+        }
+      });
+  });
 
   stage.querySelectorAll('.btn-review-kb').forEach((btn) => {
     btn.onclick = async () => {
@@ -2863,6 +3364,7 @@ function renderAdminView(stage) {
             </div>
             <div class="form-group"><label>Direct Natural-Language Answer *</label><textarea id="akb-direct" rows="3" required></textarea></div>
             <div class="form-group"><label>Full Markdown Guide</label><textarea id="akb-content" rows="4"></textarea></div>
+            ${renderFilePickerWidgetHtml('akb-files', 'Attach Files to This Knowledge Base Record (Optional)')}
             <button type="submit" class="btn btn-primary btn-sm">Publish &amp; Sync Immediately</button>
           </form>
         </section>
@@ -3046,8 +3548,10 @@ function renderAdminView(stage) {
                   </div>
                   <strong style="display:block; margin-top:0.3rem;">${escapeHtml(req.title)}</strong>
                   <p style="font-size:0.84rem; color:var(--text-secondary); margin:0.25rem 0 0 0;">${escapeHtml(req.directAnswer)}</p>
+                  ${renderAttachmentListHtml(req.attachments || [], req.id, { compact: true })}
                 </div>
-                <div style="display:flex; gap:0.45rem;">
+                <div style="display:flex; gap:0.45rem; flex-wrap:wrap;">
+                  <button type="button" class="btn btn-secondary btn-sm btn-adm-attach-files" data-id="${escapeHtml(req.id)}">📎 Add Files</button>
                   <button type="button" class="btn btn-secondary btn-sm btn-admin-review-new-kb" data-id="${escapeHtml(req.id)}" data-action="reject">Decline</button>
                   <button type="button" class="btn btn-primary btn-sm btn-admin-review-new-kb" data-id="${escapeHtml(req.id)}" data-action="approve">Approve &amp; Publish</button>
                 </div>
@@ -3102,6 +3606,21 @@ function renderAdminView(stage) {
     </div>
     ${subHtml}
   `;
+
+  wireAttachmentActions(stage, async () => {
+    state.adminOverview = await api('/api/admin/overview');
+    renderAdminView(stage);
+  });
+
+  stage.querySelectorAll('.btn-adm-attach-files').forEach((btn) => {
+    btn.onclick = () =>
+      openAttachFilesModal(btn.dataset.id, {
+        onComplete: async () => {
+          state.adminOverview = await api('/api/admin/overview');
+          renderAdminView(stage);
+        }
+      });
+  });
 
   stage.querySelectorAll('.adm-tab').forEach((btn) => {
     btn.onclick = () => {
@@ -3515,6 +4034,7 @@ function renderAdminView(stage) {
   const kbForm = document.getElementById('form-admin-kb');
   if (kbForm) {
     wireMultiCategoryPicker(kbForm, 'akb-categories');
+    const adminKbFiles = wireFilePickerWidget(kbForm, 'akb-files');
     kbForm.onsubmit = async (e) => {
       e.preventDefault();
       const selectedCategories = readSelectedCategories(kbForm, 'akb-categories');
@@ -3522,6 +4042,7 @@ function renderAdminView(stage) {
         showToast('Please select at least one category.');
         return;
       }
+      const stagedFiles = adminKbFiles.getStagedFiles();
       const res = await api('/api/admin/kb', {
         method: 'POST',
         body: JSON.stringify({
@@ -3530,12 +4051,17 @@ function renderAdminView(stage) {
           category: selectedCategories.join(' • '),
           tags: document.getElementById('akb-tags').value,
           directAnswer: document.getElementById('akb-direct').value,
-          content: document.getElementById('akb-content').value
+          content: document.getElementById('akb-content').value,
+          attachments: stagedFiles
         })
       });
       state.articles = res.articles;
       renderAdminView(stage);
-      showToast('Added new Knowledge Base guide!');
+      showToast(
+        stagedFiles.length
+          ? `Added new Knowledge Base guide with ${stagedFiles.length} attached file(s)!`
+          : 'Added new Knowledge Base guide!'
+      );
     };
   }
 

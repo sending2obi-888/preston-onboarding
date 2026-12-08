@@ -65,8 +65,8 @@ async function readJsonBody(req) {
     let raw = '';
     req.on('data', (chunk) => {
       raw += chunk;
-      if (raw.length > 2 * 1024 * 1024) {
-        reject(new Error('Request payload too large.'));
+      if (raw.length > 25 * 1024 * 1024) {
+        reject(new Error('Request payload too large (25 MB limit).'));
       }
     });
     req.on('end', () => {
@@ -577,6 +577,105 @@ export const server = http.createServer(async (req, res) => {
       });
     }
 
+    if (pathname.startsWith('/api/kb/attachments/') && req.method === 'GET') {
+      const attId = decodeURIComponent(pathname.slice('/api/kb/attachments/'.length));
+      const att = db.getKbAttachmentById(attId, { includeDataUrl: true });
+      if (!att) {
+        return sendJson(res, 404, { error: 'Knowledge Base attachment not found.' });
+      }
+      if (url.searchParams.get('format') === 'json') {
+        return sendJson(res, 200, { ok: true, attachment: att });
+      }
+      const rawData = String(att.dataUrl || '');
+      const commaIdx = rawData.indexOf(',');
+      const b64Part = commaIdx >= 0 ? rawData.slice(commaIdx + 1) : rawData;
+      const buf = Buffer.from(b64Part, 'base64');
+      const safeName = String(att.fileName || 'attachment').replace(/["\r\n]/g, '_');
+      const dispType = url.searchParams.get('download') === '1' ? 'attachment' : 'inline';
+      res.writeHead(200, {
+        'Content-Type': att.mimeType || 'application/octet-stream',
+        'Content-Length': buf.length,
+        'Content-Disposition': `${dispType}; filename="${safeName}"`,
+        'Access-Control-Allow-Origin': '*',
+        'Cache-Control': 'no-store'
+      });
+      res.end(buf);
+      return;
+    }
+
+    if (
+      pathname.startsWith('/api/kb/articles/') &&
+      pathname.endsWith('/attachments') &&
+      req.method === 'POST'
+    ) {
+      const user = getOptionalAuthUser(req);
+      const body = await readJsonBody(req);
+      const articleId = decodeURIComponent(
+        pathname.slice('/api/kb/articles/'.length, -'/attachments'.length)
+      );
+      const actor = user || {
+        id: '',
+        name: String(body.guestName || 'Team Member (Guest)').trim() || 'Team Member (Guest)',
+        email: '',
+        employeeNumber: 'Guest',
+        roleType: 'guest',
+        jobRole: 'Guest (Skipped Login)',
+        location: 'Preston Automotive Group'
+      };
+      const incoming = Array.isArray(body.attachments)
+        ? body.attachments
+        : body.file
+          ? [body.file]
+          : [];
+      const result = db.addKbAttachments(articleId, incoming, actor, body.guestName || '');
+      broadcastKbSync('kb_attachments_added');
+
+      const isLeader = Boolean(user && (user.roleType === 'admin' || user.roleType === 'manager'));
+      const isAdmin = Boolean(user && user.roleType === 'admin');
+      return sendJson(res, 201, {
+        ok: true,
+        addedAttachments: result.addedAttachments,
+        attachments: result.attachments,
+        article: result.article,
+        articles: db.getCombinedKbArticles(),
+        kbRevision: kbRevisionCounter,
+        myPendingKbSubmissions: user ? db.listUserPendingKbSubmissions(user.id) : [],
+        pendingKbApprovalCount: isLeader ? db.listPendingKbSubmissions().length : 0,
+        adminAlertCount: isAdmin ? db.getAdminAlertsSummary().totalAlertCount : 0
+      });
+    }
+
+    if (
+      pathname.startsWith('/api/kb/articles/') &&
+      pathname.includes('/attachments/') &&
+      req.method === 'DELETE'
+    ) {
+      const user = requireAuth(req, res);
+      if (!user) return;
+      const rest = pathname.slice('/api/kb/articles/'.length);
+      const splitIdx = rest.indexOf('/attachments/');
+      const articleId = decodeURIComponent(rest.slice(0, splitIdx));
+      const attachmentId = decodeURIComponent(rest.slice(splitIdx + '/attachments/'.length));
+      const existingAtt = db.getKbAttachmentById(attachmentId, { includeDataUrl: false });
+      if (!existingAtt || existingAtt.articleId !== articleId) {
+        return sendJson(res, 404, { error: 'Attachment not found on this Knowledge Base record.' });
+      }
+      if (user.roleType !== 'admin' && existingAtt.uploadedByUserId !== user.id) {
+        return sendJson(res, 403, { error: 'Only an Administrator or the uploader can remove this file.' });
+      }
+      const result = db.deleteKbAttachment(articleId, attachmentId);
+      broadcastKbSync('kb_attachment_deleted');
+      return sendJson(res, 200, {
+        ok: true,
+        deletedId: result.deletedId,
+        attachments: result.attachments,
+        article: result.article,
+        articles: db.getCombinedKbArticles(),
+        kbRevision: kbRevisionCounter,
+        myPendingKbSubmissions: db.listUserPendingKbSubmissions(user.id)
+      });
+    }
+
     if (
       ((pathname.startsWith('/api/kb/articles/') && pathname.endsWith('/suggest-edit')) ||
         pathname === '/api/kb/edit-suggestions') &&
@@ -611,6 +710,10 @@ export const server = http.createServer(async (req, res) => {
         submittedByUser: actor
       });
 
+      if (Array.isArray(body.attachments) && body.attachments.length > 0) {
+        db.addKbAttachments(articleId, body.attachments, actor, body.guestName || '');
+      }
+
       const activeAdmins = db.listActiveAdmins();
       for (const adm of activeAdmins) {
         await dispatchEmail(db, {
@@ -641,6 +744,7 @@ export const server = http.createServer(async (req, res) => {
       return sendJson(res, 201, {
         ok: true,
         suggestion,
+        articles: db.getCombinedKbArticles(),
         notifiedAdminCount: activeAdmins.length,
         myPendingKbEditSuggestions: user ? db.listUserPendingKbEditSuggestions(user.id) : [suggestion],
         adminAlerts: isAdmin ? db.getAdminAlertsSummary() : undefined,
@@ -729,6 +833,7 @@ export const server = http.createServer(async (req, res) => {
         tags: tagsList,
         directAnswer: body.directAnswer,
         content: body.content || body.directAnswer,
+        attachments: Array.isArray(body.attachments) ? body.attachments : [],
         submittedByUser: actor
       });
 
@@ -740,11 +845,14 @@ export const server = http.createServer(async (req, res) => {
       } else {
         const activeAdmins = db.listActiveAdmins();
         notifiedAdminCount = activeAdmins.length;
+        const attCountNote = created.attachments?.length
+          ? `\n• Attached Files (${created.attachments.length}): ${created.attachments.map((f) => f.fileName).join(', ')}`
+          : '';
         for (const adm of activeAdmins) {
           await dispatchEmail(db, {
             toEmail: adm.email,
             subject: `KB Approval Requested: "${created.title}" submitted by ${actor.name}`,
-            body: `Hello ${adm.name},\n\n${actor.name} (${actor.jobRole} • ${actor.location}) submitted a new Knowledge Base entry awaiting Administrator approval:\n\n• Title: ${created.title}\n• Categories: ${created.categories.join(', ')}\n• Summary / Direct Answer: ${created.directAnswer}\n\nOpen the Manager Automation page or Admin Back-End Alerts to approve or decline this entry.\n\n— Preston Automotive Onboarding`,
+            body: `Hello ${adm.name},\n\n${actor.name} (${actor.jobRole} • ${actor.location}) submitted a new Knowledge Base entry awaiting Administrator approval:\n\n• Title: ${created.title}\n• Categories: ${created.categories.join(', ')}\n• Summary / Direct Answer: ${created.directAnswer}${attCountNote}\n\nOpen the Manager Automation page or Admin Back-End Alerts to approve or decline this entry.\n\n— Preston Automotive Onboarding`,
             category: 'kb_approval_request',
             metadata: {
               articleId: created.id,
@@ -815,9 +923,9 @@ export const server = http.createServer(async (req, res) => {
       if (!body.query || !String(body.query).trim()) {
         return sendJson(res, 400, { error: 'Please enter a question.' });
       }
-      const customArticles = db.listCustomKbArticles();
+      const combinedArticles = db.getCombinedKbArticles();
       const geminiKey = db.getSetting('gemini_api_key');
-      const result = await parseAndAnswerQuestion(body.query, customArticles, geminiKey);
+      const result = await parseAndAnswerQuestion(body.query, combinedArticles, geminiKey);
 
       if (user) {
         db.logSearch({
@@ -1332,6 +1440,7 @@ export const server = http.createServer(async (req, res) => {
         tags: String(body.tags || '').split(',').map((t) => t.trim()).filter(Boolean),
         directAnswer: body.directAnswer,
         content: body.content || body.directAnswer,
+        attachments: Array.isArray(body.attachments) ? body.attachments : [],
         submittedByUser: user
       });
       broadcastKbSync('kb_admin_added');

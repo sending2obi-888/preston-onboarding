@@ -66,6 +66,13 @@ export function formatKbDateLabel(articleOrIso) {
   return `${KB_MONTH_NAMES[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`;
 }
 
+export function formatFileSizeLabel(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
 const RAW_KNOWLEDGE_BASE_ARTICLES = [
   {
     id: 'kb-cdk-crm-basics',
@@ -375,10 +382,45 @@ At Preston Automotive Group, sales excellence fuels local community giving:
 
 export const KNOWLEDGE_BASE_ARTICLES = RAW_KNOWLEDGE_BASE_ARTICLES.map((art) => ({
   ...art,
+  attachments: [],
+  attachmentCount: 0,
   uploadedDateLabel: formatKbDateLabel(art)
 }));
 
-export function mergeKbArticles(customArticles = [], baseArticles = KNOWLEDGE_BASE_ARTICLES) {
+function enrichArticleAttachments(article, attachmentsByArticleId = null) {
+  const extra = attachmentsByArticleId instanceof Map ? (attachmentsByArticleId.get(article.id) || []) : [];
+  const existing = Array.isArray(article.attachments) ? article.attachments : [];
+  const byId = new Map();
+  for (const att of [...extra, ...existing]) {
+    if (att && att.id && !byId.has(att.id)) {
+      byId.set(att.id, att);
+    }
+  }
+  const attachments = [...byId.values()].sort((a, b) =>
+    String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+  );
+  let updatedAt = resolveKbDateIso(article);
+  if (attachments.length > 0 && attachments[0].createdAt) {
+    const artMs = new Date(updatedAt).getTime() || 0;
+    const attMs = new Date(attachments[0].createdAt).getTime() || 0;
+    if (attMs > artMs) {
+      updatedAt = attachments[0].createdAt;
+    }
+  }
+  return {
+    ...article,
+    attachments,
+    attachmentCount: attachments.length,
+    updatedAt,
+    uploadedDateLabel: formatKbDateLabel(updatedAt)
+  };
+}
+
+export function mergeKbArticles(
+  customArticles = [],
+  baseArticles = KNOWLEDGE_BASE_ARTICLES,
+  attachmentsByArticleId = null
+) {
   const customById = new Map();
   const brandNewCustom = [];
   const baseIdSet = new Set(baseArticles.map((b) => b.id));
@@ -386,13 +428,16 @@ export function mergeKbArticles(customArticles = [], baseArticles = KNOWLEDGE_BA
   for (const raw of customArticles) {
     if (!raw || !raw.id) continue;
     if (customById.has(raw.id)) continue;
-    customById.set(raw.id, raw);
+    const enriched = enrichArticleAttachments(raw, attachmentsByArticleId);
+    customById.set(raw.id, enriched);
     if (!baseIdSet.has(raw.id)) {
-      brandNewCustom.push(raw);
+      brandNewCustom.push(enriched);
     }
   }
 
-  const mergedBase = baseArticles.map((b) => customById.get(b.id) || b);
+  const mergedBase = baseArticles.map((b) =>
+    customById.get(b.id) || enrichArticleAttachments(b, attachmentsByArticleId)
+  );
   return [...brandNewCustom, ...mergedBase];
 }
 
@@ -739,6 +784,10 @@ export async function parseAndAnswerQuestion(query, customArticles = [], geminiA
     const articleCats = normalizeKbCategories(article.categories ?? article.category);
     const categoriesLower = articleCats.join(' ').toLowerCase();
     const tagsLower = (article.tags || []).map((t) => t.toLowerCase());
+    const attachmentsLower = (article.attachments || [])
+      .map((f) => `${f.fileName || ''} ${f.textExcerpt || ''}`)
+      .join(' ')
+      .toLowerCase();
 
     for (const tag of tagsLower) {
       if (qLower.includes(tag)) score += 18;
@@ -752,6 +801,7 @@ export async function parseAndAnswerQuestion(query, customArticles = [], geminiA
       if (categoriesLower.includes(token)) score += 6 * weight;
       if (directLower.includes(token)) score += 6 * weight;
       if (summaryLower.includes(token)) score += 5 * weight;
+      if (attachmentsLower.includes(token)) score += 7 * weight;
       if (contentLower.includes(token)) score += 3 * weight;
     }
 
@@ -759,7 +809,7 @@ export async function parseAndAnswerQuestion(query, customArticles = [], geminiA
     for (let i = 0; i < meaningfulTokens.length - 1; i++) {
       const bigram = `${meaningfulTokens[i]} ${meaningfulTokens[i + 1]}`;
       if (titleLower.includes(bigram) || tagsLower.includes(bigram)) score += 24;
-      else if (contentLower.includes(bigram)) score += 12;
+      else if (contentLower.includes(bigram) || attachmentsLower.includes(bigram)) score += 12;
     }
 
     const updatedMs = new Date(resolveKbDateIso(article)).getTime() || 0;
@@ -768,10 +818,11 @@ export async function parseAndAnswerQuestion(query, customArticles = [], geminiA
 
   scored.sort((a, b) => b.score - a.score || b.updatedMs - a.updatedMs);
   const topMatches = scored.filter((s) => s.score > 0).slice(0, 3);
-  const primary = topMatches[0]?.article || KNOWLEDGE_BASE_ARTICLES[0];
+  const primary = topMatches[0]?.article || allArticles[0] || KNOWLEDGE_BASE_ARTICLES[0];
   const supporting = topMatches.slice(1).map((m) => m.article);
   const primaryDateIso = resolveKbDateIso(primary);
   const primaryDateLabel = formatKbDateLabel(primary);
+  const primaryAttachments = Array.isArray(primary.attachments) ? primary.attachments : [];
 
   let synthesizedAnswer = '';
   let usedModel = 'pag-grounded-nlp';
@@ -779,8 +830,13 @@ export async function parseAndAnswerQuestion(query, customArticles = [], geminiA
   const apiKey = geminiApiKey || (typeof process !== 'undefined' ? process.env?.GEMINI_API_KEY : '') || '';
   if (apiKey) {
     try {
-      const contextDocs = (topMatches.length ? topMatches.map((m) => m.article) : KNOWLEDGE_BASE_ARTICLES.slice(0, 4))
-        .map((a, idx) => `[Source ${idx + 1}: ${a.title} (${a.source}) | Uploaded / Last Updated: ${formatKbDateLabel(a)}]\nSummary: ${a.directAnswer}\nDetails:\n${a.content}`)
+      const contextDocs = (topMatches.length ? topMatches.map((m) => m.article) : allArticles.slice(0, 4))
+        .map((a, idx) => {
+          const attNote = Array.isArray(a.attachments) && a.attachments.length
+            ? `\nAttached Files (${a.attachments.length}): ${a.attachments.map((f) => `${f.fileName}${f.textExcerpt ? ` — ${f.textExcerpt.slice(0, 300)}` : ''}`).join(' | ')}`
+            : '';
+          return `[Source ${idx + 1}: ${a.title} (${a.source}) | Uploaded / Last Updated: ${formatKbDateLabel(a)}]\nSummary: ${a.directAnswer}\nDetails:\n${a.content}${attNote}`;
+        })
         .join('\n\n---\n\n');
 
       const resp = await fetch(
@@ -830,7 +886,10 @@ export async function parseAndAnswerQuestion(query, customArticles = [], geminiA
       const secondaryNote = supporting.length
         ? `\n\n**Related Preston Guides:** ${supporting.map((s) => `*${s.title}* (${normalizeKbCategories(s.categories ?? s.category).join(' • ')} • Updated ${formatKbDateLabel(s)})`).join(' • ')}`
         : '';
-      synthesizedAnswer = `${primary.directAnswer}\n\n**Source:** *${primary.title}* — \`${primary.source}\` • **Uploaded / Updated:** ${primaryDateLabel}${secondaryNote}`;
+      const filesNote = primaryAttachments.length
+        ? `\n\n**Attached Files (${primaryAttachments.length}):** ${primaryAttachments.map((f) => `\`${f.fileName}\` (${f.sizeLabel || formatFileSizeLabel(f.sizeBytes)})`).join(', ')}`
+        : '';
+      synthesizedAnswer = `${primary.directAnswer}\n\n**Source:** *${primary.title}* — \`${primary.source}\` • **Uploaded / Updated:** ${primaryDateLabel}${filesNote}${secondaryNote}`;
     }
   }
 
@@ -844,6 +903,7 @@ export async function parseAndAnswerQuestion(query, customArticles = [], geminiA
     uploadedAt: primary.uploadedAt || primary.createdAt || primaryDateIso,
     updatedAt: primaryDateIso,
     uploadedDateLabel: primaryDateLabel,
+    attachments: primaryAttachments,
     primaryArticle: {
       id: primary.id,
       title: primary.title,
@@ -853,12 +913,15 @@ export async function parseAndAnswerQuestion(query, customArticles = [], geminiA
       uploadedAt: primary.uploadedAt || primary.createdAt || primaryDateIso,
       updatedAt: primaryDateIso,
       uploadedDateLabel: primaryDateLabel,
+      attachments: primaryAttachments,
+      attachmentCount: primaryAttachments.length,
       content: primary.content
     },
     citations: (topMatches.length ? topMatches : [{ article: primary, score: 1 }]).map(({ article, score }) => {
       const artCats = normalizeKbCategories(article.categories ?? article.category);
       const artDateIso = resolveKbDateIso(article);
       const artDateLabel = formatKbDateLabel(article);
+      const artAtts = Array.isArray(article.attachments) ? article.attachments : [];
       return {
         id: article.id,
         title: article.title,
@@ -868,6 +931,8 @@ export async function parseAndAnswerQuestion(query, customArticles = [], geminiA
         uploadedAt: article.uploadedAt || article.createdAt || artDateIso,
         updatedAt: artDateIso,
         uploadedDateLabel: artDateLabel,
+        attachments: artAtts,
+        attachmentCount: artAtts.length,
         relevanceScore: Math.min(99, Math.max(62, Math.round(score * 1.8)))
       };
     })

@@ -101,6 +101,10 @@ class ManagerAutomationTab extends StatelessWidget {
                       const SizedBox(height: 12),
                       ...pendingKb.map((req) {
                         final id = req['id'].toString();
+                        final reqAtts = (req['attachments'] as List? ?? [])
+                            .whereType<Map>()
+                            .map((a) => Map<String, dynamic>.from(a))
+                            .toList();
                         return Container(
                           margin: const EdgeInsets.only(bottom: 10),
                           padding: const EdgeInsets.all(14),
@@ -140,11 +144,94 @@ class ManagerAutomationTab extends StatelessWidget {
                                       fontSize: 12.5, color: Colors.black87),
                                 ),
                               ],
+                              if (reqAtts.isNotEmpty) ...[
+                                const SizedBox(height: 8),
+                                Wrap(
+                                  spacing: 6,
+                                  runSpacing: 6,
+                                  children: reqAtts.map((att) {
+                                    final fName =
+                                        (att['fileName'] ?? 'file').toString();
+                                    final sizeLbl =
+                                        (att['sizeLabel'] ?? '').toString();
+                                    return ActionChip(
+                                      avatar: const Icon(Icons.attach_file,
+                                          size: 15, color: Color(0xFF1363C6)),
+                                      backgroundColor: const Color(0xFFF0F7FF),
+                                      label: Text(
+                                        sizeLbl.isNotEmpty
+                                            ? '$fName ($sizeLbl)'
+                                            : fName,
+                                        style: const TextStyle(fontSize: 11.5),
+                                      ),
+                                      onPressed: () async {
+                                        try {
+                                          final saved = await svc
+                                              .saveAttachmentToDevice(att);
+                                          if (saved && context.mounted) {
+                                            ScaffoldMessenger.of(context)
+                                                .showSnackBar(
+                                              SnackBar(
+                                                  content: Text(
+                                                      'Saved "$fName" to device!')),
+                                            );
+                                          }
+                                        } catch (e) {
+                                          if (context.mounted) {
+                                            ScaffoldMessenger.of(context)
+                                                .showSnackBar(
+                                              SnackBar(
+                                                  content: Text(e.toString())),
+                                            );
+                                          }
+                                        }
+                                      },
+                                    );
+                                  }).toList(),
+                                ),
+                              ],
                               const SizedBox(height: 10),
-                              if (isAdmin)
-                                Row(
-                                  mainAxisAlignment: MainAxisAlignment.end,
-                                  children: [
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                alignment: WrapAlignment.end,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  OutlinedButton.icon(
+                                    onPressed: () async {
+                                      try {
+                                        final picked =
+                                            await svc.pickFilesFromDevice();
+                                        if (picked.isNotEmpty) {
+                                          await svc.addAttachmentsToKbRecord(
+                                            articleId: id,
+                                            attachments: picked,
+                                          );
+                                          if (context.mounted) {
+                                            ScaffoldMessenger.of(context)
+                                                .showSnackBar(
+                                              SnackBar(
+                                                content: Text(
+                                                    'Attached ${picked.length} file(s) to "${req['title']}"!'),
+                                              ),
+                                            );
+                                          }
+                                        }
+                                      } catch (e) {
+                                        if (context.mounted) {
+                                          ScaffoldMessenger.of(context)
+                                              .showSnackBar(
+                                            SnackBar(
+                                                content: Text(e.toString())),
+                                          );
+                                        }
+                                      }
+                                    },
+                                    icon:
+                                        const Icon(Icons.attach_file, size: 16),
+                                    label: const Text('Add Files'),
+                                  ),
+                                  if (isAdmin) ...[
                                     OutlinedButton(
                                       onPressed: () async {
                                         await svc.reviewKbSubmission(
@@ -161,7 +248,6 @@ class ManagerAutomationTab extends StatelessWidget {
                                       },
                                       child: const Text('Decline'),
                                     ),
-                                    const SizedBox(width: 10),
                                     FilledButton.icon(
                                       onPressed: () async {
                                         await svc.reviewKbSubmission(
@@ -176,19 +262,17 @@ class ManagerAutomationTab extends StatelessWidget {
                                           );
                                         }
                                       },
-                                      icon: const Icon(Icons.check_circle_outline,
+                                      icon: const Icon(
+                                          Icons.check_circle_outline,
                                           size: 18),
                                       label: const Text('Approve & Publish'),
                                     ),
-                                  ],
-                                )
-                              else
-                                const Align(
-                                  alignment: Alignment.centerRight,
-                                  child: Chip(
-                                    label: Text('Awaiting Admin Approval'),
-                                  ),
-                                ),
+                                  ] else
+                                    const Chip(
+                                      label: Text('Awaiting Admin Approval'),
+                                    ),
+                                ],
+                              ),
                             ],
                           ),
                         );
@@ -1017,48 +1101,127 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
                     const TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
               ),
               const SizedBox(height: 8),
-              ...pendingSubmissions.map((p) => Container(
-                    margin: const EdgeInsets.only(bottom: 10),
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: Colors.black12),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          '${p['title']} (${p['category']})',
-                          style: const TextStyle(fontWeight: FontWeight.w700),
-                        ),
-                        Text(
-                          'Submitted by ${p['submittedByName'] ?? 'Team Member'} • ${OnboardingService.formatKbDate(p)}',
-                          style: const TextStyle(
-                              fontSize: 12, color: Colors.black54),
-                        ),
-                        const SizedBox(height: 6),
-                        Text((p['directAnswer'] ?? '').toString(),
-                            style: const TextStyle(fontSize: 13)),
+              ...pendingSubmissions.map((p) {
+                final pAtts = (p['attachments'] as List? ?? [])
+                    .whereType<Map>()
+                    .map((a) => Map<String, dynamic>.from(a))
+                    .toList();
+                return Container(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.black12),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${p['title']} (${p['category']})',
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      Text(
+                        'Submitted by ${p['submittedByName'] ?? 'Team Member'} • ${OnboardingService.formatKbDate(p)}',
+                        style: const TextStyle(
+                            fontSize: 12, color: Colors.black54),
+                      ),
+                      const SizedBox(height: 6),
+                      Text((p['directAnswer'] ?? '').toString(),
+                          style: const TextStyle(fontSize: 13)),
+                      if (pAtts.isNotEmpty) ...[
                         const SizedBox(height: 8),
                         Wrap(
-                          spacing: 8,
-                          children: [
-                            FilledButton(
-                              onPressed: () => _svc.reviewKbSubmission(
-                                  p['id'].toString(), 'approve'),
-                              child: const Text('Approve & Publish'),
-                            ),
-                            OutlinedButton(
-                              onPressed: () => _svc.reviewKbSubmission(
-                                  p['id'].toString(), 'reject'),
-                              child: const Text('Decline'),
-                            ),
-                          ],
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: pAtts.map((att) {
+                            final fName =
+                                (att['fileName'] ?? 'file').toString();
+                            final sizeLbl =
+                                (att['sizeLabel'] ?? '').toString();
+                            return ActionChip(
+                              avatar: const Icon(Icons.attach_file,
+                                  size: 15, color: Color(0xFF1363C6)),
+                              backgroundColor: const Color(0xFFF0F7FF),
+                              label: Text(
+                                sizeLbl.isNotEmpty
+                                    ? '$fName ($sizeLbl)'
+                                    : fName,
+                                style: const TextStyle(fontSize: 11.5),
+                              ),
+                              onPressed: () async {
+                                try {
+                                  final saved =
+                                      await _svc.saveAttachmentToDevice(att);
+                                  if (saved && context.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                          content: Text(
+                                              'Saved "$fName" to device!')),
+                                    );
+                                  }
+                                } catch (e) {
+                                  if (context.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(content: Text(e.toString())),
+                                    );
+                                  }
+                                }
+                              },
+                            );
+                          }).toList(),
                         ),
                       ],
-                    ),
-                  )),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          FilledButton(
+                            onPressed: () => _svc.reviewKbSubmission(
+                                p['id'].toString(), 'approve'),
+                            child: const Text('Approve & Publish'),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: () async {
+                              try {
+                                final picked = await _svc.pickFilesFromDevice();
+                                if (picked.isNotEmpty) {
+                                  await _svc.addAttachmentsToKbRecord(
+                                    articleId: p['id'].toString(),
+                                    attachments: picked,
+                                  );
+                                  if (context.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text(
+                                            'Attached ${picked.length} file(s) to "${p['title']}"!'),
+                                      ),
+                                    );
+                                  }
+                                }
+                              } catch (e) {
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text(e.toString())),
+                                  );
+                                }
+                              }
+                            },
+                            icon: const Icon(Icons.attach_file, size: 16),
+                            label: const Text('Add Files'),
+                          ),
+                          OutlinedButton(
+                            onPressed: () => _svc.reviewKbSubmission(
+                                p['id'].toString(), 'reject'),
+                            child: const Text('Decline'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                );
+              }),
             ],
             if (openConcerns.isNotEmpty) ...[
               const Divider(height: 22),

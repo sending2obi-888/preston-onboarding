@@ -10,6 +10,7 @@ import {
   CAREER_PATHS,
   normalizeKbCategories,
   formatKbDateLabel,
+  formatFileSizeLabel,
   resolveKbDateIso,
   mergeKbArticles
 } from './knowledge_base.mjs';
@@ -266,6 +267,20 @@ export class OnboardingDatabase {
         submitted_by_location TEXT DEFAULT '',
         reviewed_by_name TEXT DEFAULT '',
         reviewed_at TEXT DEFAULT '',
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS kb_attachments (
+        id TEXT PRIMARY KEY,
+        article_id TEXT NOT NULL,
+        file_name TEXT NOT NULL,
+        mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+        size_bytes INTEGER NOT NULL DEFAULT 0,
+        data_url TEXT NOT NULL,
+        text_excerpt TEXT DEFAULT '',
+        uploaded_by_user_id TEXT DEFAULT '',
+        uploaded_by_name TEXT DEFAULT '',
+        uploaded_by_role TEXT DEFAULT '',
         created_at TEXT NOT NULL
       );
 
@@ -982,7 +997,192 @@ export class OnboardingDatabase {
       .map((r) => this.sanitizeUser(r));
   }
 
-  _mapKbRow(r) {
+  _mapKbAttachmentMeta(r, includeDataUrl = false) {
+    const out = {
+      id: r.id,
+      articleId: r.article_id,
+      fileName: r.file_name,
+      mimeType: r.mime_type || 'application/octet-stream',
+      sizeBytes: Number(r.size_bytes) || 0,
+      sizeLabel: formatFileSizeLabel(r.size_bytes),
+      textExcerpt: r.text_excerpt || '',
+      uploadedByUserId: r.uploaded_by_user_id || '',
+      uploadedByName: r.uploaded_by_name || 'Team Member',
+      uploadedByRole: r.uploaded_by_role || 'Employee',
+      createdAt: r.created_at,
+      uploadedDateLabel: formatKbDateLabel(r.created_at),
+      downloadUrl: `/api/kb/attachments/${encodeURIComponent(r.id)}`
+    };
+    if (includeDataUrl) {
+      out.dataUrl = r.data_url;
+    }
+    return out;
+  }
+
+  getKbAttachmentsByArticleMap() {
+    const rows = this.db
+      .prepare('SELECT id, article_id, file_name, mime_type, size_bytes, text_excerpt, uploaded_by_user_id, uploaded_by_name, uploaded_by_role, created_at FROM kb_attachments ORDER BY created_at DESC')
+      .all();
+    const map = new Map();
+    for (const r of rows) {
+      const list = map.get(r.article_id) || [];
+      list.push(this._mapKbAttachmentMeta(r, false));
+      map.set(r.article_id, list);
+    }
+    return map;
+  }
+
+  listKbAttachmentsForArticle(articleId) {
+    if (!articleId) return [];
+    return this.db
+      .prepare('SELECT id, article_id, file_name, mime_type, size_bytes, text_excerpt, uploaded_by_user_id, uploaded_by_name, uploaded_by_role, created_at FROM kb_attachments WHERE article_id = ? ORDER BY created_at DESC')
+      .all(articleId)
+      .map((r) => this._mapKbAttachmentMeta(r, false));
+  }
+
+  getKbAttachmentById(attachmentId, { includeDataUrl = true } = {}) {
+    if (!attachmentId) return null;
+    const row = this.db.prepare('SELECT * FROM kb_attachments WHERE id = ?').get(attachmentId);
+    if (!row) return null;
+    return this._mapKbAttachmentMeta(row, includeDataUrl);
+  }
+
+  getKbArticleById(articleId) {
+    if (!articleId) return null;
+    const combinedMatch = this.getCombinedKbArticles().find((a) => a.id === articleId);
+    if (combinedMatch) return combinedMatch;
+    const customRow = this.db.prepare('SELECT * FROM custom_kb_articles WHERE id = ?').get(articleId);
+    return customRow ? this._mapKbRow(customRow) : null;
+  }
+
+  _extractAttachmentTextExcerpt(fileName, mimeType, dataUrl, explicitExcerpt = '') {
+    if (explicitExcerpt && String(explicitExcerpt).trim()) {
+      return String(explicitExcerpt).trim().slice(0, 1500);
+    }
+    const lowerName = String(fileName || '').toLowerCase();
+    const lowerMime = String(mimeType || '').toLowerCase();
+    const isTextLike =
+      lowerMime.startsWith('text/') ||
+      lowerMime.includes('json') ||
+      lowerMime.includes('csv') ||
+      lowerMime.includes('xml') ||
+      /\.(txt|md|csv|json|tsv|log)$/i.test(lowerName);
+    if (!isTextLike || !dataUrl) return '';
+    try {
+      const commaIdx = String(dataUrl).indexOf(',');
+      const b64 = commaIdx >= 0 ? String(dataUrl).slice(commaIdx + 1) : String(dataUrl);
+      return Buffer.from(b64, 'base64').toString('utf8').replace(/\0/g, '').trim().slice(0, 1500);
+    } catch {
+      return '';
+    }
+  }
+
+  addKbAttachments(articleId, attachments = [], uploadedByUser = null, guestName = '') {
+    const cleanArticleId = String(articleId || '').trim();
+    if (!cleanArticleId) throw new Error('Knowledge Base articleId is required.');
+
+    const customRow = this.db.prepare('SELECT * FROM custom_kb_articles WHERE id = ?').get(cleanArticleId);
+    const baselineMatch = KNOWLEDGE_BASE_ARTICLES.find((a) => a.id === cleanArticleId);
+    if (!customRow && !baselineMatch) {
+      throw new Error('Target Knowledge Base record not found.');
+    }
+
+    const items = Array.isArray(attachments) ? attachments : [];
+    if (items.length === 0) {
+      throw new Error('Please select at least one file to attach.');
+    }
+
+    const cleanGuest = String(guestName || '').trim();
+    const uploaderId = uploadedByUser?.id || '';
+    const uploaderName = uploadedByUser?.name || cleanGuest || 'Team Member';
+    const uploaderRole =
+      uploadedByUser?.jobRole ||
+      uploadedByUser?.roleType ||
+      (cleanGuest ? 'Guest (Skipped Login)' : 'Employee');
+
+    const addedAttachments = [];
+    const now = new Date().toISOString();
+
+    for (const raw of items) {
+      if (!raw) continue;
+      const fileName = String(raw.fileName || raw.name || '').trim();
+      const rawData = String(raw.dataUrl || raw.base64Data || '').trim();
+      if (!fileName || !rawData) {
+        throw new Error('Each attached file must include a fileName and dataUrl.');
+      }
+      const mimeType = String(raw.mimeType || raw.type || 'application/octet-stream').trim() || 'application/octet-stream';
+      const dataUrl = rawData.startsWith('data:')
+        ? rawData
+        : `data:${mimeType};base64,${rawData}`;
+
+      let sizeBytes = Number(raw.sizeBytes ?? raw.size ?? 0);
+      if (!sizeBytes || sizeBytes < 0) {
+        const commaIdx = dataUrl.indexOf(',');
+        const b64Part = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+        sizeBytes = Math.floor((b64Part.length * 3) / 4);
+      }
+      if (sizeBytes > 15 * 1024 * 1024) {
+        throw new Error(`File "${fileName}" exceeds the 15 MB per-file limit.`);
+      }
+
+      const textExcerpt = this._extractAttachmentTextExcerpt(
+        fileName,
+        mimeType,
+        dataUrl,
+        raw.textExcerpt || ''
+      );
+
+      const id = `kb-att-${crypto.randomBytes(5).toString('hex')}`;
+      this.db.prepare(`
+        INSERT INTO kb_attachments (
+          id, article_id, file_name, mime_type, size_bytes, data_url,
+          text_excerpt, uploaded_by_user_id, uploaded_by_name, uploaded_by_role, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        id,
+        cleanArticleId,
+        fileName,
+        mimeType,
+        sizeBytes,
+        dataUrl,
+        textExcerpt,
+        uploaderId,
+        uploaderName,
+        uploaderRole,
+        now
+      );
+
+      const savedRow = this.db.prepare('SELECT * FROM kb_attachments WHERE id = ?').get(id);
+      addedAttachments.push(this._mapKbAttachmentMeta(savedRow, false));
+    }
+
+    if (customRow && (customRow.status || 'approved') === 'approved') {
+      this.db.prepare('UPDATE custom_kb_articles SET reviewed_at = ? WHERE id = ?').run(now, cleanArticleId);
+    }
+
+    return {
+      addedAttachments,
+      attachments: this.listKbAttachmentsForArticle(cleanArticleId),
+      article: this.getKbArticleById(cleanArticleId)
+    };
+  }
+
+  deleteKbAttachment(articleId, attachmentId) {
+    const existing = this.db
+      .prepare('SELECT * FROM kb_attachments WHERE id = ? AND article_id = ?')
+      .get(attachmentId, articleId);
+    if (!existing) {
+      throw new Error('Attachment not found on this Knowledge Base record.');
+    }
+    this.db.prepare('DELETE FROM kb_attachments WHERE id = ? AND article_id = ?').run(attachmentId, articleId);
+    return {
+      deletedId: attachmentId,
+      attachments: this.listKbAttachmentsForArticle(articleId),
+      article: this.getKbArticleById(articleId)
+    };
+  }
+
+  _mapKbRow(r, attachmentsMap = null) {
     let parsedCats = [];
     try {
       parsedCats = JSON.parse(r.categories_json || '[]');
@@ -990,6 +1190,15 @@ export class OnboardingDatabase {
       parsedCats = [];
     }
     const categories = normalizeKbCategories(parsedCats.length > 0 ? parsedCats : r.category);
+    const attachments = attachmentsMap instanceof Map
+      ? (attachmentsMap.get(r.id) || [])
+      : this.listKbAttachmentsForArticle(r.id);
+    let updatedAt = r.reviewed_at || r.created_at;
+    if (attachments.length > 0 && attachments[0].createdAt) {
+      if ((new Date(attachments[0].createdAt).getTime() || 0) > (new Date(updatedAt).getTime() || 0)) {
+        updatedAt = attachments[0].createdAt;
+      }
+    }
     return {
       id: r.id,
       title: r.title,
@@ -1011,35 +1220,41 @@ export class OnboardingDatabase {
       reviewedAt: r.reviewed_at || '',
       createdAt: r.created_at,
       uploadedAt: r.created_at,
-      updatedAt: r.reviewed_at || r.created_at,
-      uploadedDateLabel: formatKbDateLabel(r.reviewed_at || r.created_at)
+      updatedAt,
+      uploadedDateLabel: formatKbDateLabel(updatedAt),
+      attachments,
+      attachmentCount: attachments.length
     };
   }
 
   listCustomKbArticles() {
+    const attMap = this.getKbAttachmentsByArticleMap();
     return this.db
       .prepare("SELECT * FROM custom_kb_articles WHERE COALESCE(status, 'approved') = 'approved' ORDER BY COALESCE(NULLIF(reviewed_at, ''), created_at) DESC")
       .all()
-      .map((r) => this._mapKbRow(r));
+      .map((r) => this._mapKbRow(r, attMap));
   }
 
   getCombinedKbArticles() {
-    return mergeKbArticles(this.listCustomKbArticles(), KNOWLEDGE_BASE_ARTICLES);
+    const attMap = this.getKbAttachmentsByArticleMap();
+    return mergeKbArticles(this.listCustomKbArticles(), KNOWLEDGE_BASE_ARTICLES, attMap);
   }
 
   listPendingKbSubmissions() {
+    const attMap = this.getKbAttachmentsByArticleMap();
     return this.db
       .prepare("SELECT * FROM custom_kb_articles WHERE status = 'pending_approval' ORDER BY created_at DESC")
       .all()
-      .map((r) => this._mapKbRow(r));
+      .map((r) => this._mapKbRow(r, attMap));
   }
 
   listUserPendingKbSubmissions(userId) {
     if (!userId) return [];
+    const attMap = this.getKbAttachmentsByArticleMap();
     return this.db
       .prepare("SELECT * FROM custom_kb_articles WHERE submitted_by_user_id = ? AND status = 'pending_approval' ORDER BY created_at DESC")
       .all(userId)
-      .map((r) => this._mapKbRow(r));
+      .map((r) => this._mapKbRow(r, attMap));
   }
 
   _mapKbEditRow(r) {
@@ -1284,6 +1499,7 @@ export class OnboardingDatabase {
     tags = [],
     directAnswer,
     content,
+    attachments = [],
     submittedByUser = null
   }) {
     const id = `kb-custom-${crypto.randomBytes(4).toString('hex')}`;
@@ -1328,6 +1544,10 @@ export class OnboardingDatabase {
       isAdmin ? now : '',
       now
     );
+
+    if (Array.isArray(attachments) && attachments.length > 0) {
+      this.addKbAttachments(id, attachments, submittedByUser);
+    }
 
     const row = this.db.prepare('SELECT * FROM custom_kb_articles WHERE id = ?').get(id);
     return this._mapKbRow(row);

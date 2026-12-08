@@ -393,6 +393,108 @@ async function runTests() {
   );
   assert.ok(guestUpdatedQa.answer.includes('lm26999'), 'Skip-Login guest immediately receives updated answer after edit approval');
 
+  // 12. Verify File Attachments WHILE Submitting a KB Record AND AFTER Submission (Pending, Published & Built-In SOP)
+  const loanerFormB64 = Buffer.from('Lincoln Luxury Loaner Agreement Check: Verify DL, Comp/Collision Insurance, Fuel Level.', 'utf8').toString('base64');
+  const pendingWithFile = await standaloneApiRequest(
+    '/api/kb/submit',
+    {
+      method: 'POST',
+      body: {
+        title: 'Boulevard Lincoln Service Loaner Check-Out Sheet',
+        categories: ['Product & Lot Operations', 'Compliance & Disclosures'],
+        tags: 'loaner, sheet, agreement',
+        directAnswer: 'Complete the Boulevard Lincoln Service Loaner Check-Out Sheet before handing keys to any service guest.',
+        attachments: [
+          {
+            fileName: 'Lincoln_Loaner_Agreement_Checklist.txt',
+            mimeType: 'text/plain',
+            dataUrl: `data:text/plain;base64,${loanerFormB64}`
+          }
+        ]
+      }
+    },
+    empToken
+  );
+  assert.equal(pendingWithFile.status, 'pending_approval');
+  assert.equal(pendingWithFile.article.attachments.length, 1, 'File attached while submitting pending KB record is saved immediately');
+
+  // Employee attaches a SECOND file AFTER the record has already been submitted (while still pending!)
+  const walkaroundImgB64 = Buffer.from('PNG_IMAGE_BYTES_PLACEHOLDER_FOR_LOANER_DIAGRAM', 'utf8').toString('base64');
+  const addedAfterSubmitPending = await standaloneApiRequest(
+    `/api/kb/articles/${encodeURIComponent(pendingWithFile.article.id)}/attachments`,
+    {
+      method: 'POST',
+      body: {
+        attachments: [
+          {
+            fileName: 'Loaner_Damage_Walkaround_Diagram.png',
+            mimeType: 'image/png',
+            dataUrl: `data:image/png;base64,${walkaroundImgB64}`
+          }
+        ]
+      }
+    },
+    empToken
+  );
+  assert.equal(addedAfterSubmitPending.ok, true);
+  assert.equal(addedAfterSubmitPending.attachments.length, 2, 'User can add more files after record has already been submitted');
+
+  // Admin approves the pending submission -> both files immediately appear in zero-login KB & Q&A!
+  const approvedWithFiles = await standaloneApiRequest(
+    `/api/kb/submissions/${encodeURIComponent(pendingWithFile.article.id)}/review`,
+    { method: 'POST', body: { action: 'approve' } },
+    activeAdminToken
+  );
+  assert.equal(approvedWithFiles.reviewed.attachments.length, 2);
+
+  // User ALSO adds a file AFTER the record is already published AND to a built-in baseline SOP
+  const postPublishAdd = await standaloneApiRequest(
+    `/api/kb/articles/${encodeURIComponent(pendingWithFile.article.id)}/attachments`,
+    {
+      method: 'POST',
+      body: {
+        attachments: [
+          {
+            fileName: 'Weekend_Loaner_Return_Policy.pdf',
+            mimeType: 'application/pdf',
+            dataUrl: `data:application/pdf;base64,${Buffer.from('%PDF-1.4 Weekend Return Rules', 'utf8').toString('base64')}`
+          }
+        ]
+      }
+    },
+    empToken
+  );
+  assert.equal(postPublishAdd.article.attachments.length, 3, 'Published KB record immediately reflects newly added file');
+
+  const sopFileAdd = await standaloneApiRequest(
+    '/api/kb/articles/kb-12-steps-to-sale/attachments',
+    {
+      method: 'POST',
+      body: {
+        guestName: 'Showroom Closer',
+        attachments: [
+          {
+            fileName: '12_Steps_Desk_Reference_Card.pdf',
+            mimeType: 'application/pdf',
+            dataUrl: `data:application/pdf;base64,${Buffer.from('%PDF-1.4 12 Steps Card', 'utf8').toString('base64')}`
+          }
+        ]
+      }
+    },
+    ''
+  );
+  assert.equal(sopFileAdd.article.attachments.length, 1, 'Built-in SOP supports adding files after submission');
+
+  // Fetch attachment payload via GET /api/kb/attachments/:id
+  const fetchedAtt = await standaloneApiRequest(
+    `/api/kb/attachments/${encodeURIComponent(postPublishAdd.addedAttachments[0].id)}`,
+    { method: 'GET' },
+    ''
+  );
+  assert.equal(fetchedAtt.ok, true);
+  assert.equal(fetchedAtt.attachment.fileName, 'Weekend_Loaner_Return_Policy.pdf');
+  assert.ok(fetchedAtt.attachment.dataUrl.startsWith('data:application/pdf;base64,'));
+
   // Delete Devin Carter and confirm removal from User Directory AND Manager Hub
   const devin = overview.users.find((u) => u.email === 'devin.carter@prestonmotor.com');
   assert.ok(devin);

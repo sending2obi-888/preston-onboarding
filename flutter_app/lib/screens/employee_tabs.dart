@@ -1,3 +1,5 @@
+import 'dart:convert';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import '../services/onboarding_service.dart';
 
@@ -23,7 +25,9 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
   final _kbTagsCtrl = TextEditingController();
   final _kbDirectCtrl = TextEditingController();
   final _kbContentCtrl = TextEditingController();
+  final _kbGuestNameCtrl = TextEditingController();
   final Set<String> _selectedKbCategories = {'CRM & Systems'};
+  final List<Map<String, dynamic>> _stagedKbFiles = [];
 
   static const List<String> _kbCategories = [
     'CRM & Systems',
@@ -38,6 +42,118 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
   void initState() {
     super.initState();
     _svc.syncKnowledgeBaseNow(silent: true);
+  }
+
+  static List<Map<String, dynamic>> extractAttachments(
+      Map<String, dynamic>? item) {
+    if (item == null) return [];
+    final raw = item['attachments'] ??
+        (item['primaryArticle'] is Map
+            ? (item['primaryArticle'] as Map)['attachments']
+            : null);
+    if (raw is! List) return [];
+    return raw
+        .whereType<Map>()
+        .map((a) => Map<String, dynamic>.from(a))
+        .toList();
+  }
+
+  static IconData iconForMime(String mime, String fileName) {
+    final m = mime.toLowerCase();
+    final f = fileName.toLowerCase();
+    if (m.startsWith('image/') ||
+        f.endsWith('.png') ||
+        f.endsWith('.jpg') ||
+        f.endsWith('.jpeg') ||
+        f.endsWith('.webp')) {
+      return Icons.image_outlined;
+    }
+    if (m.contains('pdf') || f.endsWith('.pdf')) {
+      return Icons.picture_as_pdf_outlined;
+    }
+    if (m.contains('sheet') ||
+        m.contains('excel') ||
+        m.contains('csv') ||
+        f.endsWith('.csv') ||
+        f.endsWith('.xlsx') ||
+        f.endsWith('.xls')) {
+      return Icons.table_chart_outlined;
+    }
+    return Icons.description_outlined;
+  }
+
+  Future<List<Map<String, dynamic>>> _pickOrComposeFiles(
+      BuildContext context) async {
+    try {
+      return await _svc.pickFilesFromDevice();
+    } on MissingPluginException {
+      if (!context.mounted) return [];
+      final created = await _showQuickTextAttachmentFallbackDialog(context);
+      return created != null ? [created] : [];
+    }
+  }
+
+  Future<Map<String, dynamic>?> _showQuickTextAttachmentFallbackDialog(
+      BuildContext context) async {
+    final nameCtrl = TextEditingController(text: 'sop-checklist.txt');
+    final bodyCtrl = TextEditingController();
+    return showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Attach Text / Checklist File'),
+        content: SizedBox(
+          width: 460,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: nameCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'File Name',
+                  hintText: 'e.g., delivery-checklist.txt',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: bodyCtrl,
+                maxLines: 5,
+                decoration: const InputDecoration(
+                  labelText: 'File Contents',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final text = bodyCtrl.text;
+              final bytes = utf8.encode(text);
+              final b64 = base64Encode(bytes);
+              final fName = nameCtrl.text.trim().isEmpty
+                  ? 'note.txt'
+                  : nameCtrl.text.trim();
+              Navigator.pop(ctx, <String, dynamic>{
+                'fileName': fName,
+                'mimeType': 'text/plain',
+                'sizeBytes': bytes.length,
+                'sizeLabel': OnboardingService.formatBytesLabel(bytes.length),
+                'dataUrl': 'data:text/plain;base64,$b64',
+                'textExcerpt':
+                    text.length > 2500 ? text.substring(0, 2500) : text,
+              });
+            },
+            child: const Text('Stage File'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _submitQuestion([String? preset]) async {
@@ -75,6 +191,7 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
     setState(() => _submittingKb = true);
     try {
       final selectedList = _selectedKbCategories.toList();
+      final stagedCopy = List<Map<String, dynamic>>.from(_stagedKbFiles);
       final res = await _svc.submitKbEntry(
         title: title,
         categories: selectedList,
@@ -84,6 +201,8 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
         content: _kbContentCtrl.text.trim().isEmpty
             ? direct
             : _kbContentCtrl.text.trim(),
+        guestName: _kbGuestNameCtrl.text.trim(),
+        attachments: stagedCopy,
       );
       final published = res['publishedImmediately'] == true;
       final adminCount =
@@ -94,17 +213,21 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
       _kbContentCtrl.clear();
       if (mounted) {
         setState(() {
+          _stagedKbFiles.clear();
           _selectedKbCategories
             ..clear()
             ..add('CRM & Systems');
           _showAddForm = false;
         });
+        final fileNote = stagedCopy.isNotEmpty
+            ? ' (${stagedCopy.length} attached file${stagedCopy.length == 1 ? '' : 's'} saved)'
+            : '';
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
               published
-                  ? 'Published to Knowledge Base and synced to all users immediately!'
-                  : 'Submitted! Approval alert sent to $adminCount Admin(s) in Admin Alerts & Manager Hub.',
+                  ? 'Published to Knowledge Base$fileNote and synced to all users immediately!'
+                  : 'Submitted$fileNote! Approval alert sent to $adminCount Admin(s) in Admin Alerts & Manager Hub.',
             ),
           ),
         );
@@ -349,6 +472,133 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                                 border: OutlineInputBorder(),
                               ),
                             ),
+                            if (isGuest) ...[
+                              const SizedBox(height: 10),
+                              TextField(
+                                controller: _kbGuestNameCtrl,
+                                decoration: const InputDecoration(
+                                  labelText: 'Your Name / Store (Optional)',
+                                  hintText: 'e.g., Jordan • Service Lane',
+                                  border: OutlineInputBorder(),
+                                ),
+                              ),
+                            ],
+                            const SizedBox(height: 12),
+                            Container(
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: Colors.white,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(
+                                  color: const Color(0xFF93C5FD),
+                                ),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Wrap(
+                                    spacing: 10,
+                                    runSpacing: 8,
+                                    alignment: WrapAlignment.spaceBetween,
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.center,
+                                    children: [
+                                      const Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            'Attach Files (Optional)',
+                                            style: TextStyle(
+                                              fontSize: 13,
+                                              fontWeight: FontWeight.w800,
+                                            ),
+                                          ),
+                                          Text(
+                                            'PDFs, PNG/JPG screenshots, Excel/CSV sheets, Word/text checklists (up to 15 MB each)',
+                                            style: TextStyle(
+                                              fontSize: 11.5,
+                                              color: Colors.black54,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      OutlinedButton.icon(
+                                        onPressed: _submittingKb
+                                            ? null
+                                            : () async {
+                                                try {
+                                                  final picked =
+                                                      await _pickOrComposeFiles(
+                                                          context);
+                                                  if (picked.isNotEmpty &&
+                                                      mounted) {
+                                                    setState(() {
+                                                      _stagedKbFiles
+                                                          .addAll(picked);
+                                                    });
+                                                  }
+                                                } catch (e) {
+                                                  if (context.mounted) {
+                                                    ScaffoldMessenger.of(
+                                                            context)
+                                                        .showSnackBar(
+                                                      SnackBar(
+                                                          content: Text(
+                                                              e.toString())),
+                                                    );
+                                                  }
+                                                }
+                                              },
+                                        icon: const Icon(Icons.attach_file,
+                                            size: 17),
+                                        label: const Text('Choose Files'),
+                                      ),
+                                    ],
+                                  ),
+                                  if (_stagedKbFiles.isNotEmpty) ...[
+                                    const SizedBox(height: 8),
+                                    Wrap(
+                                      spacing: 6,
+                                      runSpacing: 6,
+                                      children: List.generate(
+                                          _stagedKbFiles.length, (idx) {
+                                        final f = _stagedKbFiles[idx];
+                                        final fName =
+                                            (f['fileName'] ?? 'file').toString();
+                                        final sizeLbl =
+                                            (f['sizeLabel'] ?? '').toString();
+                                        return InputChip(
+                                          avatar: Icon(
+                                            iconForMime(
+                                              (f['mimeType'] ?? '').toString(),
+                                              fName,
+                                            ),
+                                            size: 16,
+                                            color: const Color(0xFF1363C6),
+                                          ),
+                                          label: Text(
+                                            sizeLbl.isNotEmpty
+                                                ? '$fName ($sizeLbl)'
+                                                : fName,
+                                            style:
+                                                const TextStyle(fontSize: 12),
+                                          ),
+                                          onDeleted: _submittingKb
+                                              ? null
+                                              : () {
+                                                  setState(() {
+                                                    _stagedKbFiles
+                                                        .removeAt(idx);
+                                                  });
+                                                },
+                                        );
+                                      }),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
                             const SizedBox(height: 12),
                             FilledButton.icon(
                               onPressed: _submittingKb ? null : _handleAddKb,
@@ -413,7 +663,22 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                                   fontWeight: FontWeight.w700, fontSize: 15),
                             ),
                           ),
-                          if (_qaResult!['primaryArticle'] is Map)
+                          if (_qaResult!['primaryArticle'] is Map) ...[
+                            TextButton.icon(
+                              onPressed: () {
+                                final pa = Map<String, dynamic>.from(
+                                    _qaResult!['primaryArticle'] as Map);
+                                final fullArt = _svc.articles.firstWhere(
+                                  (a) =>
+                                      a['id'].toString() ==
+                                      pa['id'].toString(),
+                                  orElse: () => pa,
+                                );
+                                _showAddFilesToRecordDialog(context, fullArt);
+                              },
+                              icon: const Icon(Icons.attach_file, size: 17),
+                              label: const Text('Add Files'),
+                            ),
                             TextButton.icon(
                               onPressed: () {
                                 final pa = Map<String, dynamic>.from(
@@ -430,6 +695,7 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                                   size: 18),
                               label: const Text('Suggest Edit'),
                             ),
+                          ],
                           IconButton(
                             tooltip: 'Favorite Answer',
                             icon: Icon(
@@ -516,6 +782,30 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                           style: const TextStyle(height: 1.5),
                         ),
                       ),
+                      Builder(
+                        builder: (ctx) {
+                          final paId = _qaResult!['primaryArticle'] is Map
+                              ? (_qaResult!['primaryArticle']['id'] ?? '')
+                                  .toString()
+                              : '';
+                          final livePrimary = paId.isNotEmpty
+                              ? _svc.articles.firstWhere(
+                                  (a) => a['id'].toString() == paId,
+                                  orElse: () => _qaResult!,
+                                )
+                              : _qaResult!;
+                          final qaAtts = extractAttachments(livePrimary);
+                          if (qaAtts.isEmpty) return const SizedBox.shrink();
+                          return Padding(
+                            padding: const EdgeInsets.only(top: 10),
+                            child: _buildAttachmentChips(
+                              context,
+                              qaAtts,
+                              articleId: paId.isNotEmpty ? paId : null,
+                            ),
+                          );
+                        },
+                      ),
                       if ((_qaResult!['citations'] as List? ?? [])
                           .isNotEmpty) ...[
                         const SizedBox(height: 10),
@@ -575,13 +865,60 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                             fontWeight: FontWeight.w800, fontSize: 14),
                       ),
                       const SizedBox(height: 6),
-                      ...myPending.map((p) => Padding(
-                            padding: const EdgeInsets.only(bottom: 6),
-                            child: Text(
-                              '• [New Entry] ${p['title']} (${p['category']}) • Uploaded ${OnboardingService.formatKbDate(p)} — Sent to Admins',
-                              style: const TextStyle(fontSize: 13),
-                            ),
-                          )),
+                      ...myPending.map((p) {
+                        final pAtts = extractAttachments(p);
+                        return Container(
+                          margin: const EdgeInsets.only(bottom: 8),
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: const Color(0xFFFDE68A)),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      '[New Entry] ${p['title']} (${p['category']}) • Uploaded ${OnboardingService.formatKbDate(p)} — Sent to Admins',
+                                      style: const TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w600),
+                                    ),
+                                  ),
+                                  TextButton.icon(
+                                    style: TextButton.styleFrom(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 8, vertical: 2),
+                                      minimumSize: const Size(0, 28),
+                                      tapTargetSize:
+                                          MaterialTapTargetSize.shrinkWrap,
+                                    ),
+                                    onPressed: () =>
+                                        _showAddFilesToRecordDialog(context, p),
+                                    icon:
+                                        const Icon(Icons.attach_file, size: 15),
+                                    label: const Text(
+                                      'Add Files',
+                                      style: TextStyle(fontSize: 12),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              if (pAtts.isNotEmpty) ...[
+                                const SizedBox(height: 6),
+                                _buildAttachmentChips(
+                                  context,
+                                  pAtts,
+                                  articleId: p['id'].toString(),
+                                ),
+                              ],
+                            ],
+                          ),
+                        );
+                      }),
                       ...myPendingEdits.map((s) => Padding(
                             padding: const EdgeInsets.only(bottom: 6),
                             child: Text(
@@ -604,6 +941,7 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
               final id = art['id'].toString();
               final fav = _svc.isFavorited('kb_article', id);
               final dateLabel = OnboardingService.formatKbDate(art);
+              final artAtts = extractAttachments(art);
               return Card(
                 margin: const EdgeInsets.only(bottom: 10),
                 child: ListTile(
@@ -617,7 +955,7 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          '${art['category']} • Updated: $dateLabel',
+                          '${art['category']} • Updated: $dateLabel${artAtts.isNotEmpty ? ' • ${artAtts.length} file${artAtts.length == 1 ? '' : 's'}' : ''}',
                           style: const TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w700,
@@ -631,24 +969,53 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                           maxLines: 3,
                           overflow: TextOverflow.ellipsis,
                         ),
-                        const SizedBox(height: 6),
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: TextButton.icon(
-                            style: TextButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 8, vertical: 2),
-                              minimumSize: const Size(0, 28),
-                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                            ),
-                            onPressed: () =>
-                                _showSuggestEditDialog(context, art),
-                            icon: const Icon(Icons.edit_note_outlined, size: 16),
-                            label: const Text(
-                              'Suggest Edit',
-                              style: TextStyle(fontSize: 12.5),
-                            ),
+                        if (artAtts.isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          _buildAttachmentChips(
+                            context,
+                            artAtts,
+                            articleId: id,
                           ),
+                        ],
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          children: [
+                            TextButton.icon(
+                              style: TextButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 8, vertical: 2),
+                                minimumSize: const Size(0, 28),
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                              onPressed: () =>
+                                  _showAddFilesToRecordDialog(context, art),
+                              icon: const Icon(Icons.attach_file, size: 16),
+                              label: Text(
+                                artAtts.isNotEmpty
+                                    ? 'Add Files (${artAtts.length})'
+                                    : 'Add Files',
+                                style: const TextStyle(fontSize: 12.5),
+                              ),
+                            ),
+                            TextButton.icon(
+                              style: TextButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 8, vertical: 2),
+                                minimumSize: const Size(0, 28),
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                              onPressed: () =>
+                                  _showSuggestEditDialog(context, art),
+                              icon:
+                                  const Icon(Icons.edit_note_outlined, size: 16),
+                              label: const Text(
+                                'Suggest Edit',
+                                style: TextStyle(fontSize: 12.5),
+                              ),
+                            ),
+                          ],
                         ),
                       ],
                     ),
@@ -679,78 +1046,537 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
     );
   }
 
-  void _showArticleDialog(BuildContext context, Map<String, dynamic> art) {
-    final dateLabel = OnboardingService.formatKbDate(art);
+  Widget _buildAttachmentChips(
+    BuildContext context,
+    List<Map<String, dynamic>> attachments, {
+    String? articleId,
+  }) {
+    if (attachments.isEmpty) return const SizedBox.shrink();
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      children: attachments.map((att) {
+        final fName = (att['fileName'] ?? 'file').toString();
+        final sizeLbl = (att['sizeLabel'] ?? '').toString();
+        return ActionChip(
+          avatar: Icon(
+            iconForMime((att['mimeType'] ?? '').toString(), fName),
+            size: 15,
+            color: const Color(0xFF1363C6),
+          ),
+          backgroundColor: const Color(0xFFF0F7FF),
+          label: Text(
+            sizeLbl.isNotEmpty ? '$fName ($sizeLbl)' : fName,
+            style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+          ),
+          onPressed: () => _showAttachmentPreviewDialog(
+            context,
+            att,
+            articleId: articleId ?? (att['articleId'] ?? '').toString(),
+          ),
+        );
+      }).toList(),
+    );
+  }
+
+  void _showAttachmentPreviewDialog(
+    BuildContext context,
+    Map<String, dynamic> attMeta, {
+    String? articleId,
+  }) {
     showDialog(
       context: context,
-      builder: (dialogCtx) => AlertDialog(
-        title: Text(art['title'].toString()),
-        content: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFF0F7FF),
-                  borderRadius: BorderRadius.circular(8),
-                ),
+      builder: (dialogCtx) => FutureBuilder<Map<String, dynamic>>(
+        future: _svc.fetchFullKbAttachment(attMeta),
+        builder: (ctx, snap) {
+          final att = snap.data ?? attMeta;
+          final fName = (att['fileName'] ?? 'attachment').toString();
+          final mime =
+              (att['mimeType'] ?? 'application/octet-stream').toString();
+          final sizeLbl = (att['sizeLabel'] ?? '').toString();
+          final uploader = (att['uploadedByName'] ?? 'Team Member').toString();
+          final uploadedDate = OnboardingService.formatKbDate(att);
+          final dataUrl = (att['dataUrl'] ?? '').toString();
+          final excerpt = (att['textExcerpt'] ?? '').toString();
+
+          Uint8List? decodedBytes;
+          if (dataUrl.isNotEmpty) {
+            final comma = dataUrl.indexOf(',');
+            if (comma >= 0 && comma + 1 < dataUrl.length) {
+              try {
+                decodedBytes = base64Decode(dataUrl.substring(comma + 1));
+              } catch (_) {}
+            }
+          }
+
+          final isImage = mime.toLowerCase().startsWith('image/') &&
+              decodedBytes != null &&
+              decodedBytes.isNotEmpty;
+          final isTextLike = mime.toLowerCase().startsWith('text/') ||
+              mime.toLowerCase().contains('json') ||
+              mime.toLowerCase().contains('csv') ||
+              excerpt.isNotEmpty;
+          String textPreview = excerpt;
+          if (textPreview.isEmpty && isTextLike && decodedBytes != null) {
+            try {
+              textPreview = utf8.decode(decodedBytes, allowMalformed: true);
+            } catch (_) {}
+          }
+
+          final canDelete = (articleId ?? '').isNotEmpty &&
+              (att['id'] ?? '').toString().isNotEmpty &&
+              (_svc.currentUser?['roleType'] == 'admin' ||
+                  ((_svc.currentUser?['id'] ?? '').toString().isNotEmpty &&
+                      _svc.currentUser?['id'] == att['uploadedByUserId']));
+
+          return AlertDialog(
+            title: Text(fName),
+            content: SizedBox(
+              width: 560,
+              child: SingleChildScrollView(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(
-                      'Uploaded / Updated: $dateLabel',
-                      style: const TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w800,
-                        color: Color(0xFF166534),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: const Color(0xFFD8E1EC)),
+                      ),
+                      child: Text(
+                        'Type: $mime${sizeLbl.isNotEmpty ? ' • Size: $sizeLbl' : ''}\nUploaded: $uploadedDate by $uploader',
+                        style: const TextStyle(fontSize: 12, height: 1.45),
                       ),
                     ),
-                    if ((art['category'] ?? '').toString().isNotEmpty) ...[
-                      const SizedBox(height: 2),
+                    const SizedBox(height: 12),
+                    if (snap.connectionState == ConnectionState.waiting &&
+                        dataUrl.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 24),
+                        child: Center(child: CircularProgressIndicator()),
+                      )
+                    else if (isImage)
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(8),
+                        child: Image.memory(
+                          decodedBytes,
+                          fit: BoxFit.contain,
+                        ),
+                      )
+                    else if (textPreview.isNotEmpty)
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF0F7FF),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: SelectableText(
+                          textPreview,
+                          style: const TextStyle(
+                              fontSize: 12.5,
+                              fontFamily: 'monospace',
+                              height: 1.45),
+                        ),
+                      )
+                    else
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF0F7FF),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Column(
+                          children: [
+                            Icon(iconForMime(mime, fName),
+                                size: 42, color: const Color(0xFF1363C6)),
+                            const SizedBox(height: 8),
+                            Text(
+                              'Ready to save "$fName" to your device.',
+                              textAlign: TextAlign.center,
+                              style:
+                                  const TextStyle(fontWeight: FontWeight.w600),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              if (canDelete)
+                TextButton.icon(
+                  style: TextButton.styleFrom(
+                    foregroundColor: Colors.red.shade700,
+                  ),
+                  onPressed: () async {
+                    try {
+                      await _svc.deleteKbAttachment(
+                        articleId!,
+                        att['id'].toString(),
+                      );
+                      if (dialogCtx.mounted) Navigator.pop(dialogCtx);
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                              content: Text('Removed attachment "$fName".')),
+                        );
+                      }
+                    } catch (e) {
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text(e.toString())),
+                        );
+                      }
+                    }
+                  },
+                  icon: const Icon(Icons.delete_outline, size: 17),
+                  label: const Text('Remove'),
+                ),
+              FilledButton.tonalIcon(
+                onPressed: dataUrl.isEmpty &&
+                        snap.connectionState == ConnectionState.waiting
+                    ? null
+                    : () async {
+                        try {
+                          final saved = await _svc.saveAttachmentToDevice(att);
+                          if (saved && context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                  content: Text('Saved "$fName" to device!')),
+                            );
+                          }
+                        } catch (e) {
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text(e.toString())),
+                            );
+                          }
+                        }
+                      },
+                icon: const Icon(Icons.download_outlined, size: 17),
+                label: const Text('Save to Device'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(dialogCtx),
+                child: const Text('Close'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  void _showAddFilesToRecordDialog(
+    BuildContext context,
+    Map<String, dynamic> art,
+  ) {
+    final staged = <Map<String, dynamic>>[];
+    final guestNameCtrl = TextEditingController();
+    final isGuest = _svc.isGuestMode && _svc.currentUser == null;
+    bool uploading = false;
+
+    showDialog(
+      context: context,
+      builder: (dialogCtx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          final artId = art['id'].toString();
+          final liveArt = _svc.articles.firstWhere(
+            (a) => a['id'].toString() == artId,
+            orElse: () => _svc.myPendingKbSubmissions.firstWhere(
+              (p) => p['id'].toString() == artId,
+              orElse: () => art,
+            ),
+          );
+          final existingAtts = extractAttachments(liveArt);
+
+          return AlertDialog(
+            title: Text('Add Files to "${liveArt['title']}"'),
+            content: SizedBox(
+              width: 540,
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF0F7FF),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: const Text(
+                        'Attach supporting PDFs, images/screenshots, spreadsheets, or SOP checklists directly to this Knowledge Base record. Newly added files sync immediately and update the record\'s Uploaded / Updated date.',
+                        style: TextStyle(fontSize: 12.5, height: 1.4),
+                      ),
+                    ),
+                    if (existingAtts.isNotEmpty) ...[
+                      const SizedBox(height: 12),
                       Text(
-                        'Categories: ${art['category']}',
+                        'Currently Attached (${existingAtts.length}):',
                         style: const TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                            color: Color(0xFF1363C6)),
+                            fontSize: 12.5, fontWeight: FontWeight.w700),
+                      ),
+                      const SizedBox(height: 6),
+                      _buildAttachmentChips(
+                        context,
+                        existingAtts,
+                        articleId: artId,
                       ),
                     ],
-                    if ((art['source'] ?? '').toString().isNotEmpty) ...[
-                      const SizedBox(height: 2),
+                    if (isGuest) ...[
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: guestNameCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Your Name / Store (Optional)',
+                          hintText: 'e.g., Jordan • Service Lane',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                      onPressed: uploading
+                          ? null
+                          : () async {
+                              try {
+                                final picked =
+                                    await _pickOrComposeFiles(context);
+                                if (picked.isNotEmpty) {
+                                  setDialogState(() {
+                                    staged.addAll(picked);
+                                  });
+                                }
+                              } catch (e) {
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text(e.toString())),
+                                  );
+                                }
+                              }
+                            },
+                      icon: const Icon(Icons.attach_file, size: 18),
+                      label: const Text(
+                          'Choose Files (PDF, Images, Sheets, Docs)'),
+                    ),
+                    if (staged.isNotEmpty) ...[
+                      const SizedBox(height: 10),
                       Text(
-                        'Source: ${art['source']}',
+                        'Ready to Upload (${staged.length}):',
                         style: const TextStyle(
-                            fontSize: 11.5, color: Colors.black54),
+                            fontSize: 12.5, fontWeight: FontWeight.w700),
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: List.generate(staged.length, (idx) {
+                          final f = staged[idx];
+                          final fName = (f['fileName'] ?? 'file').toString();
+                          final sizeLbl = (f['sizeLabel'] ?? '').toString();
+                          return InputChip(
+                            avatar: Icon(
+                              iconForMime(
+                                  (f['mimeType'] ?? '').toString(), fName),
+                              size: 16,
+                              color: const Color(0xFF166534),
+                            ),
+                            label: Text(
+                              sizeLbl.isNotEmpty ? '$fName ($sizeLbl)' : fName,
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                            onDeleted: uploading
+                                ? null
+                                : () {
+                                    setDialogState(() {
+                                      staged.removeAt(idx);
+                                    });
+                                  },
+                          );
+                        }),
                       ),
                     ],
                   ],
                 ),
               ),
-              const SizedBox(height: 12),
-              Text(
-                '${art['directAnswer'] ?? ''}\n\n${art['content'] ?? ''}',
-                style: const TextStyle(height: 1.5),
+            ),
+            actions: [
+              TextButton(
+                onPressed: uploading ? null : () => Navigator.pop(dialogCtx),
+                child: const Text('Cancel'),
+              ),
+              FilledButton.icon(
+                onPressed: uploading || staged.isEmpty
+                    ? null
+                    : () async {
+                        setDialogState(() => uploading = true);
+                        try {
+                          await _svc.addAttachmentsToKbRecord(
+                            articleId: artId,
+                            attachments: List<Map<String, dynamic>>.from(staged),
+                            guestName: guestNameCtrl.text.trim(),
+                          );
+                          if (dialogCtx.mounted) Navigator.pop(dialogCtx);
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  'Attached ${staged.length} file${staged.length == 1 ? '' : 's'} to "${liveArt['title']}" — synced immediately!',
+                                ),
+                              ),
+                            );
+                          }
+                        } catch (e) {
+                          setDialogState(() => uploading = false);
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text(e.toString())),
+                            );
+                          }
+                        }
+                      },
+                icon: const Icon(Icons.cloud_upload_outlined, size: 17),
+                label: Text(uploading
+                    ? 'Uploading...'
+                    : 'Upload & Attach ${staged.isEmpty ? 'Files' : '(${staged.length})'}'),
               ),
             ],
-          ),
-        ),
-        actions: [
-          TextButton.icon(
-            onPressed: () {
-              Navigator.pop(dialogCtx);
-              _showSuggestEditDialog(context, art);
-            },
-            icon: const Icon(Icons.edit_note_outlined, size: 18),
-            label: const Text('Suggest Edit'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(dialogCtx),
-            child: const Text('Close'),
-          ),
-        ],
+          );
+        },
+      ),
+    );
+  }
+
+  void _showArticleDialog(BuildContext context, Map<String, dynamic> art) {
+    final artId = art['id'].toString();
+    showDialog(
+      context: context,
+      builder: (dialogCtx) => ListenableBuilder(
+        listenable: _svc,
+        builder: (ctx, _) {
+          final liveArt = _svc.articles.firstWhere(
+            (a) => a['id'].toString() == artId,
+            orElse: () => art,
+          );
+          final dateLabel = OnboardingService.formatKbDate(liveArt);
+          final atts = extractAttachments(liveArt);
+          return AlertDialog(
+            title: Text(liveArt['title'].toString()),
+            content: SizedBox(
+              width: 560,
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF0F7FF),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Uploaded / Updated: $dateLabel',
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w800,
+                              color: Color(0xFF166534),
+                            ),
+                          ),
+                          if ((liveArt['category'] ?? '')
+                              .toString()
+                              .isNotEmpty) ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              'Categories: ${liveArt['category']}',
+                              style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: Color(0xFF1363C6)),
+                            ),
+                          ],
+                          if ((liveArt['source'] ?? '')
+                              .toString()
+                              .isNotEmpty) ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              'Source: ${liveArt['source']}',
+                              style: const TextStyle(
+                                  fontSize: 11.5, color: Colors.black54),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      '${liveArt['directAnswer'] ?? ''}\n\n${liveArt['content'] ?? ''}',
+                      style: const TextStyle(height: 1.5),
+                    ),
+                    const Divider(height: 22),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          'Attached Files (${atts.length})',
+                          style: const TextStyle(
+                              fontSize: 13, fontWeight: FontWeight.w800),
+                        ),
+                        TextButton.icon(
+                          onPressed: () =>
+                              _showAddFilesToRecordDialog(context, liveArt),
+                          icon: const Icon(Icons.attach_file, size: 16),
+                          label: const Text('Add Files'),
+                        ),
+                      ],
+                    ),
+                    if (atts.isEmpty)
+                      const Text(
+                        'No files attached yet. Tap "Add Files" to attach PDFs, images, spreadsheets, or checklists.',
+                        style: TextStyle(fontSize: 12, color: Colors.black54),
+                      )
+                    else
+                      _buildAttachmentChips(
+                        context,
+                        atts,
+                        articleId: artId,
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton.icon(
+                onPressed: () => _showAddFilesToRecordDialog(context, liveArt),
+                icon: const Icon(Icons.attach_file, size: 18),
+                label: const Text('Add Files'),
+              ),
+              TextButton.icon(
+                onPressed: () {
+                  Navigator.pop(dialogCtx);
+                  _showSuggestEditDialog(context, liveArt);
+                },
+                icon: const Icon(Icons.edit_note_outlined, size: 18),
+                label: const Text('Suggest Edit'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(dialogCtx),
+                child: const Text('Close'),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -769,6 +1595,7 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
         TextEditingController(text: (art['content'] ?? '').toString());
     final reasonCtrl = TextEditingController();
     final guestNameCtrl = TextEditingController();
+    final stagedEditFiles = <Map<String, dynamic>>[];
 
     final initialCats = <String>{};
     if (art['categories'] is List) {
@@ -892,6 +1719,48 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                       border: OutlineInputBorder(),
                     ),
                   ),
+                  const SizedBox(height: 10),
+                  OutlinedButton.icon(
+                    onPressed: saving
+                        ? null
+                        : () async {
+                            try {
+                              final picked = await _pickOrComposeFiles(context);
+                              if (picked.isNotEmpty) {
+                                setDialogState(() {
+                                  stagedEditFiles.addAll(picked);
+                                });
+                              }
+                            } catch (_) {}
+                          },
+                    icon: const Icon(Icons.attach_file, size: 17),
+                    label: const Text('Attach Supporting Files (Optional)'),
+                  ),
+                  if (stagedEditFiles.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: List.generate(stagedEditFiles.length, (idx) {
+                        final f = stagedEditFiles[idx];
+                        final fName = (f['fileName'] ?? 'file').toString();
+                        final sizeLbl = (f['sizeLabel'] ?? '').toString();
+                        return InputChip(
+                          label: Text(
+                            sizeLbl.isNotEmpty ? '$fName ($sizeLbl)' : fName,
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                          onDeleted: saving
+                              ? null
+                              : () {
+                                  setDialogState(() {
+                                    stagedEditFiles.removeAt(idx);
+                                  });
+                                },
+                        );
+                      }),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -927,6 +1796,7 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                           proposedContent: contentCtrl.text.trim(),
                           reason: reasonCtrl.text.trim(),
                           guestName: guestNameCtrl.text.trim(),
+                          attachments: stagedEditFiles,
                         );
                         if (dialogCtx.mounted) Navigator.pop(dialogCtx);
                         if (context.mounted) {

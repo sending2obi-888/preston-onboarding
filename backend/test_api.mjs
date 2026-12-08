@@ -382,6 +382,76 @@ assert.ok(updatedLincolnQa.answer.includes('lm26210'), 'Approved KB edit immedia
 const alertsAfter = testDb.getAdminAlertsSummary();
 assert.equal(alertsAfter.counts.pendingKbEditSuggestions, 0, 'Pending KB edit alerts clear once reviewed');
 
+// 16. Verify File Attachments WHILE Submitting a KB Record AND AFTER Submission (Custom, Pending & Built-In SOP)
+const sampleChecklistText = 'EV Delivery Checklist: Verify 80% SOC, include Ford Mobile Power Cord, pair FordPass app.';
+const sampleChecklistB64 = Buffer.from(sampleChecklistText, 'utf8').toString('base64');
+const evRecordWithFile = testDb.createCustomKbArticle({
+  title: 'EV Delivery Charging & Cord SOP',
+  categories: ['Product & Lot Operations', 'Sales Process'],
+  tags: ['ev', 'charging', 'cord'],
+  directAnswer: 'Charge all sold EVs to at least 80% SOC before Celebration Bay delivery.',
+  attachments: [
+    {
+      fileName: 'EV_Delivery_Checklist_2026.txt',
+      mimeType: 'text/plain',
+      dataUrl: `data:text/plain;base64,${sampleChecklistB64}`
+    }
+  ],
+  submittedByUser: {
+    id: obi.id,
+    name: obi.name,
+    email: obi.email,
+    roleType: 'admin',
+    jobRole: obi.job_role,
+    location: obi.location
+  }
+});
+assert.equal(evRecordWithFile.attachments.length, 1, 'File attached while submitting KB record is persisted immediately');
+assert.equal(evRecordWithFile.attachments[0].fileName, 'EV_Delivery_Checklist_2026.txt');
+
+// Add a second file AFTER the KB record has already been submitted
+const samplePdfB64 = Buffer.from('%PDF-1.4 Preston EV Charging Map', 'utf8').toString('base64');
+const postAttachRes = testDb.addKbAttachments(
+  evRecordWithFile.id,
+  [
+    {
+      fileName: 'Autoplex_Level3_Charger_Map.pdf',
+      mimeType: 'application/pdf',
+      dataUrl: `data:application/pdf;base64,${samplePdfB64}`
+    }
+  ],
+  {
+    id: chosenMentor.id,
+    name: chosenMentor.name,
+    roleType: 'employee',
+    jobRole: chosenMentor.jobRole
+  }
+);
+assert.equal(postAttachRes.attachments.length, 2, 'Second file attached after submission appears on KB record');
+const fetchedPdf = testDb.getKbAttachmentById(postAttachRes.addedAttachments[0].id, { includeDataUrl: true });
+assert.ok(fetchedPdf && fetchedPdf.dataUrl.includes(samplePdfB64), 'Full attachment payload is retrievable by ID');
+
+// Attach a file to a built-in baseline SOP after submission and verify combined KB + Q&A
+const baselineAttach = testDb.addKbAttachments(
+  'kb-no-internet-sop',
+  [
+    {
+      fileName: 'Hotspot_USB_Tethering_QuickCard.txt',
+      mimeType: 'text/plain',
+      dataUrl: `data:text/plain;base64,${Buffer.from('Plug iPhone/Android via USB and enable Personal Hotspot.', 'utf8').toString('base64')}`
+    }
+  ],
+  null,
+  'Floor Sales Consultant'
+);
+assert.equal(baselineAttach.article.attachments.length, 1, 'Built-in baseline SOP supports adding files after submission');
+const qaWithAtt = await kbMod.parseAndAnswerQuestion(
+  'Where is the EV_Delivery_Checklist_2026 or EV charging cord guide?',
+  testDb.getCombinedKbArticles()
+);
+assert.equal(qaWithAtt.primaryArticle.id, evRecordWithFile.id);
+assert.equal(qaWithAtt.attachments.length, 2, 'Q&A response returns all attached files for matched KB record');
+
 console.log('ALL BACKEND TESTS PASSED SUCCESSFULLY!');
 try { fs.unlinkSync(tmpDbPath); } catch {}
 

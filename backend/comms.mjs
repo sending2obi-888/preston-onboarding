@@ -189,3 +189,56 @@ We're excited to have you on the team!
 
   return { subject, body, webAppUrl: cleanWebUrl, activationUrl: directLink };
 }
+
+export function buildNewHirePasswordSetupEmail({
+  name,
+  email,
+  employeeNumber,
+  location,
+  role,
+  supervisorName,
+  mentorName,
+  webAppUrl,
+  passwordSetupUrl,
+  source = 'web'
+}) {
+  const cleanWebUrl = String(webAppUrl || '').trim().replace(/\/+$/, '') || 'https://sending2obi-888.github.io/preston-onboarding';
+  const setupLink =
+    String(passwordSetupUrl || '').trim() ||
+    `${cleanWebUrl}/?createPassword=1&source=${encodeURIComponent(source)}&email=${encodeURIComponent(email)}&empNo=${encodeURIComponent(employeeNumber)}`;
+
+  const returnTargetText =
+    source === 'mobile'
+      ? 'the Preston Automotive Onboarding mobile app (or web app)'
+      : 'the Preston Automotive Onboarding web app (or mobile app)';
+
+  const subject = `Create Your Preston Automotive Onboarding Password (Employee #${employeeNumber})`;
+  const body = `Hello ${name},
+
+We verified your first-time New Hire login request for ${location || 'Preston Automotive Group'} (${role || 'Team Member'}).
+
+============================================================
+CREATE YOUR NEW PASSWORD (OPENS IN BROWSER)
+============================================================
+Click the secure link below to create your new password in your browser:
+${setupLink}
+
+• Username: ${name}
+• Registered Email: ${email}
+• Employee Number: #${employeeNumber}
+• Assigned Culture Mentor: ${mentorName || 'Assigned Mentor'}
+• Direct Supervisor: ${supervisorName || 'Store Leadership'}
+
+============================================================
+WHAT HAPPENS NEXT
+============================================================
+1. Open the link above in your browser and choose your new password (minimum 8 characters).
+2. As soon as you finish creating your password, the page will automatically direct you back to ${returnTargetText}.
+3. Sign in with your Username ("${name}") or Email ("${email}") and your newly created password!
+
+Welcome to the team!
+— Preston Automotive Group People & AI Operations`;
+
+  return { subject, body, webAppUrl: cleanWebUrl, passwordSetupUrl: setupLink };
+}
+

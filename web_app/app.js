@@ -36,6 +36,8 @@ const state = {
   currentView: 'ask',
   pendingChallengeId: '',
   matchedClaimEmployee: null,
+  passwordSetupSource: 'web',
+  pendingClaimToken: '',
   lastQaResult: null,
   kbCategoryFilter: 'All',
   kbSearchFilter: '',
@@ -358,13 +360,27 @@ function setAuthError(msg = '') {
     el.classList.add('hidden');
     el.textContent = '';
   } else {
+    setAuthSuccess('');
     el.textContent = msg;
     el.classList.remove('hidden');
   }
 }
 
-function switchAuthTab(mode) {
+function setAuthSuccess(msg = '') {
+  const el = document.getElementById('auth-success-banner');
+  if (!el) return;
+  if (!msg) {
+    el.classList.add('hidden');
+    el.textContent = '';
+  } else {
+    el.textContent = msg;
+    el.classList.remove('hidden');
+  }
+}
+
+function switchAuthTab(mode, { keepSuccess = false } = {}) {
   setAuthError('');
+  if (!keepSuccess) setAuthSuccess('');
   document.querySelectorAll('.auth-tab').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.mode === mode || (mode.startsWith('forgot-') && btn.dataset.mode === 'login'));
   });
@@ -374,20 +390,29 @@ function switchAuthTab(mode) {
   document.getElementById('form-forgot-request').classList.toggle('hidden', mode !== 'forgot-request');
   document.getElementById('form-forgot-confirm').classList.toggle('hidden', mode !== 'forgot-confirm');
   document.getElementById('form-new-emp-verify').classList.toggle('hidden', mode !== 'new-employee');
+  const sentBox = document.getElementById('new-emp-email-sent-box');
+  if (sentBox) sentBox.classList.add('hidden');
   document.getElementById('form-new-emp-activate').classList.add('hidden');
+  const doneBox = document.getElementById('new-emp-password-complete-box');
+  if (doneBox) doneBox.classList.add('hidden');
   document.getElementById('form-admin-invite').classList.toggle('hidden', mode !== 'admin-invite');
   document.getElementById('form-2fa-verify').classList.add('hidden');
 }
 
 function show2faPrompt({ challengeId, maskedPhone, outboxVerificationCode }) {
   state.pendingChallengeId = challengeId;
+  setAuthSuccess('');
   const bootForm = document.getElementById('form-admin-bootstrap');
   if (bootForm) bootForm.classList.add('hidden');
   document.getElementById('form-login').classList.add('hidden');
   document.getElementById('form-forgot-request').classList.add('hidden');
   document.getElementById('form-forgot-confirm').classList.add('hidden');
   document.getElementById('form-new-emp-verify').classList.add('hidden');
+  const sentBox = document.getElementById('new-emp-email-sent-box');
+  if (sentBox) sentBox.classList.add('hidden');
   document.getElementById('form-new-emp-activate').classList.add('hidden');
+  const doneBox = document.getElementById('new-emp-password-complete-box');
+  if (doneBox) doneBox.classList.add('hidden');
   document.getElementById('form-admin-invite').classList.add('hidden');
   document.getElementById('form-2fa-verify').classList.remove('hidden');
 
@@ -463,9 +488,26 @@ async function bootstrapSession() {
   }
 
   const params = new URLSearchParams(window.location.search);
+  const isPasswordCreationLink = params.get('createPassword') === '1';
   const hasAuthDeepLink = Boolean(
-    params.get('adminInvite') || params.get('newEmployee') === '1' || params.get('empNo') || params.get('claim')
+    isPasswordCreationLink ||
+      params.get('adminInvite') ||
+      params.get('newEmployee') === '1' ||
+      params.get('empNo') ||
+      params.get('claim') ||
+      params.get('sync')
   );
+
+  if (state.apiMode === 'standalone' && (params.get('claim') || params.get('sync') || params.get('inviteClaim'))) {
+    await importUrlClaimFromSearch(window.location.search).catch(() => {});
+  }
+
+  // If opening a dedicated New Hire password-creation link (or activation/invite link), sign out any prior session so the link always opens cleanly
+  if (state.token && (isPasswordCreationLink || params.get('newEmployee') === '1' || params.get('adminInvite'))) {
+    state.token = '';
+    state.user = null;
+    localStorage.removeItem('pag_onboarding_token');
+  }
 
   if (!state.token) {
     // Pre-fetch Knowledge Base even before login so Skip Login opens with 0ms latency
@@ -534,6 +576,71 @@ function populateSetupDropdowns() {
   }
 }
 
+function directToWebAppSignIn({ loginIdentifier = '', displayName = '', successMessage = '' } = {}) {
+  try {
+    const cleanUrl = window.location.pathname || './';
+    window.history.replaceState({}, '', cleanUrl);
+  } catch {}
+  switchAuthTab('login', { keepSuccess: Boolean(successMessage) });
+  if (successMessage) setAuthSuccess(successMessage);
+  if (loginIdentifier) {
+    document.getElementById('login-email').value = loginIdentifier;
+  }
+  const pwInput = document.getElementById('login-password');
+  pwInput.value = '';
+  pwInput.focus();
+}
+
+async function openBrowserPasswordSetupView(params) {
+  const emailOrIdent = params.get('email') || params.get('identifier') || '';
+  const empNoParam = params.get('empNo') || '';
+  const claimParam = params.get('claim') || '';
+  const sourceParam = params.get('source') === 'mobile' ? 'mobile' : 'web';
+
+  state.passwordSetupSource = sourceParam;
+  state.pendingClaimToken = claimParam;
+
+  switchAuthTab('new-employee');
+  document.getElementById('form-new-emp-verify').classList.add('hidden');
+
+  try {
+    const res = await api('/api/auth/new-employee/verify', {
+      method: 'POST',
+      body: JSON.stringify({
+        identifier: emailOrIdent,
+        email: emailOrIdent,
+        employeeNumber: empNoParam,
+        claim: claimParam,
+        source: sourceParam,
+        sendPasswordEmail: false
+      })
+    });
+    state.matchedClaimEmployee = res.matchedEmployee;
+    document.getElementById('matched-emp-summary').innerHTML =
+      `<strong>Create New Password for ${escapeHtml(res.matchedEmployee.name)} (#${escapeHtml(res.matchedEmployee.employeeNumber)})</strong><br/>` +
+      `Email: <code class="mono-text">${escapeHtml(res.matchedEmployee.email)}</code><br/>` +
+      `Assigned Mentor: ${escapeHtml(res.matchedEmployee.assignedMentorName)} • ${escapeHtml(res.matchedEmployee.location)}`;
+    document.getElementById('activate-phone').value = res.matchedEmployee.phone || '';
+    document.getElementById('activate-password').value = '';
+    document.getElementById('activate-password-confirm').value = '';
+    document.getElementById('form-new-emp-activate').classList.remove('hidden');
+    document.getElementById('activate-password').focus();
+  } catch (err) {
+    const msg = String(err.message || '');
+    if (/already created a password|already been activated/i.test(msg)) {
+      directToWebAppSignIn({
+        loginIdentifier: emailOrIdent,
+        successMessage: 'Your password has already been created. Sign in below with your username or email and password.'
+      });
+    } else {
+      document.getElementById('form-new-emp-verify').classList.remove('hidden');
+      if (emailOrIdent) document.getElementById('claim-email').value = emailOrIdent;
+      if (empNoParam) document.getElementById('claim-emp-no').value = empNoParam;
+      setAuthError(msg || 'Unable to open password creation link.');
+    }
+  }
+}
+
 function showAuthScreen() {
   document.getElementById('auth-screen').classList.remove('hidden');
   document.getElementById('setup-wizard-screen').classList.add('hidden');
@@ -548,7 +655,9 @@ function showAuthScreen() {
   const inviteCode = params.get('adminInvite');
   const inviteEmail = params.get('email');
   const empNoParam = params.get('empNo');
-  if (inviteCode) {
+  if (params.get('createPassword') === '1') {
+    openBrowserPasswordSetupView(params);
+  } else if (inviteCode) {
     switchAuthTab('admin-invite');
     document.getElementById('invite-code-input').value = inviteCode;
     if (inviteEmail) document.getElementById('invite-email-input').value = inviteEmail;
@@ -4380,15 +4489,18 @@ document.addEventListener('DOMContentLoaded', () => {
     };
   }
 
-  // Sign-In Form
+  // Sign-In Form (supports Username OR Email Address)
   document.getElementById('form-login').onsubmit = async (e) => {
     e.preventDefault();
     setAuthError('');
+    setAuthSuccess('');
     try {
+      const loginIdent = document.getElementById('login-email').value.trim();
       const res = await api('/api/auth/login', {
         method: 'POST',
         body: JSON.stringify({
-          email: document.getElementById('login-email').value,
+          identifier: loginIdent,
+          email: loginIdent,
           password: document.getElementById('login-password').value
         })
       });
@@ -4405,7 +4517,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // Forgot Password Flow
   document.getElementById('btn-forgot-password').onclick = () => {
     const currentLoginEmail = document.getElementById('login-email').value.trim();
-    if (currentLoginEmail) {
+    if (currentLoginEmail && currentLoginEmail.includes('@')) {
       document.getElementById('forgot-email-input').value = currentLoginEmail;
     }
     switchAuthTab('forgot-request');
@@ -4476,31 +4588,64 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   };
 
-  // New Employee Step 1: Verify Email + Emp #
+  // New Employee Step 1: Verify Username/Email + Emp # -> Email Password Creation Link
+  const backLoginFromEmailBtn = document.getElementById('btn-pw-email-back-login');
+  if (backLoginFromEmailBtn) {
+    backLoginFromEmailBtn.onclick = () => switchAuthTab('login');
+  }
+
   document.getElementById('form-new-emp-verify').onsubmit = async (e) => {
     e.preventDefault();
     setAuthError('');
+    setAuthSuccess('');
+    const submitBtn = document.getElementById('btn-claim-verify');
+    if (submitBtn) submitBtn.disabled = true;
     try {
+      const enteredIdentifier = document.getElementById('claim-email').value.trim();
+      const enteredEmpNo = document.getElementById('claim-emp-no').value.trim();
+      const urlParams = new URLSearchParams(window.location.search);
       const res = await api('/api/auth/new-employee/verify', {
         method: 'POST',
         body: JSON.stringify({
-          email: document.getElementById('claim-email').value,
-          employeeNumber: document.getElementById('claim-emp-no').value
+          identifier: enteredIdentifier,
+          email: enteredIdentifier,
+          employeeNumber: enteredEmpNo,
+          claim: urlParams.get('claim') || '',
+          webAppUrl: getWebAppBaseUrl(),
+          source: 'web',
+          sendPasswordEmail: true
         })
       });
       state.matchedClaimEmployee = res.matchedEmployee;
-      document.getElementById('matched-emp-summary').innerHTML =
-        `<strong>Matched Record:</strong> ${escapeHtml(res.matchedEmployee.name)} (#${escapeHtml(res.matchedEmployee.employeeNumber)})<br/>` +
-        `Assigned Mentor: ${escapeHtml(res.matchedEmployee.assignedMentorName)} • ${escapeHtml(res.matchedEmployee.location)}`;
-      document.getElementById('activate-phone').value = res.matchedEmployee.phone || '';
+
+      document.getElementById('new-emp-email-sent-summary').innerHTML =
+        `<strong>Password Creation Email Sent!</strong><br/>` +
+        `Employee: <strong>${escapeHtml(res.matchedEmployee.name)}</strong> (<code class="mono-text">#${escapeHtml(res.matchedEmployee.employeeNumber)}</code>)<br/>` +
+        `Sent To: <code class="mono-text">${escapeHtml(res.email || res.matchedEmployee.email)}</code>`;
+
+      document.getElementById('new-emp-email-sent-note').textContent =
+        `We sent an email to ${res.email || res.matchedEmployee.email} with a link to create your new password in the browser. After creating your password, the page will direct you back to the cellphone or web app so you can sign in with your new credential.`;
+
+      const setupLinkBtn = document.getElementById('btn-open-pw-setup-link');
+      if (setupLinkBtn && res.passwordSetupUrl) {
+        setupLinkBtn.href = res.passwordSetupUrl;
+      }
+      const mailtoBtn = document.getElementById('btn-open-pw-setup-mailto');
+      if (mailtoBtn && res.mailtoUrl) {
+        mailtoBtn.href = res.mailtoUrl;
+      }
+
       document.getElementById('form-new-emp-verify').classList.add('hidden');
-      document.getElementById('form-new-emp-activate').classList.remove('hidden');
+      document.getElementById('new-emp-email-sent-box').classList.remove('hidden');
+      showToast(`Password creation link sent to ${res.email || res.matchedEmployee.email}!`);
     } catch (err) {
       setAuthError(err.message);
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
     }
   };
 
-  // New Employee Step 2: Create Password & Trigger Phone 2FA
+  // New Employee Step 2 (Browser Password Creation Page -> Direct Back to Cellphone or Web App Sign In)
   document.getElementById('form-new-emp-activate').onsubmit = async (e) => {
     e.preventDefault();
     setAuthError('');
@@ -4510,24 +4655,96 @@ document.addEventListener('DOMContentLoaded', () => {
       setAuthError('Passwords do not match.');
       return;
     }
+    if (!state.matchedClaimEmployee) {
+      setAuthError('Missing verified employee session. Please request a new password setup link.');
+      return;
+    }
+    const activateBtn = document.getElementById('btn-claim-activate');
+    if (activateBtn) activateBtn.disabled = true;
     try {
       const res = await api('/api/auth/new-employee/activate', {
         method: 'POST',
         body: JSON.stringify({
+          identifier: state.matchedClaimEmployee.email,
           email: state.matchedClaimEmployee.email,
           employeeNumber: state.matchedClaimEmployee.employeeNumber,
           phone: document.getElementById('activate-phone').value,
           password: pw,
-          twoFactorEnabled: true
+          claim: state.pendingClaimToken || '',
+          twoFactorEnabled: true,
+          returnToLogin: true
         })
       });
-      if (res.requires2fa) {
-        show2faPrompt(res);
-      } else if (res.token) {
-        await enterAuthenticatedSession(res.token);
+
+      const empName = res.loginUsername || state.matchedClaimEmployee.name;
+      const empEmail = res.loginEmail || state.matchedClaimEmployee.email;
+      const fromMobileApp = state.passwordSetupSource === 'mobile';
+      const isMobileBrowser = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+
+      try {
+        const cleanUrl = window.location.pathname || './';
+        window.history.replaceState({}, '', cleanUrl);
+      } catch {}
+
+      document.getElementById('form-new-emp-activate').classList.add('hidden');
+      const completeBox = document.getElementById('new-emp-password-complete-box');
+      completeBox.classList.remove('hidden');
+
+      document.getElementById('pw-complete-summary').innerHTML =
+        `<strong>New Password Created for ${escapeHtml(empName)}!</strong><br/>` +
+        `Username: <strong>${escapeHtml(empName)}</strong> • Email: <code class="mono-text">${escapeHtml(empEmail)}</code>`;
+
+      const mobileBtn = document.getElementById('btn-return-mobile-app');
+      const webBtn = document.getElementById('btn-continue-webapp-login');
+      const noteEl = document.getElementById('pw-complete-redirect-note');
+
+      if (res.mobileReturnUrl) {
+        mobileBtn.href = res.mobileReturnUrl;
+        mobileBtn.classList.remove('hidden');
+        mobileBtn.className =
+          fromMobileApp || isMobileBrowser
+            ? 'btn btn-primary btn-block'
+            : 'btn btn-secondary btn-block';
+      } else {
+        mobileBtn.classList.add('hidden');
       }
+
+      webBtn.className = fromMobileApp
+        ? 'btn btn-secondary btn-block'
+        : 'btn btn-primary btn-block';
+
+      let redirectTimer = null;
+      webBtn.onclick = () => {
+        if (redirectTimer) clearTimeout(redirectTimer);
+        directToWebAppSignIn({
+          loginIdentifier: empName,
+          displayName: empName,
+          successMessage: `Password created for ${empName}! Sign in below with your username ("${empName}") or email ("${empEmail}") and your new password.`
+        });
+      };
+
+      if (fromMobileApp && res.mobileReturnUrl) {
+        noteEl.textContent =
+          'Your new password is saved! Directing you back to the Preston Onboarding cellphone app so you can log in with your new credential...';
+        redirectTimer = setTimeout(() => {
+          window.location.href = res.mobileReturnUrl;
+        }, 900);
+      } else if (!isMobileBrowser) {
+        noteEl.textContent =
+          'Your new password is saved! Directing you back to the Web App Sign In screen so you can log in with your new credential...';
+        redirectTimer = setTimeout(() => {
+          webBtn.click();
+        }, 1200);
+      } else {
+        noteEl.textContent =
+          'Your new password is saved! Tap below to return to the cellphone app or continue to the web app Sign In screen:';
+      }
+
+      showToast('New password created successfully!');
     } catch (err) {
       setAuthError(err.message);
+    } finally {
+      if (activateBtn) activateBtn.disabled = false;
     }
   };
 

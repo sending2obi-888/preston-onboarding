@@ -530,6 +530,114 @@ async function runTests() {
   assert.ok(!delRes.users.some((u) => u.id === devin.id));
   assert.ok(!delRes.managerHub.coachingDigest.some((d) => d.userId === devin.id));
 
+  // Verify "Test Account" first-time New Hire flow:
+  // 1) Admin registers "Test Account"
+  // 2) New Hire enters username "Test Account" + "#9876" -> sends email with ?createPassword=1 browser link
+  // 3) Browser opens ?createPassword=1 link (even on a separate device/browser via claim), creates password, and returns mobileReturnUrl + directs back to Sign In
+  // 4) New Hire signs in using username "Test Account" + newly created credential!
+  const testAccountPw = `PAG-${crypto.randomBytes(8).toString('hex')}!`;
+  const testAcctReg = await standaloneApiRequest(
+    '/api/admin/users',
+    {
+      method: 'POST',
+      body: {
+        name: 'Test Account',
+        employeeNumber: '9876',
+        email: 'test.account@prestonmotor.com',
+        phone: '',
+        location: 'Preston Hyundai of Millsboro',
+        jobRole: 'Sales Consultant',
+        supervisorName: 'Theresa Whalen',
+        webAppUrl: 'https://sending2obi-888.github.io/preston-onboarding'
+      }
+    },
+    activeAdminToken
+  );
+  assert.equal(testAcctReg.user.name, 'Test Account');
+
+  const firstTimeVerify = await standaloneApiRequest('/api/auth/new-employee/verify', {
+    method: 'POST',
+    body: {
+      identifier: 'Test Account',
+      email: 'Test Account',
+      employeeNumber: '#9876',
+      source: 'mobile',
+      webAppUrl: 'https://sending2obi-888.github.io/preston-onboarding',
+      sendPasswordEmail: true
+    }
+  });
+  assert.equal(firstTimeVerify.ok, true);
+  assert.equal(firstTimeVerify.passwordEmailSent, true);
+  assert.equal(firstTimeVerify.matchedEmployee.name, 'Test Account');
+  assert.ok(firstTimeVerify.passwordSetupUrl.includes('createPassword=1&source=mobile'));
+  assert.ok(firstTimeVerify.passwordSetupUrl.includes('&claim='));
+
+  // Simulate opening the emailed ?createPassword=1 link on an external mobile browser with separate storage
+  const adminSnapBeforeBrowser = await exportStandaloneWorkspaceJson();
+  await resetStandaloneWorkspace();
+  const setupUrlObj = new URL(firstTimeVerify.passwordSetupUrl);
+  await importUrlClaimFromSearch(setupUrlObj.search);
+
+  const browserVerifyNoResend = await standaloneApiRequest('/api/auth/new-employee/verify', {
+    method: 'POST',
+    body: {
+      identifier: setupUrlObj.searchParams.get('email'),
+      email: setupUrlObj.searchParams.get('email'),
+      employeeNumber: setupUrlObj.searchParams.get('empNo'),
+      claim: setupUrlObj.searchParams.get('claim'),
+      source: 'mobile',
+      sendPasswordEmail: false
+    }
+  });
+  assert.equal(browserVerifyNoResend.ok, true);
+  assert.equal(browserVerifyNoResend.passwordEmailSent, false);
+  assert.equal(browserVerifyNoResend.matchedEmployee.name, 'Test Account');
+
+  const browserCreatePw = await standaloneApiRequest('/api/auth/new-employee/activate', {
+    method: 'POST',
+    body: {
+      identifier: 'Test Account',
+      email: 'test.account@prestonmotor.com',
+      employeeNumber: '9876',
+      phone: '',
+      password: testAccountPw,
+      claim: setupUrlObj.searchParams.get('claim'),
+      returnToLogin: true
+    }
+  });
+  assert.equal(browserCreatePw.ok, true);
+  assert.equal(browserCreatePw.passwordCreated, true);
+  assert.equal(browserCreatePw.returnToLogin, true);
+  assert.equal(browserCreatePw.loginUsername, 'Test Account');
+  assert.ok(browserCreatePw.mobileReturnUrl.startsWith('prestononboarding://login-ready?sync='));
+
+  // Sign in on Web App using username "Test Account" + newly created password
+  const webLoginWithUsername = await standaloneApiRequest('/api/auth/login', {
+    method: 'POST',
+    body: {
+      identifier: 'Test Account',
+      email: 'Test Account',
+      password: testAccountPw
+    }
+  });
+  assert.equal(webLoginWithUsername.requires2fa, true);
+
+  // Also verify ?sync= token syncs the newly created password back into the original device workspace!
+  await importStandaloneWorkspaceJson(adminSnapBeforeBrowser);
+  const mobileReturnParsed = new URL(browserCreatePw.mobileReturnUrl.replace('prestononboarding://', 'https://'));
+  const syncedBack = await importUrlClaimFromSearch(mobileReturnParsed.search);
+  assert.equal(syncedBack.imported, true);
+
+  const syncedLogin = await standaloneApiRequest('/api/auth/login', {
+    method: 'POST',
+    body: {
+      identifier: 'Test Account',
+      email: 'Test Account',
+      password: testAccountPw
+    }
+  });
+  assert.equal(syncedLogin.requires2fa, true);
+
   console.log('ALL GITHUB PAGES STANDALONE WEB APP E2E TESTS PASSED!');
 }
 

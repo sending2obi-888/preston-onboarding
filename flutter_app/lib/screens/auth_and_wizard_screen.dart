@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import '../services/onboarding_service.dart';
 
@@ -12,6 +13,7 @@ class _AuthScreenState extends State<AuthScreen> {
   String _mode = 'login'; // 'login' | 'new_emp' | 'admin_invite' | 'otp'
   bool _busy = false;
   String? _error;
+  String? _successMessage;
 
   // Login controllers
   final _loginEmailCtrl = TextEditingController();
@@ -21,9 +23,9 @@ class _AuthScreenState extends State<AuthScreen> {
   final _claimEmailCtrl = TextEditingController();
   final _claimEmpNoCtrl = TextEditingController();
   Map<String, dynamic>? _matchedEmployee;
-  final _newPhoneCtrl = TextEditingController();
-  final _newPwCtrl = TextEditingController();
-  final _newPwConfirmCtrl = TextEditingController();
+  String _passwordSetupEmail = '';
+  String _passwordSetupUrl = '';
+  String _passwordSetupMailtoUrl = '';
 
   // Admin Invite controllers
   final _invCodeCtrl = TextEditingController();
@@ -52,6 +54,9 @@ class _AuthScreenState extends State<AuthScreen> {
   @override
   void initState() {
     super.initState();
+    _svc.addListener(_onServiceUpdated);
+    _consumePendingPostPasswordReturn(initial: true);
+
     final qp = Uri.base.queryParameters;
     if ((qp['adminInvite'] ?? '').isNotEmpty) {
       _mode = 'admin_invite';
@@ -64,10 +69,46 @@ class _AuthScreenState extends State<AuthScreen> {
     }
   }
 
+  @override
+  void dispose() {
+    _svc.removeListener(_onServiceUpdated);
+    super.dispose();
+  }
+
+  void _onServiceUpdated() {
+    if (!mounted) return;
+    _consumePendingPostPasswordReturn(initial: false);
+  }
+
+  void _consumePendingPostPasswordReturn({required bool initial}) {
+    if (_svc.pendingPostPasswordLoginIdentifier.isEmpty) return;
+    final ident = _svc.pendingPostPasswordLoginIdentifier;
+    final banner = _svc.pendingPostPasswordBanner;
+    _svc.consumePendingPostPasswordLogin();
+    if (initial) {
+      _mode = 'login';
+      _error = null;
+      _matchedEmployee = null;
+      _loginEmailCtrl.text = ident;
+      _loginPwCtrl.clear();
+      _successMessage = banner;
+    } else {
+      setState(() {
+        _mode = 'login';
+        _error = null;
+        _matchedEmployee = null;
+        _loginEmailCtrl.text = ident;
+        _loginPwCtrl.clear();
+        _successMessage = banner;
+      });
+    }
+  }
+
   Future<void> _requestPasswordRecovery() async {
     setState(() {
       _busy = true;
       _error = null;
+      _successMessage = null;
     });
     try {
       final res = await _svc.requestPasswordReset(_forgotEmailCtrl.text);
@@ -100,6 +141,7 @@ class _AuthScreenState extends State<AuthScreen> {
     setState(() {
       _busy = true;
       _error = null;
+      _successMessage = null;
     });
     try {
       await _svc.confirmPasswordReset(
@@ -123,6 +165,7 @@ class _AuthScreenState extends State<AuthScreen> {
     setState(() {
       _busy = true;
       _error = null;
+      _successMessage = null;
     });
     try {
       final res = await _svc.login(_loginEmailCtrl.text, _loginPwCtrl.text);
@@ -145,15 +188,20 @@ class _AuthScreenState extends State<AuthScreen> {
     setState(() {
       _busy = true;
       _error = null;
+      _successMessage = null;
     });
     try {
-      final emp = await _svc.verifyNewEmployee(
+      final res = await _svc.requestNewHirePasswordEmail(
         _claimEmailCtrl.text,
         _claimEmpNoCtrl.text,
       );
+      final emp = Map<String, dynamic>.from(res['matchedEmployee'] as Map);
       setState(() {
         _matchedEmployee = emp;
-        _newPhoneCtrl.text = (emp['phone'] ?? '').toString();
+        _passwordSetupEmail =
+            (res['email'] ?? emp['email'] ?? '').toString();
+        _passwordSetupUrl = (res['passwordSetupUrl'] ?? '').toString();
+        _passwordSetupMailtoUrl = (res['mailtoUrl'] ?? '').toString();
       });
     } catch (e) {
       setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
@@ -162,38 +210,15 @@ class _AuthScreenState extends State<AuthScreen> {
     }
   }
 
-  Future<void> _activateNewEmp() async {
-    if (_newPwCtrl.text.length < 8) {
-      setState(() => _error = 'Password must be at least 8 characters.');
-      return;
-    }
-    if (_newPwCtrl.text != _newPwConfirmCtrl.text) {
-      setState(() => _error = 'Passwords do not match.');
-      return;
-    }
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      final res = await _svc.activateNewEmployee(
-        email: _matchedEmployee!['email'] as String,
-        employeeNumber: _matchedEmployee!['employeeNumber'] as String,
-        password: _newPwCtrl.text,
-        phone: _newPhoneCtrl.text,
+  Future<void> _launchBrowserOrCopy(String url, String fallbackLabel) async {
+    if (url.isEmpty) return;
+    final opened = await _svc.openExternalUrl(url);
+    if (!opened && mounted) {
+      await Clipboard.setData(ClipboardData(text: url));
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Copied $fallbackLabel to clipboard!')),
       );
-      if (res['requires2fa'] == true) {
-        setState(() {
-          _challengeId = res['challengeId'] as String;
-          _maskedPhone = (res['maskedPhone'] ?? 'your phone').toString();
-          _outboxCode = res['outboxVerificationCode']?.toString();
-          _mode = 'otp';
-        });
-      }
-    } catch (e) {
-      setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
-    } finally {
-      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -320,6 +345,7 @@ class _AuthScreenState extends State<AuthScreen> {
                           setState(() {
                             _mode = s.first;
                             _error = null;
+                            _successMessage = null;
                             _matchedEmployee = null;
                           });
                         },
@@ -336,6 +362,25 @@ class _AuthScreenState extends State<AuthScreen> {
                           _error!,
                           style: const TextStyle(
                               color: Color(0xFFB91C1C), fontSize: 13),
+                        ),
+                      ),
+                    ],
+                    if (_successMessage != null) ...[
+                      const SizedBox(height: 14),
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFDCFCE7),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: const Color(0xFF86EFAC)),
+                        ),
+                        child: Text(
+                          _successMessage!,
+                          style: const TextStyle(
+                            color: Color(0xFF166534),
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ),
                     ],
@@ -389,7 +434,8 @@ class _AuthScreenState extends State<AuthScreen> {
         TextField(
           controller: _loginEmailCtrl,
           decoration: const InputDecoration(
-            labelText: 'Email Address',
+            labelText: 'Username or Email Address',
+            hintText: 'e.g. Test Account or name@prestonmotor.com',
             border: OutlineInputBorder(),
           ),
         ),
@@ -408,7 +454,11 @@ class _AuthScreenState extends State<AuthScreen> {
             onPressed: () {
               setState(() {
                 _error = null;
-                _forgotEmailCtrl.text = _loginEmailCtrl.text.trim();
+                _successMessage = null;
+                final entered = _loginEmailCtrl.text.trim();
+                if (entered.contains('@')) {
+                  _forgotEmailCtrl.text = entered;
+                }
                 _mode = 'forgot_request';
               });
             },
@@ -433,15 +483,15 @@ class _AuthScreenState extends State<AuthScreen> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const Text(
-            'Welcome to Preston! Enter the Email and Employee Number registered by your Admin to set up your password.',
-            style: TextStyle(fontSize: 13, color: Colors.black87),
+            'Welcome to Preston! Enter your Username (or Registered Email) and Employee Number for the first time and we will email you a link to create your new password in the browser.',
+            style: TextStyle(fontSize: 13, color: Colors.black87, height: 1.4),
           ),
           const SizedBox(height: 14),
           TextField(
             controller: _claimEmailCtrl,
             decoration: const InputDecoration(
-              labelText: 'Registered Email Address',
-              hintText: 'alex.rivera@prestonmotor.com',
+              labelText: 'Username or Registered Email Address',
+              hintText: 'e.g. Test Account or alex.rivera@prestonmotor.com',
               border: OutlineInputBorder(),
             ),
           ),
@@ -450,69 +500,108 @@ class _AuthScreenState extends State<AuthScreen> {
             controller: _claimEmpNoCtrl,
             decoration: const InputDecoration(
               labelText: 'Employee Number',
-              hintText: '9201',
+              hintText: 'e.g. 9201',
               border: OutlineInputBorder(),
             ),
           ),
           const SizedBox(height: 16),
           FilledButton(
             onPressed: _busy ? null : _verifyNewEmpMatch,
-            child: const Padding(
-              padding: EdgeInsets.symmetric(vertical: 12),
-              child: Text('Verify Employee Record'),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              child: Text(_busy
+                  ? 'Sending Password Email...'
+                  : 'Verify & Send Password Creation Email'),
             ),
           ),
         ],
       );
     }
 
+    final empName = (_matchedEmployee!['name'] ?? '').toString();
+    final empNo = (_matchedEmployee!['employeeNumber'] ?? '').toString();
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Container(
-          padding: const EdgeInsets.all(12),
+          padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
-            color: const Color(0xFFE0F2FE),
-            borderRadius: BorderRadius.circular(8),
+            color: const Color(0xFFDCFCE7),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: const Color(0xFF86EFAC)),
           ),
-          child: Text(
-            'Matched: ${_matchedEmployee!['name']} (#${_matchedEmployee!['employeeNumber']})\nMentor: ${_matchedEmployee!['assignedMentorName']} • ${_matchedEmployee!['location']}',
-            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Row(
+                children: [
+                  Icon(Icons.mark_email_read_outlined,
+                      size: 19, color: Color(0xFF166534)),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Password Creation Email Sent!',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w800,
+                        color: Color(0xFF166534),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Employee: $empName (#$empNo)\nSent To: $_passwordSetupEmail',
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: Color(0xFF14532D),
+                ),
+              ),
+            ],
           ),
         ),
         const SizedBox(height: 12),
-        TextField(
-          controller: _newPhoneCtrl,
-          decoration: const InputDecoration(
-            labelText: 'Mobile Phone (for SMS 2FA)',
-            border: OutlineInputBorder(),
-          ),
-        ),
-        const SizedBox(height: 12),
-        TextField(
-          controller: _newPwCtrl,
-          obscureText: true,
-          decoration: const InputDecoration(
-            labelText: 'Create New Password (8+ chars)',
-            border: OutlineInputBorder(),
-          ),
-        ),
-        const SizedBox(height: 12),
-        TextField(
-          controller: _newPwConfirmCtrl,
-          obscureText: true,
-          decoration: const InputDecoration(
-            labelText: 'Confirm Password',
-            border: OutlineInputBorder(),
-          ),
+        Text(
+          'Open the link sent to $_passwordSetupEmail to create your new password in your web browser. Once you finish creating your password, the browser page will direct you right back to this app to sign in with your new credential.',
+          style:
+              const TextStyle(fontSize: 13, color: Colors.black87, height: 1.4),
         ),
         const SizedBox(height: 16),
-        FilledButton(
-          onPressed: _busy ? null : _activateNewEmp,
-          child: const Padding(
-            padding: EdgeInsets.symmetric(vertical: 12),
-            child: Text('Create Password & Verify Phone'),
+        if (_passwordSetupUrl.isNotEmpty)
+          FilledButton.icon(
+            onPressed: () => _launchBrowserOrCopy(
+                _passwordSetupUrl, 'password creation browser link'),
+            icon: const Icon(Icons.open_in_browser_outlined, size: 19),
+            label: const Padding(
+              padding: EdgeInsets.symmetric(vertical: 12),
+              child: Text('Open Password Creation Link in Browser'),
+            ),
           ),
+        if (_passwordSetupMailtoUrl.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          OutlinedButton.icon(
+            onPressed: () =>
+                _launchBrowserOrCopy(_passwordSetupMailtoUrl, 'email draft'),
+            icon: const Icon(Icons.email_outlined, size: 18),
+            label: const Padding(
+              padding: EdgeInsets.symmetric(vertical: 11),
+              child: Text('Open / Send via Email App'),
+            ),
+          ),
+        ],
+        const SizedBox(height: 8),
+        TextButton(
+          onPressed: () {
+            setState(() {
+              _loginEmailCtrl.text = empName.isNotEmpty ? empName : _passwordSetupEmail;
+              _matchedEmployee = null;
+              _mode = 'login';
+            });
+          },
+          child: const Text('Back to Sign In'),
         ),
       ],
     );

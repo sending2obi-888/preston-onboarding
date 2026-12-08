@@ -468,6 +468,52 @@ const qaWithAtt = await kbMod.parseAndAnswerQuestion(
 assert.equal(qaWithAtt.primaryArticle.id, evRecordWithFile.id);
 assert.equal(qaWithAtt.attachments.length, 2, 'Q&A response returns all attached files for matched KB record');
 
+// Verify "Test Account" New-Hire Lookup by Username (Full Name / Compact Name / Email Prefix) + Normalized Employee Number (# prefix)
+const testAcct = testDb.createPreRegisteredEmployee({
+  name: 'Test Account',
+  email: 'test.account@prestonmotor.com',
+  employeeNumber: '9876',
+  assignedMentorName: 'Theresa Whalen',
+  location: 'Preston Hyundai of Millsboro',
+  jobRole: 'Sales Consultant',
+  supervisorName: 'Theresa Whalen'
+});
+assert.equal(testAcct.status, 'pending_claim');
+
+const byFullNameHashEmp = testDb.getUserByEmailAndEmpNo('Test Account', '#9876');
+assert.ok(byFullNameHashEmp && byFullNameHashEmp.id === testAcct.id, 'Matches "Test Account" with #9876');
+const byCompactEmp = testDb.getUserByEmailAndEmpNo('testaccount', 'Emp #09876');
+assert.ok(byCompactEmp && byCompactEmp.id === testAcct.id, 'Matches compact "testaccount" with Emp #09876');
+
+const testAcctRandomPw = `PAG-${crypto.randomBytes(8).toString('hex')}!`;
+const activatedTestAcct = testDb.activateNewEmployeePassword({
+  identifier: 'Test Account',
+  employeeNumber: '#9876',
+  password: testAcctRandomPw,
+  phone: '(302) 555-9876',
+  twoFactorEnabled: true
+});
+assert.equal(activatedTestAcct.status, 'active');
+
+const loginByUsername = testDb.getUserByIdentifier('Test Account');
+assert.ok(loginByUsername && loginByUsername.id === testAcct.id, 'Can look up user for Sign In by username "Test Account"');
+
+const commsMod = await import('./comms.mjs');
+const pwSetupMail = commsMod.buildNewHirePasswordSetupEmail({
+  name: 'Test Account',
+  email: 'test.account@prestonmotor.com',
+  employeeNumber: '9876',
+  location: 'Preston Hyundai of Millsboro',
+  role: 'Sales Consultant',
+  supervisorName: 'Theresa Whalen',
+  mentorName: 'Theresa Whalen',
+  webAppUrl: 'https://sending2obi-888.github.io/preston-onboarding',
+  source: 'mobile'
+});
+assert.match(pwSetupMail.passwordSetupUrl, /createPassword=1&source=mobile/);
+assert.match(pwSetupMail.body, /Test Account/);
+
 console.log('ALL BACKEND TESTS PASSED SUCCESSFULLY!');
 try { fs.unlinkSync(tmpDbPath); } catch {}
+
 

@@ -1,4 +1,5 @@
 import './env.mjs';
+import crypto from 'node:crypto';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -21,8 +22,34 @@ import {
   dispatchSms,
   dispatchEmail,
   buildWelcomePacketEmail,
-  buildNewEmployeeRegistrationEmail
+  buildNewEmployeeRegistrationEmail,
+  buildNewHirePasswordSetupEmail
 } from './comms.mjs';
+
+function encodePortableToken(payloadObj) {
+  return Buffer.from(JSON.stringify(payloadObj), 'utf8')
+    .toString('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+}
+
+function decodePortableToken(token) {
+  if (!token) return null;
+  try {
+    const normalized = String(token).replace(/-/g, '+').replace(/_/g, '/');
+    const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4);
+    return JSON.parse(Buffer.from(padded, 'base64').toString('utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function createPortableSha256PasswordHash(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const digest = crypto.createHash('sha256').update(`${salt}:${String(password)}`, 'utf8').digest('hex');
+  return `sha256:${salt}:${digest}`;
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_APP_DIR = path.resolve(__dirname, '../web_app');
@@ -242,17 +269,18 @@ export const server = http.createServer(async (req, res) => {
     // ---------------------------------------------------------
     if (pathname === '/api/auth/login' && req.method === 'POST') {
       const body = await readJsonBody(req);
-      const rawUser = db.getUserByEmail(body.email);
+      const loginIdent = body.identifier ?? body.username ?? body.email ?? '';
+      const rawUser = db.getUserByIdentifier(loginIdent);
       if (!rawUser) {
-        return sendJson(res, 401, { error: 'Invalid email or password.' });
+        return sendJson(res, 401, { error: 'Invalid username/email or password.' });
       }
       if (rawUser.status === 'pending_claim' || !rawUser.password_hash) {
         return sendJson(res, 403, {
-          error: 'Your account has not been activated yet. Select "I am a New Employee" on the login screen and enter your Email + Employee Number.'
+          error: 'Your account has not created a password yet. Select "I am a New Employee" on the login screen and enter your Username (or Email) + Employee Number to receive your password setup email.'
         });
       }
       if (!verifyPassword(body.password || '', rawUser.password_hash)) {
-        return sendJson(res, 401, { error: 'Invalid email or password.' });
+        return sendJson(res, 401, { error: 'Invalid username/email or password.' });
       }
 
       if (rawUser.two_factor_enabled) {
@@ -291,20 +319,91 @@ export const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/auth/new-employee/verify' && req.method === 'POST') {
       const body = await readJsonBody(req);
-      const rawUser = db.getUserByEmailAndEmpNo(body.email, body.employeeNumber);
+      if (body.claim) {
+        db.upsertClaimedEmployeeFromToken(decodePortableToken(body.claim));
+      }
+      const ident = body.identifier ?? body.username ?? body.email ?? '';
+      const rawUser = db.getUserByEmailAndEmpNo(ident, body.employeeNumber);
       if (!rawUser) {
         return sendJson(res, 404, {
-          error: 'No pre-registered employee record matched that Email and Employee Number. Please confirm your details with an Admin.'
+          error: 'No pre-registered employee record matched that Username/Email and Employee Number. Please confirm your details with an Admin.'
         });
       }
       if (rawUser.status === 'active' && rawUser.password_hash) {
         return sendJson(res, 400, {
-          error: 'This employee account already created a password. Please sign in using your email and password.'
+          error: 'This employee account has already created a password. Please sign in using your username or email and password.'
         });
       }
       const user = db.sanitizeUser(rawUser);
+
+      const configuredUrl = String(db.getSetting('public_web_app_url') || process.env.PUBLIC_WEB_APP_URL || '').trim().replace(/\/+$/, '');
+      const providedUrl = body.webAppUrl ? String(body.webAppUrl).trim().replace(/\/+$/, '') : '';
+      const webAppUrl = providedUrl || configuredUrl || 'https://sending2obi-888.github.io/preston-onboarding';
+      const source = body.source === 'mobile' ? 'mobile' : 'web';
+      const pwToken = crypto.randomBytes(12).toString('hex');
+
+      const claimToken = encodePortableToken({
+        t: 'emp',
+        name: user.name,
+        email: user.email,
+        empNo: user.employeeNumber,
+        phone: user.phone,
+        loc: user.location,
+        role: user.jobRole,
+        mentorName: user.assignedMentorName,
+        mentorEmail: user.assignedMentorEmail,
+        supName: user.supervisorName,
+        pwToken
+      });
+
+      const passwordSetupUrl =
+        `${webAppUrl}/?createPassword=1&source=${encodeURIComponent(source)}` +
+        `&email=${encodeURIComponent(user.email)}&empNo=${encodeURIComponent(user.employeeNumber)}` +
+        `&pwToken=${encodeURIComponent(pwToken)}&claim=${encodeURIComponent(claimToken)}`;
+
+      const setupEmail = buildNewHirePasswordSetupEmail({
+        name: user.name,
+        email: user.email,
+        employeeNumber: user.employeeNumber,
+        location: user.location,
+        role: user.jobRole,
+        supervisorName: user.supervisorName,
+        mentorName: user.assignedMentorName,
+        webAppUrl,
+        passwordSetupUrl,
+        source
+      });
+
+      let emailDeliveryStatus = 'skipped';
+      const shouldSendEmail = body.sendPasswordEmail !== false;
+      if (shouldSendEmail) {
+        const emailDispatch = await dispatchEmail(db, {
+          toEmail: user.email,
+          subject: setupEmail.subject,
+          body: setupEmail.body,
+          category: 'new_hire_password_setup',
+          metadata: {
+            userId: user.id,
+            employeeNumber: user.employeeNumber,
+            source,
+            passwordSetupUrl
+          }
+        });
+        emailDeliveryStatus = emailDispatch.deliveryStatus;
+      }
+
+      const mailtoUrl = `mailto:${encodeURIComponent(user.email)}?subject=${encodeURIComponent(setupEmail.subject)}&body=${encodeURIComponent(setupEmail.body)}`;
+
       return sendJson(res, 200, {
         ok: true,
+        passwordEmailSent: shouldSendEmail,
+        emailDeliveryStatus,
+        email: user.email,
+        webAppUrl,
+        passwordSetupUrl,
+        mailtoUrl,
+        emailSubject: setupEmail.subject,
+        emailBody: setupEmail.body,
         matchedEmployee: {
           name: user.name,
           email: user.email,
@@ -320,13 +419,48 @@ export const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/auth/new-employee/activate' && req.method === 'POST') {
       const body = await readJsonBody(req);
+      if (body.claim) {
+        db.upsertClaimedEmployeeFromToken(decodePortableToken(body.claim));
+      }
       const activatedRaw = db.activateNewEmployeePassword({
         email: body.email,
+        identifier: body.identifier ?? body.username ?? body.email,
         employeeNumber: body.employeeNumber,
         password: body.password,
         phone: body.phone,
         twoFactorEnabled: body.twoFactorEnabled !== false
       });
+      const sanitizedUser = db.sanitizeUser(activatedRaw);
+
+      const portablePwHash = createPortableSha256PasswordHash(body.password);
+      const syncToken = encodePortableToken({
+        t: 'pwd_ready',
+        id: sanitizedUser.id,
+        name: sanitizedUser.name,
+        email: sanitizedUser.email,
+        empNo: sanitizedUser.employeeNumber,
+        phone: sanitizedUser.phone,
+        loc: sanitizedUser.location,
+        role: sanitizedUser.jobRole,
+        mentorName: sanitizedUser.assignedMentorName,
+        mentorEmail: sanitizedUser.assignedMentorEmail,
+        supName: sanitizedUser.supervisorName,
+        pwHash: portablePwHash
+      });
+      const mobileReturnUrl = `prestononboarding://login-ready?sync=${encodeURIComponent(syncToken)}`;
+
+      if (body.returnToLogin) {
+        return sendJson(res, 200, {
+          ok: true,
+          passwordCreated: true,
+          returnToLogin: true,
+          user: sanitizedUser,
+          loginEmail: sanitizedUser.email,
+          loginUsername: sanitizedUser.name,
+          mobileReturnUrl,
+          syncToken
+        });
+      }
 
       if (activatedRaw.two_factor_enabled) {
         const liveSms = isLiveTwilioConfigured();
@@ -342,12 +476,20 @@ export const server = http.createServer(async (req, res) => {
           challengeId: otp.challengeId,
           maskedPhone: maskPhone(activatedRaw.phone),
           deliveryStatus: smsDispatch.deliveryStatus,
-          outboxVerificationCode: smsDispatch.deliveryStatus === 'sent_live' ? undefined : otp.code
+          outboxVerificationCode: smsDispatch.deliveryStatus === 'sent_live' ? undefined : otp.code,
+          mobileReturnUrl,
+          syncToken
         });
       }
 
       const token = db.createSession(activatedRaw.id);
-      return sendJson(res, 200, { requires2fa: false, token, user: db.sanitizeUser(activatedRaw) });
+      return sendJson(res, 200, {
+        requires2fa: false,
+        token,
+        user: sanitizedUser,
+        mobileReturnUrl,
+        syncToken
+      });
     }
 
     if (pathname === '/api/auth/admin-invite/accept' && req.method === 'POST') {

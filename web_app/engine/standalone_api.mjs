@@ -171,6 +171,95 @@ export function decodeClaimToken(token) {
   }
 }
 
+export function normalizeEmployeeNumber(raw) {
+  let s = String(raw || '').trim().toLowerCase();
+  s = s.replace(/^(?:employee|emp)\b[\s.#:-]*/i, '');
+  s = s.replace(/^(?:number|num|no|id)\b[\s.#:-]*/i, '');
+  s = s.replace(/^[#:\s-]+/, '').replace(/\s+/g, '');
+  return s;
+}
+
+export function employeeNumbersMatch(a, b) {
+  const na = normalizeEmployeeNumber(a);
+  const nb = normalizeEmployeeNumber(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  if (/^\d+$/.test(na) && /^\d+$/.test(nb)) {
+    return (na.replace(/^0+/, '') || '0') === (nb.replace(/^0+/, '') || '0');
+  }
+  return false;
+}
+
+function compactAlnumWeb(val) {
+  return String(val || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+export function matchesUserIdentifier(userObj, rawIdentifier) {
+  const ident = String(rawIdentifier || '').trim().toLowerCase();
+  if (!ident || !userObj) return false;
+  const email = String(userObj.email || '').trim().toLowerCase();
+  const name = String(userObj.name || '').trim().toLowerCase();
+  if (email === ident || name === ident) return true;
+  const identCompact = compactAlnumWeb(ident);
+  if (identCompact.length >= 2 && compactAlnumWeb(name) === identCompact) return true;
+  if (!ident.includes('@') && email.includes('@')) {
+    const localPart = email.split('@')[0];
+    if (localPart === ident) return true;
+    if (identCompact.length >= 2 && compactAlnumWeb(localPart) === identCompact) return true;
+  }
+  return false;
+}
+
+function findUserInStoreByIdentifier(store, rawIdentifier) {
+  const clean = String(rawIdentifier || '').trim();
+  if (!clean) return null;
+  const lower = clean.toLowerCase();
+  const compact = compactAlnumWeb(clean);
+
+  const byEmail = store.users.find((u) => String(u.email || '').trim().toLowerCase() === lower);
+  if (byEmail) return byEmail;
+
+  const byExactName = store.users.find((u) => String(u.name || '').trim().toLowerCase() === lower);
+  if (byExactName) return byExactName;
+
+  if (compact.length >= 2) {
+    const byCompactName = store.users.find((u) => compactAlnumWeb(u.name) === compact);
+    if (byCompactName) return byCompactName;
+  }
+
+  if (!lower.includes('@')) {
+    const byLocal = store.users.find((u) => {
+      const em = String(u.email || '').trim().toLowerCase();
+      if (!em.includes('@')) return false;
+      const local = em.split('@')[0];
+      return local === lower || (compact.length >= 2 && compactAlnumWeb(local) === compact);
+    });
+    if (byLocal) return byLocal;
+  }
+  return null;
+}
+
+function findUserInStoreByIdentifierAndEmpNo(store, rawIdentifier, rawEmpNo) {
+  const cleanIdent = String(rawIdentifier || '').trim();
+  const cleanEmp = String(rawEmpNo || '').trim();
+  if (!cleanIdent || !cleanEmp) return null;
+
+  const exact = store.users.find(
+    (u) =>
+      String(u.email || '').trim().toLowerCase() === cleanIdent.toLowerCase() &&
+      String(u.employeeNumber || '').trim().toLowerCase() === cleanEmp.toLowerCase()
+  );
+  if (exact) return exact;
+
+  return (
+    store.users.find(
+      (u) =>
+        matchesUserIdentifier(u, cleanIdent) &&
+        employeeNumbersMatch(u.employeeNumber, cleanEmp)
+    ) || null
+  );
+}
+
 function addDaysIso(dateStr, days) {
   const base = dateStr ? new Date(`${dateStr}T12:00:00Z`) : new Date();
   const validBase = Number.isNaN(base.getTime()) ? new Date() : base;
@@ -330,6 +419,58 @@ We're excited to have you on the team!
 — Preston Automotive Group People & AI Operations`;
 
   return { subject, body, webAppUrl: cleanWebUrl, activationUrl: directLink };
+}
+
+function buildNewHirePasswordSetupEmail({
+  name,
+  email,
+  employeeNumber,
+  location,
+  role,
+  supervisorName,
+  mentorName,
+  webAppUrl,
+  passwordSetupUrl,
+  source = 'web'
+}) {
+  const cleanWebUrl = String(webAppUrl || '').trim().replace(/\/+$/, '') || DEFAULT_PUBLIC_WEB_APP_URL;
+  const setupLink =
+    String(passwordSetupUrl || '').trim() ||
+    `${cleanWebUrl}/?createPassword=1&source=${encodeURIComponent(source)}&email=${encodeURIComponent(email)}&empNo=${encodeURIComponent(employeeNumber)}`;
+
+  const returnTargetText =
+    source === 'mobile'
+      ? 'the Preston Automotive Onboarding mobile app (or web app)'
+      : 'the Preston Automotive Onboarding web app (or mobile app)';
+
+  const subject = `Create Your Preston Automotive Onboarding Password (Employee #${employeeNumber})`;
+  const body = `Hello ${name},
+
+We verified your first-time New Hire login request for ${location || 'Preston Automotive Group'} (${role || 'Team Member'}).
+
+============================================================
+CREATE YOUR NEW PASSWORD (OPENS IN BROWSER)
+============================================================
+Click the secure link below to create your new password in your browser:
+${setupLink}
+
+• Username: ${name}
+• Registered Email: ${email}
+• Employee Number: #${employeeNumber}
+• Assigned Culture Mentor: ${mentorName || 'Assigned Mentor'}
+• Direct Supervisor: ${supervisorName || 'Store Leadership'}
+
+============================================================
+WHAT HAPPENS NEXT
+============================================================
+1. Open the link above in your browser and choose your new password (minimum 8 characters).
+2. As soon as you finish creating your password, the page will automatically direct you back to ${returnTargetText}.
+3. Sign in with your Username ("${name}") or Email ("${email}") and your newly created password!
+
+Welcome to the team!
+— Preston Automotive Group People & AI Operations`;
+
+  return { subject, body, webAppUrl: cleanWebUrl, passwordSetupUrl: setupLink };
 }
 
 function ensureMilestoneScheduleInStore(store, userId, employeeName, location, managerName, startDate) {
@@ -1818,57 +1959,82 @@ function parseCsvRecords(csvText) {
   });
 }
 
-// Automatically imports cross-device URL claim tokens (?claim=... or ?inviteClaim=...)
+function upsertClaimInStore(store, decoded) {
+  if (!decoded || (decoded.t !== 'emp' && decoded.t !== 'pwd_ready') || !decoded.email || !decoded.empNo || !decoded.name) {
+    return { changed: false, user: null };
+  }
+  let existing = store.users.find(
+    (u) =>
+      String(u.email || '').toLowerCase() === String(decoded.email).trim().toLowerCase() ||
+      employeeNumbersMatch(u.employeeNumber, decoded.empNo)
+  );
+  let changed = false;
+  const now = new Date().toISOString();
+
+  if (!existing) {
+    existing = {
+      id: randomUuid(),
+      name: String(decoded.name).trim(),
+      email: String(decoded.email).trim().toLowerCase(),
+      employeeNumber: String(decoded.empNo).trim(),
+      passwordHash: decoded.t === 'pwd_ready' && decoded.pwHash ? String(decoded.pwHash) : '',
+      phone: String(decoded.phone || '').trim(),
+      twoFactorEnabled: true,
+      roleType: 'employee',
+      jobRole: decoded.role || 'Sales Consultant',
+      location: decoded.loc || 'Preston Hyundai of Millsboro',
+      startDate: '',
+      soldCarsBefore: false,
+      soldWhere: '',
+      soldAtPrestonBefore: false,
+      supervisorName: decoded.supName || 'Theresa Whalen',
+      supervisorEmail: 'twhalen@prestonmotor.com',
+      assignedMentorName: decoded.mentorName || 'Theresa Whalen',
+      assignedMentorEmail: decoded.mentorEmail || 'twhalen@prestonmotor.com',
+      managerWelcomeSent: false,
+      status: decoded.t === 'pwd_ready' && decoded.pwHash ? 'active' : 'pending_claim',
+      onboardingCompleted: false,
+      systemAccess: buildPendingSystems(),
+      metrics: buildDefaultMetrics(),
+      createdAt: now,
+      updatedAt: now
+    };
+    store.users.push(existing);
+    changed = true;
+  } else if (decoded.t === 'pwd_ready' && decoded.pwHash && existing.passwordHash !== decoded.pwHash) {
+    existing.passwordHash = String(decoded.pwHash);
+    if (decoded.phone) existing.phone = String(decoded.phone).trim();
+    existing.status = 'active';
+    existing.updatedAt = now;
+    changed = true;
+  }
+
+  return { changed, user: existing };
+}
+
+// Automatically imports cross-device URL claim tokens (?claim=..., ?sync=..., or ?inviteClaim=...)
 export async function importUrlClaimFromSearch(searchString = '') {
   if (!searchString) return { imported: false };
   const params = new URLSearchParams(searchString.startsWith('?') ? searchString : `?${searchString}`);
   const empClaim = params.get('claim');
+  const syncClaim = params.get('sync');
   const invClaim = params.get('inviteClaim');
-  if (!empClaim && !invClaim) return { imported: false };
+  if (!empClaim && !syncClaim && !invClaim) return { imported: false };
 
   const store = await loadStore();
   let changed = false;
+  let claimedUser = null;
 
   if (empClaim) {
-    const decoded = decodeClaimToken(empClaim);
-    if (decoded && decoded.t === 'emp' && decoded.email && decoded.empNo && decoded.name) {
-      const exists = store.users.some(
-        (u) =>
-          u.email.toLowerCase() === String(decoded.email).toLowerCase() ||
-          u.employeeNumber.toLowerCase() === String(decoded.empNo).toLowerCase()
-      );
-      if (!exists) {
-        const now = new Date().toISOString();
-        store.users.push({
-          id: randomUuid(),
-          name: String(decoded.name).trim(),
-          email: String(decoded.email).trim().toLowerCase(),
-          employeeNumber: String(decoded.empNo).trim(),
-          passwordHash: '',
-          phone: String(decoded.phone || '').trim(),
-          twoFactorEnabled: true,
-          roleType: 'employee',
-          jobRole: decoded.role || 'Sales Consultant',
-          location: decoded.loc || 'Preston Hyundai of Millsboro',
-          startDate: '',
-          soldCarsBefore: false,
-          soldWhere: '',
-          soldAtPrestonBefore: false,
-          supervisorName: decoded.supName || 'Theresa Whalen',
-          supervisorEmail: 'twhalen@prestonmotor.com',
-          assignedMentorName: decoded.mentorName || 'Theresa Whalen',
-          assignedMentorEmail: decoded.mentorEmail || 'twhalen@prestonmotor.com',
-          managerWelcomeSent: false,
-          status: 'pending_claim',
-          onboardingCompleted: false,
-          systemAccess: buildPendingSystems(),
-          metrics: buildDefaultMetrics(),
-          createdAt: now,
-          updatedAt: now
-        });
-        changed = true;
-      }
-    }
+    const res = upsertClaimInStore(store, decodeClaimToken(empClaim));
+    if (res.changed) changed = true;
+    if (res.user) claimedUser = res.user;
+  }
+
+  if (syncClaim) {
+    const res = upsertClaimInStore(store, decodeClaimToken(syncClaim));
+    if (res.changed) changed = true;
+    if (res.user) claimedUser = res.user;
   }
 
   if (invClaim) {
@@ -1891,7 +2057,10 @@ export async function importUrlClaimFromSearch(searchString = '') {
   }
 
   if (changed) saveStore(store);
-  return { imported: changed };
+  return {
+    imported: changed,
+    user: claimedUser ? sanitizeUser(claimedUser) : null
+  };
 }
 
 export async function buildStandaloneAnalyticsCsv(token = '') {
@@ -2055,26 +2224,26 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
   // AUTHENTICATION, 2FA, PASSWORD RESET & NEW EMPLOYEE CLAIM
   // ---------------------------------------------------------
   if (pathname === '/api/auth/login' && method === 'POST') {
-    const cleanEmail = String(body.email || '').trim().toLowerCase();
-    const rawUser = store.users.find((u) => u.email.toLowerCase() === cleanEmail);
+    const loginIdent = body.identifier ?? body.username ?? body.email ?? '';
+    const rawUser = findUserInStoreByIdentifier(store, loginIdent);
     if (!rawUser) {
       const hasAdmin = listActiveAdmins(store).length > 0;
       throw HttpError(
         401,
         hasAdmin
-          ? 'Invalid email or password.'
+          ? 'Invalid username/email or password.'
           : 'No Administrator has been initialized in this browser yet. Click "First-Time Admin Setup" above to create your Admin login.'
       );
     }
     if (rawUser.status === 'pending_claim' || !rawUser.passwordHash) {
       throw HttpError(
         403,
-        'Your account has not been activated yet. Select "I am a New Employee" on the login screen and enter your Email + Employee Number.'
+        'Your account has not created a password yet. Select "I am a New Employee" on the login screen and enter your Username (or Email) + Employee Number to receive your password setup email.'
       );
     }
     const valid = await verifyPasswordWeb(body.password || '', rawUser.passwordHash);
     if (!valid) {
-      throw HttpError(401, 'Invalid email or password. (Tip: Use "Forgot Password?" to set a new password via instant recovery code.)');
+      throw HttpError(401, 'Invalid username/email or password. (Tip: Use "Forgot Password?" to set a new password via instant recovery code.)');
     }
 
     if (rawUser.twoFactorEnabled) {
@@ -2122,7 +2291,7 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
     if (rawUser.status === 'pending_claim' || !rawUser.passwordHash) {
       throw HttpError(
         400,
-        'This new employee account has not set an initial password yet. Select "I am a New Employee" and enter your Email + Employee Number.'
+        'This new employee account has not set an initial password yet. Select "I am a New Employee" and enter your Username (or Email) + Employee Number.'
       );
     }
 
@@ -2169,22 +2338,94 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
   }
 
   if (pathname === '/api/auth/new-employee/verify' && method === 'POST') {
-    const cleanEmail = String(body.email || '').trim().toLowerCase();
-    const cleanEmpNo = String(body.employeeNumber || '').trim().toLowerCase();
-    const rawUser = store.users.find(
-      (u) => u.email.toLowerCase() === cleanEmail && u.employeeNumber.toLowerCase() === cleanEmpNo
-    );
+    if (body.claim) {
+      const upserted = upsertClaimInStore(store, decodeClaimToken(body.claim));
+      if (upserted.changed) saveStore(store);
+    }
+    const ident = body.identifier ?? body.username ?? body.email ?? '';
+    const rawUser = findUserInStoreByIdentifierAndEmpNo(store, ident, body.employeeNumber);
     if (!rawUser) {
       throw HttpError(
         404,
-        'No pre-registered employee record matched that Email and Employee Number. Open the activation link from your registration email or confirm your details with an Admin.'
+        'No pre-registered employee record matched that Username/Email and Employee Number. Open the activation link from your registration email or confirm your details with an Admin.'
       );
     }
     if (rawUser.status === 'active' && rawUser.passwordHash) {
-      throw HttpError(400, 'This employee account already created a password. Please sign in using your email and password.');
+      throw HttpError(
+        400,
+        'This employee account has already created a password. Please sign in using your username or email and password.'
+      );
     }
+
+    const configuredUrl = String(store.settings.public_web_app_url || '').trim().replace(/\/+$/, '');
+    const providedUrl = body.webAppUrl ? String(body.webAppUrl).trim().replace(/\/+$/, '') : '';
+    const webAppUrl = providedUrl || configuredUrl || DEFAULT_PUBLIC_WEB_APP_URL;
+    const source = body.source === 'mobile' ? 'mobile' : 'web';
+    const pwToken = randomHex(12);
+
+    const claimToken = encodeClaimToken({
+      t: 'emp',
+      name: rawUser.name,
+      email: rawUser.email,
+      empNo: rawUser.employeeNumber,
+      phone: rawUser.phone,
+      loc: rawUser.location,
+      role: rawUser.jobRole,
+      mentorName: rawUser.assignedMentorName,
+      mentorEmail: rawUser.assignedMentorEmail,
+      supName: rawUser.supervisorName,
+      pwToken
+    });
+
+    const passwordSetupUrl =
+      `${webAppUrl}/?createPassword=1&source=${encodeURIComponent(source)}` +
+      `&email=${encodeURIComponent(rawUser.email)}&empNo=${encodeURIComponent(rawUser.employeeNumber)}` +
+      `&pwToken=${encodeURIComponent(pwToken)}&claim=${encodeURIComponent(claimToken)}`;
+
+    const setupEmail = buildNewHirePasswordSetupEmail({
+      name: rawUser.name,
+      email: rawUser.email,
+      employeeNumber: rawUser.employeeNumber,
+      location: rawUser.location,
+      role: rawUser.jobRole,
+      supervisorName: rawUser.supervisorName,
+      mentorName: rawUser.assignedMentorName,
+      webAppUrl,
+      passwordSetupUrl,
+      source
+    });
+
+    let emailDeliveryStatus = 'skipped';
+    const shouldSendEmail = body.sendPasswordEmail !== false;
+    if (shouldSendEmail) {
+      const emailRecord = await dispatchStandaloneEmail(store, {
+        toEmail: rawUser.email,
+        subject: setupEmail.subject,
+        body: setupEmail.body,
+        category: 'new_hire_password_setup',
+        metadata: {
+          userId: rawUser.id,
+          employeeNumber: rawUser.employeeNumber,
+          source,
+          passwordSetupUrl
+        }
+      });
+      emailDeliveryStatus = emailRecord.deliveryStatus;
+      saveStore(store);
+    }
+
+    const mailtoUrl = `mailto:${encodeURIComponent(rawUser.email)}?subject=${encodeURIComponent(setupEmail.subject)}&body=${encodeURIComponent(setupEmail.body)}`;
+
     return {
       ok: true,
+      passwordEmailSent: shouldSendEmail,
+      emailDeliveryStatus,
+      email: rawUser.email,
+      webAppUrl,
+      passwordSetupUrl,
+      mailtoUrl,
+      emailSubject: setupEmail.subject,
+      emailBody: setupEmail.body,
       matchedEmployee: {
         name: rawUser.name,
         email: rawUser.email,
@@ -2199,12 +2440,12 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
   }
 
   if (pathname === '/api/auth/new-employee/activate' && method === 'POST') {
-    const cleanEmail = String(body.email || '').trim().toLowerCase();
-    const cleanEmpNo = String(body.employeeNumber || '').trim().toLowerCase();
-    const rawUser = store.users.find(
-      (u) => u.email.toLowerCase() === cleanEmail && u.employeeNumber.toLowerCase() === cleanEmpNo
-    );
-    if (!rawUser) throw HttpError(404, 'No pre-registered employee matched that Email and Employee Number.');
+    if (body.claim) {
+      upsertClaimInStore(store, decodeClaimToken(body.claim));
+    }
+    const ident = body.identifier ?? body.username ?? body.email ?? '';
+    const rawUser = findUserInStoreByIdentifierAndEmpNo(store, ident, body.employeeNumber);
+    if (!rawUser) throw HttpError(404, 'No pre-registered employee matched that Username/Email and Employee Number.');
     if (rawUser.status === 'active' && rawUser.passwordHash) {
       throw HttpError(400, 'This employee account has already been activated.');
     }
@@ -2217,6 +2458,36 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
     rawUser.twoFactorEnabled = body.twoFactorEnabled !== false;
     rawUser.status = 'active';
     rawUser.updatedAt = new Date().toISOString();
+
+    const syncToken = encodeClaimToken({
+      t: 'pwd_ready',
+      id: rawUser.id,
+      name: rawUser.name,
+      email: rawUser.email,
+      empNo: rawUser.employeeNumber,
+      phone: rawUser.phone,
+      loc: rawUser.location,
+      role: rawUser.jobRole,
+      mentorName: rawUser.assignedMentorName,
+      mentorEmail: rawUser.assignedMentorEmail,
+      supName: rawUser.supervisorName,
+      pwHash: rawUser.passwordHash
+    });
+    const mobileReturnUrl = `prestononboarding://login-ready?sync=${encodeURIComponent(syncToken)}`;
+
+    if (body.returnToLogin) {
+      saveStore(store);
+      return {
+        ok: true,
+        passwordCreated: true,
+        returnToLogin: true,
+        user: sanitizeUser(rawUser),
+        loginEmail: rawUser.email,
+        loginUsername: rawUser.name,
+        mobileReturnUrl,
+        syncToken
+      };
+    }
 
     if (rawUser.twoFactorEnabled) {
       const otp = await createOtpInStore(store, rawUser.id, rawUser.phone, 'claim_verify');
@@ -2232,13 +2503,21 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
         challengeId: otp.challengeId,
         maskedPhone: maskPhone(rawUser.phone),
         deliveryStatus: 'logged_outbox',
-        outboxVerificationCode: otp.code
+        outboxVerificationCode: otp.code,
+        mobileReturnUrl,
+        syncToken
       };
     }
 
     const sessionToken = createSessionInStore(store, rawUser.id);
     saveStore(store);
-    return { requires2fa: false, token: sessionToken, user: sanitizeUser(rawUser) };
+    return {
+      requires2fa: false,
+      token: sessionToken,
+      user: sanitizeUser(rawUser),
+      mobileReturnUrl,
+      syncToken
+    };
   }
 
   if (pathname === '/api/auth/admin-invite/accept' && method === 'POST') {

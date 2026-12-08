@@ -3,6 +3,7 @@ package com.prestonmotor.preston_onboarding
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
 import android.provider.OpenableColumns
 import android.util.Base64
 import io.flutter.embedding.android.FlutterActivity
@@ -14,16 +15,71 @@ class MainActivity : FlutterActivity() {
     private val REQ_PICK_FILES = 9401
     private val REQ_SAVE_FILE = 9402
 
+    private var filesChannel: MethodChannel? = null
+    private var initialDeepLink: String? = null
     private var pendingPickResult: MethodChannel.Result? = null
     private var pendingSaveResult: MethodChannel.Result? = null
     private var pendingSaveBytes: ByteArray? = null
 
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (intent?.action == Intent.ACTION_VIEW && intent?.data != null) {
+            initialDeepLink = intent.data.toString()
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.action == Intent.ACTION_VIEW && intent.data != null) {
+            val linkStr = intent.data.toString()
+            val ch = filesChannel
+            if (ch != null) {
+                ch.invokeMethod("onDeepLink", linkStr)
+            } else {
+                initialDeepLink = linkStr
+            }
+        }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
-            .setMethodCallHandler { call, result ->
+        val ch = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
+        filesChannel = ch
+        ch.setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "getInitialDeepLink" -> {
+                        val link = initialDeepLink
+                        initialDeepLink = null
+                        result.success(link)
+                    }
+                    "sha256Hex" -> {
+                        val input = call.argument<String>("input") ?: ""
+                        val digest = java.security.MessageDigest.getInstance("SHA-256")
+                            .digest(input.toByteArray(Charsets.UTF_8))
+                        val sb = StringBuilder(digest.size * 2)
+                        for (b in digest) {
+                            sb.append(String.format("%02x", b))
+                        }
+                        result.success(sb.toString())
+                    }
+                    "openExternalUrl" -> {
+                        val url = call.argument<String>("url") ?: ""
+                        if (url.isBlank()) {
+                            result.error("INVALID_URL", "Missing URL to open.", null)
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(viewIntent)
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.error("OPEN_URL_ERR", e.message ?: "Unable to open URL.", null)
+                        }
+                    }
                     "pickFiles" -> {
                         if (pendingPickResult != null) {
                             result.error("BUSY", "File picker is already active.", null)

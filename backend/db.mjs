@@ -42,6 +42,45 @@ export function verifyPassword(password, storedHash) {
   return crypto.timingSafeEqual(derived, keyBuf);
 }
 
+export function normalizeEmployeeNumber(raw) {
+  let s = String(raw || '').trim().toLowerCase();
+  s = s.replace(/^(?:employee|emp)\b[\s.#:-]*/i, '');
+  s = s.replace(/^(?:number|num|no|id)\b[\s.#:-]*/i, '');
+  s = s.replace(/^[#:\s-]+/, '').replace(/\s+/g, '');
+  return s;
+}
+
+export function employeeNumbersMatch(a, b) {
+  const na = normalizeEmployeeNumber(a);
+  const nb = normalizeEmployeeNumber(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  if (/^\d+$/.test(na) && /^\d+$/.test(nb)) {
+    return (na.replace(/^0+/, '') || '0') === (nb.replace(/^0+/, '') || '0');
+  }
+  return false;
+}
+
+function compactAlnum(val) {
+  return String(val || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+export function matchesUserIdentifier(userRow, rawIdentifier) {
+  const ident = String(rawIdentifier || '').trim().toLowerCase();
+  if (!ident || !userRow) return false;
+  const email = String(userRow.email || '').trim().toLowerCase();
+  const name = String(userRow.name || '').trim().toLowerCase();
+  if (email === ident || name === ident) return true;
+  const identCompact = compactAlnum(ident);
+  if (identCompact.length >= 2 && compactAlnum(name) === identCompact) return true;
+  if (!ident.includes('@') && email.includes('@')) {
+    const localPart = email.split('@')[0];
+    if (localPart === ident) return true;
+    if (identCompact.length >= 2 && compactAlnum(localPart) === identCompact) return true;
+  }
+  return false;
+}
+
 function addDaysIso(dateStr, days) {
   const base = dateStr ? new Date(`${dateStr}T12:00:00Z`) : new Date();
   const validBase = Number.isNaN(base.getTime()) ? new Date() : base;
@@ -373,14 +412,58 @@ export class OnboardingDatabase {
     return this.db.prepare('SELECT * FROM users WHERE lower(email) = lower(?)').get(String(email || '').trim());
   }
 
+  getUserByIdentifier(identifier) {
+    const clean = String(identifier || '').trim();
+    if (!clean) return null;
+    const byEmail = this.getUserByEmail(clean);
+    if (byEmail) return byEmail;
+
+    const lower = clean.toLowerCase();
+    const compact = compactAlnum(clean);
+    const allRows = this.db.prepare('SELECT * FROM users').all();
+
+    const exactName = allRows.find((r) => String(r.name || '').trim().toLowerCase() === lower);
+    if (exactName) return exactName;
+
+    if (compact.length >= 2) {
+      const compactName = allRows.find((r) => compactAlnum(r.name) === compact);
+      if (compactName) return compactName;
+    }
+
+    if (!lower.includes('@')) {
+      const byLocal = allRows.find((r) => {
+        const em = String(r.email || '').trim().toLowerCase();
+        if (!em.includes('@')) return false;
+        const local = em.split('@')[0];
+        return local === lower || (compact.length >= 2 && compactAlnum(local) === compact);
+      });
+      if (byLocal) return byLocal;
+    }
+    return null;
+  }
+
   getUserById(id) {
     return this.db.prepare('SELECT * FROM users WHERE id = ?').get(id);
   }
 
-  getUserByEmailAndEmpNo(email, employeeNumber) {
-    return this.db.prepare(
-      'SELECT * FROM users WHERE lower(email) = lower(?) AND lower(employee_number) = lower(?)'
-    ).get(String(email || '').trim(), String(employeeNumber || '').trim());
+  getUserByEmailAndEmpNo(identifierOrEmail, employeeNumber) {
+    const cleanIdent = String(identifierOrEmail || '').trim();
+    const cleanEmp = String(employeeNumber || '').trim();
+    if (!cleanIdent || !cleanEmp) return null;
+
+    const exactRow = this.db
+      .prepare('SELECT * FROM users WHERE lower(email) = lower(?) AND lower(employee_number) = lower(?)')
+      .get(cleanIdent, cleanEmp);
+    if (exactRow) return exactRow;
+
+    const allRows = this.db.prepare('SELECT * FROM users').all();
+    return (
+      allRows.find(
+        (r) =>
+          matchesUserIdentifier(r, cleanIdent) &&
+          employeeNumbersMatch(r.employee_number, cleanEmp)
+      ) || null
+    );
   }
 
   createSession(userId) {
@@ -572,10 +655,36 @@ export class OnboardingDatabase {
     return this.sanitizeUser(this.getUserById(id));
   }
 
-  activateNewEmployeePassword({ email, employeeNumber, password, phone, twoFactorEnabled = true }) {
-    const user = this.getUserByEmailAndEmpNo(email, employeeNumber);
+  upsertClaimedEmployeeFromToken(decoded) {
+    if (!decoded || decoded.t !== 'emp' || !decoded.email || !decoded.empNo || !decoded.name) {
+      return null;
+    }
+    const existing =
+      this.getUserByEmail(decoded.email) ||
+      this.getUserByEmailAndEmpNo(decoded.email, decoded.empNo);
+    if (existing) return existing;
+    try {
+      const created = this.createPreRegisteredEmployee({
+        name: String(decoded.name).trim(),
+        email: String(decoded.email).trim().toLowerCase(),
+        employeeNumber: String(decoded.empNo).trim(),
+        assignedMentorName: String(decoded.mentorName || 'Theresa Whalen').trim(),
+        assignedMentorEmail: String(decoded.mentorEmail || 'twhalen@prestonmotor.com').trim(),
+        location: String(decoded.loc || 'Preston Hyundai of Millsboro').trim(),
+        jobRole: String(decoded.role || 'Sales Consultant').trim(),
+        supervisorName: String(decoded.supName || 'Theresa Whalen').trim(),
+        phone: String(decoded.phone || '').trim()
+      });
+      return this.getUserById(created.id);
+    } catch {
+      return this.getUserByEmail(decoded.email);
+    }
+  }
+
+  activateNewEmployeePassword({ email, identifier, employeeNumber, password, phone, twoFactorEnabled = true }) {
+    const user = this.getUserByEmailAndEmpNo(identifier || email, employeeNumber);
     if (!user) {
-      throw new Error('No pre-registered employee matched that Email and Employee Number. Please check with your Admin.');
+      throw new Error('No pre-registered employee matched that Username/Email and Employee Number. Please check with your Admin.');
     }
     if (user.status === 'active' && user.password_hash) {
       throw new Error('This employee account has already been activated. Please sign in with your password.');

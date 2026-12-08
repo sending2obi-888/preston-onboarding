@@ -86,6 +86,13 @@ class OnboardingService extends ChangeNotifier {
   final List<Map<String, dynamic>> _localOutbox = [];
   String _pendingLocalOtp = '';
   String _pendingLocalUserId = '';
+  String pendingPostPasswordLoginIdentifier = '';
+  String pendingPostPasswordBanner = '';
+
+  void consumePendingPostPasswordLogin() {
+    pendingPostPasswordLoginIdentifier = '';
+    pendingPostPasswordBanner = '';
+  }
 
   static const List<String> prestonLocations = [
     'Preston Hyundai of Millsboro',
@@ -778,6 +785,25 @@ class OnboardingService extends ChangeNotifier {
     _token = _prefs?.getString('pag_auth_token') ?? '';
     _initLocalFallbackDb();
 
+    if (!kIsWeb) {
+      _filesChannel.setMethodCallHandler((call) async {
+        if (call.method == 'onDeepLink') {
+          final link = (call.arguments ?? '').toString();
+          if (link.isNotEmpty) {
+            await _handleIncomingDeepLink(link);
+          }
+        }
+        return null;
+      });
+      try {
+        final initLink =
+            await _filesChannel.invokeMethod<String>('getInitialDeepLink');
+        if (initLink != null && initLink.isNotEmpty) {
+          await _handleIncomingDeepLink(initLink);
+        }
+      } catch (_) {}
+    }
+
     // Probe backend connectivity
     await checkBackendReachability();
     if (_token.isNotEmpty) {
@@ -787,6 +813,105 @@ class OnboardingService extends ChangeNotifier {
     }
     _startLiveKbSyncTimer();
     isInitialized = true;
+    notifyListeners();
+  }
+
+  Future<bool> openExternalUrl(String url) async {
+    final trimmed = url.trim();
+    if (trimmed.isEmpty) return false;
+    if (kIsWeb) return false;
+    try {
+      final ok = await _filesChannel.invokeMethod<bool>(
+        'openExternalUrl',
+        {'url': trimmed},
+      );
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _handleIncomingDeepLink(String rawLink) async {
+    final uri = Uri.tryParse(rawLink);
+    if (uri == null) return;
+    final syncParam = uri.queryParameters['sync'] ?? '';
+    if (syncParam.isEmpty) return;
+
+    Map<String, dynamic>? decoded;
+    try {
+      final normalized = base64Url.normalize(syncParam);
+      final jsonStr = utf8.decode(base64Url.decode(normalized));
+      final parsed = jsonDecode(jsonStr);
+      if (parsed is Map) {
+        decoded = Map<String, dynamic>.from(parsed);
+      }
+    } catch (_) {
+      return;
+    }
+    if (decoded == null || decoded['t'] != 'pwd_ready') return;
+
+    final name = (decoded['name'] ?? '').toString().trim();
+    final email = (decoded['email'] ?? '').toString().trim().toLowerCase();
+    final empNo = (decoded['empNo'] ?? '').toString().trim();
+    final phone = (decoded['phone'] ?? '').toString().trim();
+    final pwHash = (decoded['pwHash'] ?? '').toString().trim();
+    if (email.isEmpty || empNo.isEmpty || pwHash.isEmpty) return;
+
+    final existingIdx = _localUsers.indexWhere(
+      (u) =>
+          (u['email'] ?? '').toString().trim().toLowerCase() == email ||
+          _employeeNumbersMatch(
+              (u['employeeNumber'] ?? '').toString(), empNo),
+    );
+    if (existingIdx >= 0) {
+      _localUsers[existingIdx]['passwordHash'] = pwHash;
+      _localUsers[existingIdx]['password'] = '';
+      if (phone.isNotEmpty) {
+        _localUsers[existingIdx]['phone'] = phone;
+      }
+      _localUsers[existingIdx]['status'] = 'active';
+    } else {
+      _localUsers.insert(0, {
+        'id': (decoded['id'] ?? 'u-${DateTime.now().millisecondsSinceEpoch}')
+            .toString(),
+        'name': name.isNotEmpty ? name : email,
+        'email': email,
+        'employeeNumber': empNo,
+        'password': '',
+        'passwordHash': pwHash,
+        'phone': phone,
+        'twoFactorEnabled': true,
+        'roleType': 'employee',
+        'jobRole': (decoded['role'] ?? 'Sales Consultant').toString(),
+        'location':
+            (decoded['loc'] ?? 'Preston Hyundai of Millsboro').toString(),
+        'startDate': '',
+        'soldCarsBefore': false,
+        'soldWhere': '',
+        'soldAtPrestonBefore': false,
+        'supervisorName': (decoded['supName'] ?? 'Theresa Whalen').toString(),
+        'assignedMentorName':
+            (decoded['mentorName'] ?? 'Theresa Whalen').toString(),
+        'assignedMentorEmail':
+            (decoded['mentorEmail'] ?? 'twhalen@prestonmotor.com').toString(),
+        'status': 'active',
+        'onboardingCompleted': false,
+        'systemAccess': <String, dynamic>{},
+        'certifications': <String>[],
+      });
+    }
+    _saveLocalState();
+
+    // Sign out any existing session so the app opens directly onto the Sign In screen
+    isGuestMode = false;
+    _token = '';
+    currentUser = null;
+    await _prefs?.remove('pag_auth_token');
+
+    final displayIdent = name.isNotEmpty ? name : email;
+    pendingPostPasswordLoginIdentifier = displayIdent;
+    pendingPostPasswordBanner =
+        'Password created for $displayIdent! Sign in below with your username ("$displayIdent") or email ("$email") and new password.';
     notifyListeners();
   }
 
@@ -1085,12 +1210,125 @@ class OnboardingService extends ChangeNotifier {
   }
 
   // =========================================================
-  // AUTH & 2FA & NEW EMPLOYEE ACTIVATION
+  // AUTH & 2FA & NEW EMPLOYEE PASSWORD EMAIL FLOW
   // =========================================================
-  Future<Map<String, dynamic>> login(String email, String password) async {
+  String _normalizeEmployeeNumber(String raw) {
+    var s = raw.trim().toLowerCase();
+    s = s.replaceFirst(RegExp(r'^(?:employee|emp)\b[\s.#:-]*'), '');
+    s = s.replaceFirst(RegExp(r'^(?:number|num|no|id)\b[\s.#:-]*'), '');
+    s = s.replaceFirst(RegExp(r'^[#:\s-]+'), '').replaceAll(RegExp(r'\s+'), '');
+    return s;
+  }
+
+  bool _employeeNumbersMatch(String a, String b) {
+    final na = _normalizeEmployeeNumber(a);
+    final nb = _normalizeEmployeeNumber(b);
+    if (na.isEmpty || nb.isEmpty) return false;
+    if (na == nb) return true;
+    final digitsOnly = RegExp(r'^\d+$');
+    if (digitsOnly.hasMatch(na) && digitsOnly.hasMatch(nb)) {
+      final sa = na.replaceFirst(RegExp(r'^0+'), '');
+      final sb = nb.replaceFirst(RegExp(r'^0+'), '');
+      return (sa.isEmpty ? '0' : sa) == (sb.isEmpty ? '0' : sb);
+    }
+    return false;
+  }
+
+  String _compactAlnum(String val) =>
+      val.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+
+  bool _matchesUserIdentifier(Map<String, dynamic> u, String rawIdentifier) {
+    final ident = rawIdentifier.trim().toLowerCase();
+    if (ident.isEmpty) return false;
+    final email = (u['email'] ?? '').toString().trim().toLowerCase();
+    final name = (u['name'] ?? '').toString().trim().toLowerCase();
+    if (email == ident || name == ident) return true;
+    final identCompact = _compactAlnum(ident);
+    if (identCompact.length >= 2 && _compactAlnum(name) == identCompact) {
+      return true;
+    }
+    if (!ident.contains('@') && email.contains('@')) {
+      final local = email.split('@').first;
+      if (local == ident) return true;
+      if (identCompact.length >= 2 && _compactAlnum(local) == identCompact) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  Map<String, dynamic>? _findLocalUserByIdentifier(String rawIdentifier) {
+    final clean = rawIdentifier.trim();
+    if (clean.isEmpty) return null;
+    final lower = clean.toLowerCase();
+    final compact = _compactAlnum(clean);
+
+    for (final u in _localUsers) {
+      if ((u['email'] ?? '').toString().trim().toLowerCase() == lower) return u;
+    }
+    for (final u in _localUsers) {
+      if ((u['name'] ?? '').toString().trim().toLowerCase() == lower) return u;
+    }
+    if (compact.length >= 2) {
+      for (final u in _localUsers) {
+        if (_compactAlnum((u['name'] ?? '').toString()) == compact) return u;
+      }
+    }
+    if (!lower.contains('@')) {
+      for (final u in _localUsers) {
+        final em = (u['email'] ?? '').toString().trim().toLowerCase();
+        if (!em.contains('@')) continue;
+        final local = em.split('@').first;
+        if (local == lower ||
+            (compact.length >= 2 && _compactAlnum(local) == compact)) {
+          return u;
+        }
+      }
+    }
+    return null;
+  }
+
+  Map<String, dynamic>? _findLocalUserByIdentifierAndEmpNo(
+      String rawIdentifier, String rawEmpNo) {
+    final cleanIdent = rawIdentifier.trim();
+    final cleanEmp = rawEmpNo.trim();
+    if (cleanIdent.isEmpty || cleanEmp.isEmpty) return null;
+
+    for (final u in _localUsers) {
+      if (_matchesUserIdentifier(u, cleanIdent) &&
+          _employeeNumbersMatch(
+              (u['employeeNumber'] ?? '').toString(), cleanEmp)) {
+        return u;
+      }
+    }
+    return null;
+  }
+
+  Future<bool> _verifySha256PasswordHash(
+      String password, String storedHash) async {
+    if (!storedHash.startsWith('sha256:')) return false;
+    final parts = storedHash.split(':');
+    if (parts.length != 3) return false;
+    final salt = parts[1];
+    final expected = parts[2].toLowerCase();
+    if (kIsWeb) return false;
+    try {
+      final actual = await _filesChannel.invokeMethod<String>(
+        'sha256Hex',
+        {'input': '$salt:$password'},
+      );
+      return (actual ?? '').toLowerCase() == expected;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<Map<String, dynamic>> login(String identifier, String password) async {
+    final cleanIdent = identifier.trim();
     if (await checkBackendReachability()) {
       final res = await _apiCall('/api/auth/login', method: 'POST', body: {
-        'email': email,
+        'identifier': cleanIdent,
+        'email': cleanIdent,
         'password': password,
       });
       if (res['requires2fa'] != true && res['token'] != null) {
@@ -1100,16 +1338,26 @@ class OnboardingService extends ChangeNotifier {
     }
 
     // Standalone Android local fallback
-    final match = _localUsers.where(
-      (u) => (u['email'] as String).toLowerCase() == email.trim().toLowerCase(),
-    );
-    if (match.isEmpty) throw Exception('Invalid email or password.');
-    final u = match.first;
-    if (u['status'] == 'pending_claim' || (u['password'] as String).isEmpty) {
+    final u = _findLocalUserByIdentifier(cleanIdent);
+    if (u == null) throw Exception('Invalid username/email or password.');
+
+    final plainPw = (u['password'] ?? '').toString();
+    final pwHash = (u['passwordHash'] ?? '').toString();
+    if (u['status'] == 'pending_claim' || (plainPw.isEmpty && pwHash.isEmpty)) {
       throw Exception(
-          'Account not activated yet. Select "I am a New Employee" and enter your Email + Employee Number.');
+          'Your account has not created a password yet. Select "New Employee" and enter your Username (or Email) + Employee Number to receive your password setup email.');
     }
-    if (u['password'] != password) throw Exception('Invalid email or password.');
+
+    var pwMatches = false;
+    if (pwHash.isNotEmpty) {
+      pwMatches = await _verifySha256PasswordHash(password, pwHash);
+    }
+    if (!pwMatches && plainPw.isNotEmpty) {
+      pwMatches = plainPw == password;
+    }
+    if (!pwMatches) {
+      throw Exception('Invalid username/email or password.');
+    }
 
     _pendingLocalOtp = (100000 + Random().nextInt(899999)).toString();
     _pendingLocalUserId = u['id'] as String;
@@ -1159,9 +1407,11 @@ class OnboardingService extends ChangeNotifier {
       throw Exception('No account was found matching that email address.');
     }
     final u = match.first;
-    if (u['status'] == 'pending_claim' || (u['password'] as String).isEmpty) {
+    final plainPw = (u['password'] ?? '').toString();
+    final pwHash = (u['passwordHash'] ?? '').toString();
+    if (u['status'] == 'pending_claim' || (plainPw.isEmpty && pwHash.isEmpty)) {
       throw Exception(
-        'This new employee account has not set an initial password yet. Select "New Employee" and enter your Email + Employee Number.',
+        'This new employee account has not set an initial password yet. Select "New Employee" and enter your Username (or Email) + Employee Number.',
       );
     }
 
@@ -1215,34 +1465,130 @@ class OnboardingService extends ChangeNotifier {
     final idx = _localUsers.indexWhere((u) => u['id'] == _pendingLocalUserId);
     if (idx < 0) throw Exception('Account not found.');
     _localUsers[idx]['password'] = newPassword;
+    _localUsers[idx]['passwordHash'] = '';
     _saveLocalState();
     await _setSessionToken('local-session:$_pendingLocalUserId');
   }
 
-  Future<Map<String, dynamic>> verifyNewEmployee(
-      String email, String empNo) async {
+  Future<Map<String, dynamic>> requestNewHirePasswordEmail(
+      String identifier, String empNo) async {
+    final cleanIdent = identifier.trim();
+    final cleanEmpNo = empNo.trim();
+    final webAppUrl = effectiveWebAppUrl;
+
     if (await checkBackendReachability()) {
       final res =
           await _apiCall('/api/auth/new-employee/verify', method: 'POST', body: {
-        'email': email,
-        'employeeNumber': empNo,
+        'identifier': cleanIdent,
+        'email': cleanIdent,
+        'employeeNumber': cleanEmpNo,
+        'webAppUrl': webAppUrl,
+        'source': 'mobile',
+        'sendPasswordEmail': true,
       });
-      return Map<String, dynamic>.from(res['matchedEmployee'] as Map);
+      return res;
     }
 
-    final match = _localUsers.where((u) =>
-        (u['email'] as String).toLowerCase() == email.trim().toLowerCase() &&
-        (u['employeeNumber'] as String).toLowerCase() ==
-            empNo.trim().toLowerCase());
-    if (match.isEmpty) {
+    final u = _findLocalUserByIdentifierAndEmpNo(cleanIdent, cleanEmpNo);
+    if (u == null) {
       throw Exception(
-          'No pre-registered employee matched that Email and Employee Number.');
+          'No pre-registered employee record matched that Username/Email and Employee Number. Please confirm your details with an Admin.');
     }
-    if (match.first['status'] == 'active' &&
-        (match.first['password'] as String).isNotEmpty) {
-      throw Exception('Account already activated. Please sign in.');
+    final plainPw = (u['password'] ?? '').toString();
+    final pwHash = (u['passwordHash'] ?? '').toString();
+    if (u['status'] == 'active' && (plainPw.isNotEmpty || pwHash.isNotEmpty)) {
+      throw Exception(
+          'This employee account has already created a password. Please sign in using your username or email and password.');
     }
-    return match.first;
+
+    final empName = (u['name'] ?? '').toString();
+    final empEmail = (u['email'] ?? '').toString().trim().toLowerCase();
+    final storedEmpNo = (u['employeeNumber'] ?? '').toString().trim();
+    final empPhone = (u['phone'] ?? '').toString().trim();
+    final empLocation =
+        (u['location'] ?? 'Preston Hyundai of Millsboro').toString();
+    final empRole = (u['jobRole'] ?? 'Sales Consultant').toString();
+    final mentorName =
+        (u['assignedMentorName'] ?? 'Theresa Whalen').toString();
+    final mentorEmail =
+        (u['assignedMentorEmail'] ?? 'twhalen@prestonmotor.com').toString();
+    final supName = (u['supervisorName'] ?? 'Theresa Whalen').toString();
+
+    final pwToken =
+        'pw${DateTime.now().millisecondsSinceEpoch}${1000 + Random().nextInt(8999)}';
+    final claimToken = base64UrlEncode(utf8.encode(jsonEncode({
+      't': 'emp',
+      'id': (u['id'] ?? '').toString(),
+      'name': empName,
+      'email': empEmail,
+      'empNo': storedEmpNo,
+      'phone': empPhone,
+      'loc': empLocation,
+      'role': empRole,
+      'mentorName': mentorName,
+      'mentorEmail': mentorEmail,
+      'supName': supName,
+      'pwToken': pwToken,
+    }))).replaceAll('=', '');
+
+    final passwordSetupUrl =
+        '$webAppUrl/?createPassword=1&source=mobile&email=${Uri.encodeComponent(empEmail)}&empNo=${Uri.encodeComponent(storedEmpNo)}&pwToken=${Uri.encodeComponent(pwToken)}&claim=${Uri.encodeComponent(claimToken)}';
+
+    final emailSubject =
+        'Create Your Preston Automotive Onboarding Password (Employee #$storedEmpNo)';
+    final emailBody = 'Hello $empName,\n\n'
+        'We verified your first-time New Hire login request for $empLocation ($empRole).\n\n'
+        'Click the secure link below to create your new password in your browser:\n'
+        '$passwordSetupUrl\n\n'
+        '• Username: $empName\n'
+        '• Registered Email: $empEmail\n'
+        '• Employee Number: #$storedEmpNo\n\n'
+        'As soon as you finish creating your password in the browser, the page will automatically direct you back to the Preston Onboarding mobile app so you can sign in with your new credentials!\n\n'
+        '— Preston Automotive Group People & AI Operations';
+
+    final mailtoUrl =
+        'mailto:${Uri.encodeComponent(empEmail)}?subject=${Uri.encodeComponent(emailSubject)}&body=${Uri.encodeComponent(emailBody)}';
+
+    _localOutbox.insert(0, {
+      'id': 'out-${DateTime.now().millisecondsSinceEpoch}',
+      'channel': 'email',
+      'recipient': empEmail,
+      'subject': emailSubject,
+      'body': emailBody,
+      'category': 'new_hire_password_setup',
+      'deliveryStatus': 'logged_outbox',
+      'createdAt': DateTime.now().toIso8601String(),
+    });
+    _saveLocalState();
+    notifyListeners();
+
+    return {
+      'ok': true,
+      'passwordEmailSent': true,
+      'emailDeliveryStatus': 'logged_outbox',
+      'email': empEmail,
+      'webAppUrl': webAppUrl,
+      'passwordSetupUrl': passwordSetupUrl,
+      'mailtoUrl': mailtoUrl,
+      'emailSubject': emailSubject,
+      'emailBody': emailBody,
+      'matchedEmployee': {
+        'name': empName,
+        'email': empEmail,
+        'employeeNumber': storedEmpNo,
+        'location': empLocation,
+        'jobRole': empRole,
+        'supervisorName': supName,
+        'assignedMentorName': mentorName,
+        'phone': empPhone,
+      },
+    };
+  }
+
+  Future<Map<String, dynamic>> verifyNewEmployee(
+      String identifier, String empNo) async {
+    final res = await requestNewHirePasswordEmail(identifier, empNo);
+    return Map<String, dynamic>.from(res['matchedEmployee'] as Map);
   }
 
   Future<Map<String, dynamic>> activateNewEmployee({
@@ -1255,6 +1601,7 @@ class OnboardingService extends ChangeNotifier {
       return await _apiCall('/api/auth/new-employee/activate',
           method: 'POST',
           body: {
+            'identifier': email,
             'email': email,
             'employeeNumber': employeeNumber,
             'password': password,
@@ -1263,16 +1610,17 @@ class OnboardingService extends ChangeNotifier {
           });
     }
 
-    final idx = _localUsers.indexWhere((u) =>
-        (u['email'] as String).toLowerCase() == email.trim().toLowerCase());
-    if (idx < 0) throw Exception('Employee not found.');
-    _localUsers[idx]['password'] = password;
-    _localUsers[idx]['phone'] = phone;
-    _localUsers[idx]['status'] = 'active';
+    final u = _findLocalUserByIdentifierAndEmpNo(email, employeeNumber) ??
+        _findLocalUserByIdentifier(email);
+    if (u == null) throw Exception('Employee not found.');
+    u['password'] = password;
+    u['passwordHash'] = '';
+    u['phone'] = phone;
+    u['status'] = 'active';
     _saveLocalState();
 
     _pendingLocalOtp = (100000 + Random().nextInt(899999)).toString();
-    _pendingLocalUserId = _localUsers[idx]['id'] as String;
+    _pendingLocalUserId = u['id'] as String;
     return {
       'requires2fa': true,
       'challengeId': 'local-challenge',

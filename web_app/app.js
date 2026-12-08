@@ -1,9 +1,19 @@
-// Preston Automotive Onboarding — Responsive Web App Controller (Vanilla ES Module)
+// Preston Automotive Onboarding — Responsive Web App Controller (Dual-Mode: Live Server + GitHub Pages Standalone)
+import {
+  standaloneApiRequest,
+  importUrlClaimFromSearch,
+  buildStandaloneAnalyticsCsv,
+  exportStandaloneWorkspaceJson,
+  importStandaloneWorkspaceJson,
+  resetStandaloneWorkspace
+} from './engine/standalone_api.mjs';
 
 const state = {
   token: localStorage.getItem('pag_onboarding_token') || '',
+  apiMode: '', // 'server' | 'standalone'
+  backendApiBase: (localStorage.getItem('pag_backend_api_url') || '').trim().replace(/\/+$/, ''),
   user: null,
-  meta: { locations: [], roles: [], careerPaths: {}, modules: [], scenarios: [] },
+  meta: { locations: [], roles: [], careerPaths: {}, modules: [], scenarios: [], needsAdminSetup: false },
   articles: [],
   myPendingKbSubmissions: [],
   pendingKbApprovalCount: 0,
@@ -34,6 +44,47 @@ const state = {
   rpCompleted: false,
   rpEvaluation: null
 };
+
+function getWebAppBaseUrl() {
+  return new URL('./', window.location.href).href.replace(/\/+$/, '');
+}
+
+let apiModeDetectPromise = null;
+
+async function ensureApiModeDetected() {
+  if (state.apiMode) return state.apiMode;
+  if (apiModeDetectPromise) return apiModeDetectPromise;
+
+  apiModeDetectPromise = (async () => {
+    const customBase = state.backendApiBase;
+    const isGitHubPagesHost = /\.github\.io$/i.test(window.location.hostname);
+
+    if (customBase || !isGitHubPagesHost) {
+      const healthUrl = customBase ? `${customBase}/api/health` : './api/health';
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 1800);
+        const resp = await fetch(healthUrl, { signal: ctrl.signal, cache: 'no-store' });
+        clearTimeout(timer);
+        if (resp.ok) {
+          const json = await resp.json().catch(() => null);
+          if (json && json.ok) {
+            state.apiMode = 'server';
+            return 'server';
+          }
+        }
+      } catch {
+        // Fall through to full GitHub Pages standalone browser engine
+      }
+    }
+
+    state.apiMode = 'standalone';
+    await importUrlClaimFromSearch(window.location.search);
+    return 'standalone';
+  })();
+
+  return apiModeDetectPromise;
+}
 
 function escapeHtml(val) {
   return String(val ?? '')
@@ -86,9 +137,17 @@ function showToast(message) {
 }
 
 async function api(path, options = {}) {
+  const mode = await ensureApiModeDetected();
+  if (mode === 'standalone') {
+    return standaloneApiRequest(path, options, state.token);
+  }
+
   const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
   if (state.token) headers.Authorization = `Bearer ${state.token}`;
-  const resp = await fetch(path, { ...options, headers });
+  const targetUrl = state.backendApiBase
+    ? `${state.backendApiBase}${path}`
+    : `.${path}`;
+  const resp = await fetch(targetUrl, { ...options, headers });
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
     throw new Error(data.error || `Request failed (${resp.status})`);
@@ -154,6 +213,8 @@ function switchAuthTab(mode) {
   document.querySelectorAll('.auth-tab').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.mode === mode || (mode.startsWith('forgot-') && btn.dataset.mode === 'login'));
   });
+  const bootForm = document.getElementById('form-admin-bootstrap');
+  if (bootForm) bootForm.classList.toggle('hidden', mode !== 'admin-setup');
   document.getElementById('form-login').classList.toggle('hidden', mode !== 'login');
   document.getElementById('form-forgot-request').classList.toggle('hidden', mode !== 'forgot-request');
   document.getElementById('form-forgot-confirm').classList.toggle('hidden', mode !== 'forgot-confirm');
@@ -165,6 +226,8 @@ function switchAuthTab(mode) {
 
 function show2faPrompt({ challengeId, maskedPhone, outboxVerificationCode }) {
   state.pendingChallengeId = challengeId;
+  const bootForm = document.getElementById('form-admin-bootstrap');
+  if (bootForm) bootForm.classList.add('hidden');
   document.getElementById('form-login').classList.add('hidden');
   document.getElementById('form-forgot-request').classList.add('hidden');
   document.getElementById('form-forgot-confirm').classList.add('hidden');
@@ -200,11 +263,17 @@ async function enterAuthenticatedSession(token) {
 }
 
 async function bootstrapSession() {
+  await ensureApiModeDetected();
   try {
     const meta = await api('/api/meta');
     state.meta = meta;
     populateSetupDropdowns();
   } catch {}
+
+  const adminSetupTab = document.getElementById('tab-auth-admin-setup');
+  if (adminSetupTab) {
+    adminSetupTab.classList.toggle('hidden', !state.meta?.needsAdminSetup);
+  }
 
   if (!state.token) {
     showAuthScreen();
@@ -259,6 +328,11 @@ function showAuthScreen() {
   document.getElementById('setup-wizard-screen').classList.add('hidden');
   document.getElementById('app-workspace').classList.add('hidden');
 
+  const adminSetupTab = document.getElementById('tab-auth-admin-setup');
+  if (adminSetupTab) {
+    adminSetupTab.classList.toggle('hidden', !state.meta?.needsAdminSetup);
+  }
+
   const params = new URLSearchParams(window.location.search);
   const inviteCode = params.get('adminInvite');
   const inviteEmail = params.get('email');
@@ -271,6 +345,10 @@ function showAuthScreen() {
     switchAuthTab('new-employee');
     if (inviteEmail) document.getElementById('claim-email').value = inviteEmail;
     if (empNoParam) document.getElementById('claim-emp-no').value = empNoParam;
+  } else if (state.meta?.needsAdminSetup) {
+    switchAuthTab('admin-setup');
+  } else {
+    switchAuthTab('login');
   }
 }
 
@@ -1990,16 +2068,30 @@ function renderAnalyticsView(stage) {
   `;
 
   document.getElementById('btn-export-csv').onclick = async () => {
-    const resp = await fetch('/api/analytics/export.csv', {
-      headers: { Authorization: `Bearer ${state.token}` }
-    });
-    const blob = await resp.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'preston_workforce_analytics.csv';
-    a.click();
-    URL.revokeObjectURL(url);
+    try {
+      let blob;
+      if (state.apiMode === 'standalone') {
+        const csvText = await buildStandaloneAnalyticsCsv(state.token);
+        blob = new Blob([csvText], { type: 'text/csv;charset=utf-8' });
+      } else {
+        const targetUrl = state.backendApiBase
+          ? `${state.backendApiBase}/api/analytics/export.csv`
+          : './api/analytics/export.csv';
+        const resp = await fetch(targetUrl, {
+          headers: { Authorization: `Bearer ${state.token}` }
+        });
+        blob = await resp.blob();
+      }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'preston_workforce_analytics.csv';
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('Downloaded preston_workforce_analytics.csv');
+    } catch (err) {
+      showToast(err.message);
+    }
   };
 
   document.getElementById('btn-open-csv-import').onclick = () => {
@@ -2234,17 +2326,38 @@ function renderAdminView(stage) {
             </div>
             <div class="form-row-2">
               <div class="form-group"><label>Twilio From Phone</label><input type="tel" id="gw-tw-from" value="${escapeHtml(adm.gatewaySettings.twilioFromNumber)}" placeholder="+13025550100" /></div>
-              <div class="form-group"><label>Resend Email API Key (Optional)</label><input type="password" id="gw-resend" placeholder="re_xxxxxxxxxxxx" /></div>
+              <div class="form-group"><label>Resend Email API Key / Webhook (Optional)</label><input type="password" id="gw-resend" placeholder="re_xxxxxxxxxxxx" /></div>
+            </div>
+            <div class="form-row-2">
+              <div class="form-group"><label>Email Webhook URL (Optional — CORS-friendly)</label><input type="url" id="gw-email-webhook" placeholder="https://hooks.example.com/email" /></div>
+              <div class="form-group"><label>Public Web App URL</label><input type="url" id="gw-public-url" value="${escapeHtml(adm.gatewaySettings.publicWebAppUrl || getWebAppBaseUrl())}" /></div>
             </div>
             <div class="form-group"><label>Google Gemini API Key (Optional — upgrades NL Q&amp;A &amp; Role-Play to gemini-2.5-flash)</label><input type="password" id="gw-gemini" placeholder="AIzaSy..." /></div>
             <button type="submit" class="btn btn-primary btn-sm">Save Gateway Credentials</button>
+          </form>
+
+          <hr style="margin:1.25rem 0; border:none; border-top:1px solid var(--border-subtle);" />
+          <h3>Hosting Mode &amp; Workspace Portability</h3>
+          <p style="font-size:0.82rem; color:var(--text-secondary); margin:0.3rem 0 0.75rem 0;">
+            Active Engine: <strong>${state.apiMode === 'standalone' ? 'GitHub Pages Standalone Engine (Browser Storage)' : 'Connected Live Node.js Backend Server'}</strong>
+          </p>
+          <div style="display:flex; gap:0.5rem; flex-wrap:wrap; margin-bottom:0.85rem;">
+            <button type="button" id="btn-export-workspace-json" class="btn btn-secondary btn-sm">Export Workspace JSON</button>
+            <button type="button" id="btn-import-workspace-json" class="btn btn-secondary btn-sm">Import Workspace JSON</button>
+          </div>
+          <form id="form-connect-backend-url" style="display:flex; gap:0.5rem; align-items:flex-end; flex-wrap:wrap;">
+            <div class="form-group" style="margin:0; flex:1; min-width:210px;">
+              <label>Optional Remote Backend API URL (Leave blank for GitHub Standalone)</label>
+              <input type="url" id="custom-backend-url-input" value="${escapeHtml(state.backendApiBase)}" placeholder="https://api.prestonmotor.com" />
+            </div>
+            <button type="submit" class="btn btn-secondary btn-sm">Apply API Endpoint</button>
           </form>
         </section>
 
         <section class="surface-card">
           <h2>Communications Outbox Log (2FA SMS, Invites &amp; Welcome Packets)</h2>
-          <div style="max-height:460px; overflow-y:auto; display:flex; flex-direction:column; gap:0.65rem;">
-            ${adm.outbox.map((m) => `
+          <div style="max-height:540px; overflow-y:auto; display:flex; flex-direction:column; gap:0.65rem;">
+            ${adm.outbox.length === 0 ? '<p style="color:var(--text-muted); font-size:0.85rem;">No outbox messages recorded yet.</p>' : adm.outbox.map((m) => `
               <div style="padding:0.8rem; border:1px solid var(--border-subtle); border-radius:8px; font-size:0.82rem;">
                 <div style="display:flex; justify-content:space-between;">
                   <strong>[${escapeHtml(m.channel.toUpperCase())}] To: ${escapeHtml(m.recipient)}</strong>
@@ -2283,6 +2396,7 @@ function renderAdminView(stage) {
       try {
         const selectedMentorId = document.getElementById('au-mentor-id').value;
         const selectedMentor = mentorCandidates.find((m) => m.id === selectedMentorId) || mentorCandidates[0];
+        const baseWebUrl = getWebAppBaseUrl();
         const res = await api('/api/admin/users', {
           method: 'POST',
           body: JSON.stringify({
@@ -2296,7 +2410,7 @@ function renderAdminView(stage) {
             location: document.getElementById('au-location').value,
             jobRole: document.getElementById('au-role').value,
             supervisorName: document.getElementById('au-sup').value,
-            webAppUrl: window.location.origin
+            webAppUrl: baseWebUrl
           })
         });
         state.adminOverview.users = res.users;
@@ -2305,11 +2419,24 @@ function renderAdminView(stage) {
         renderAdminView(stage);
         const regCallout = document.getElementById('latest-reg-email-callout');
         if (regCallout) {
+          const finalLink = res.activationUrl || res.webAppUrl || baseWebUrl;
+          const fallbackMailto = res.mailtoUrl || `mailto:${encodeURIComponent(res.user.email)}?subject=${encodeURIComponent(`Welcome to Preston Automotive Group! Your Onboarding Web App Link & Employee #${res.user.employeeNumber}`)}&body=${encodeURIComponent(`Hello ${res.user.name},\n\nActivate your Preston Automotive Onboarding account here:\n${finalLink}\n\n• Registered Email: ${res.user.email}\n• Employee Number: ${res.user.employeeNumber}\n• Assigned Mentor: ${res.user.assignedMentorName}`)}`;
           regCallout.innerHTML =
-            `<strong>Registration Email Sent to ${escapeHtml(res.user.email)}!</strong><br/>` +
+            `<strong>Registration Email Prepared &amp; Logged for ${escapeHtml(res.user.email)}!</strong><br/>` +
             `Employee Number: <code class="mono-text">#${escapeHtml(res.user.employeeNumber)}</code><br/>` +
-            `Web App Link: <code class="mono-text" style="word-break:break-all;">${escapeHtml(res.activationUrl || res.webAppUrl || window.location.origin)}</code>`;
+            `Web App Activation Link: <code class="mono-text" style="word-break:break-all;">${escapeHtml(finalLink)}</code>` +
+            `<div style="display:flex; gap:0.5rem; flex-wrap:wrap; margin-top:0.65rem;">` +
+            `<button type="button" id="btn-copy-reg-link" class="btn btn-secondary btn-sm">Copy Activation Link</button>` +
+            `<a href="${escapeHtml(fallbackMailto)}" class="btn btn-primary btn-sm" style="text-decoration:none;">Send via Email App</a>` +
+            `</div>`;
           regCallout.classList.remove('hidden');
+          const copyBtn = document.getElementById('btn-copy-reg-link');
+          if (copyBtn) {
+            copyBtn.onclick = async () => {
+              await navigator.clipboard?.writeText(finalLink).catch(() => {});
+              showToast('Copied employee activation link to clipboard!');
+            };
+          }
         }
         showToast(`Emailed Web App link & Employee #${res.user.employeeNumber} to ${res.user.email}!`);
       } catch (err) {
@@ -2325,14 +2452,32 @@ function renderAdminView(stage) {
       try {
         const res = await api('/api/admin/invites', {
           method: 'POST',
-          body: JSON.stringify({ email: document.getElementById('inv-admin-email').value })
+          body: JSON.stringify({
+            email: document.getElementById('inv-admin-email').value,
+            webAppUrl: getWebAppBaseUrl()
+          })
         });
         state.adminOverview.invites = res.invites;
         state.adminOverview.outbox = res.outbox;
         renderAdminView(stage);
         const callout = document.getElementById('latest-invite-callout');
-        callout.innerHTML = `<strong>Admin Invite Sent to ${escapeHtml(res.invite.email)}!</strong><br/>Invite Code: <code class="mono-text">${escapeHtml(res.invite.inviteToken)}</code><br/>Activation Link: <code class="mono-text" style="word-break:break-all;">${escapeHtml(res.inviteUrl)}</code>`;
+        const invMailto = res.mailtoUrl || `mailto:${encodeURIComponent(res.invite.email)}?subject=${encodeURIComponent('Preston Automotive Onboarding: Admin Account Invitation')}&body=${encodeURIComponent(`Invite Code: ${res.invite.inviteToken}\nActivation Link: ${res.inviteUrl}`)}`;
+        callout.innerHTML =
+          `<strong>Admin Invite Prepared for ${escapeHtml(res.invite.email)}!</strong><br/>` +
+          `Invite Code: <code class="mono-text">${escapeHtml(res.invite.inviteToken)}</code><br/>` +
+          `Activation Link: <code class="mono-text" style="word-break:break-all;">${escapeHtml(res.inviteUrl)}</code>` +
+          `<div style="display:flex; gap:0.5rem; flex-wrap:wrap; margin-top:0.65rem;">` +
+          `<button type="button" id="btn-copy-inv-link" class="btn btn-secondary btn-sm">Copy Invite Link</button>` +
+          `<a href="${escapeHtml(invMailto)}" class="btn btn-primary btn-sm" style="text-decoration:none;">Send via Email App</a>` +
+          `</div>`;
         callout.classList.remove('hidden');
+        const copyInv = document.getElementById('btn-copy-inv-link');
+        if (copyInv) {
+          copyInv.onclick = async () => {
+            await navigator.clipboard?.writeText(res.inviteUrl).catch(() => {});
+            showToast('Copied Admin Invite link to clipboard!');
+          };
+        }
       } catch (err) {
         showToast(err.message);
       }
@@ -2519,14 +2664,77 @@ function renderAdminView(stage) {
       const tok = document.getElementById('gw-tw-tok').value.trim();
       const from = document.getElementById('gw-tw-from').value.trim();
       const resend = document.getElementById('gw-resend').value.trim();
+      const webhook = document.getElementById('gw-email-webhook')?.value.trim() || '';
+      const pubUrl = document.getElementById('gw-public-url')?.value.trim() || '';
       const gem = document.getElementById('gw-gemini').value.trim();
       if (sid) payload.twilio_account_sid = sid;
       if (tok) payload.twilio_auth_token = tok;
       if (from) payload.twilio_from_number = from;
       if (resend) payload.resend_api_key = resend;
+      if (webhook) payload.email_webhook_url = webhook;
+      if (pubUrl) payload.public_web_app_url = pubUrl;
       if (gem) payload.gemini_api_key = gem;
       await api('/api/admin/settings', { method: 'POST', body: JSON.stringify(payload) });
       showToast('Gateway settings saved!');
+    };
+  }
+
+  const exportWsBtn = document.getElementById('btn-export-workspace-json');
+  if (exportWsBtn) {
+    exportWsBtn.onclick = async () => {
+      const jsonText = await exportStandaloneWorkspaceJson();
+      const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `preston_onboarding_workspace_${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('Downloaded Workspace JSON backup!');
+    };
+  }
+
+  const importWsBtn = document.getElementById('btn-import-workspace-json');
+  if (importWsBtn) {
+    importWsBtn.onclick = () => {
+      openModal('Import Preston Onboarding Workspace JSON', `
+        <p style="font-size:0.86rem; color:var(--text-secondary);">Paste an exported <code class="mono-text">.json</code> workspace backup to restore users, KB entries, check-ins, and outbox logs in this browser.</p>
+        <form id="form-import-ws-json">
+          <div class="form-group">
+            <textarea id="ws-import-textarea" rows="7" class="mono-input" required placeholder="{ &quot;version&quot;: 1, &quot;users&quot;: [...] }"></textarea>
+          </div>
+          <button type="submit" class="btn btn-primary">Restore Workspace Data</button>
+        </form>
+      `);
+      document.getElementById('form-import-ws-json').onsubmit = async (ev) => {
+        ev.preventDefault();
+        try {
+          await importStandaloneWorkspaceJson(document.getElementById('ws-import-textarea').value);
+          closeModal();
+          showToast('Workspace restored! Reloading session...');
+          await bootstrapSession();
+        } catch (err) {
+          showToast(err.message);
+        }
+      };
+    };
+  }
+
+  const backendConnectForm = document.getElementById('form-connect-backend-url');
+  if (backendConnectForm) {
+    backendConnectForm.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const val = (document.getElementById('custom-backend-url-input').value || '').trim().replace(/\/+$/, '');
+      if (val) {
+        localStorage.setItem('pag_backend_api_url', val);
+      } else {
+        localStorage.removeItem('pag_backend_api_url');
+      }
+      state.backendApiBase = val;
+      state.apiMode = '';
+      apiModeDetectPromise = null;
+      showToast(val ? `Connecting to backend ${val}...` : 'Using GitHub Pages Standalone Engine.');
+      await bootstrapSession();
     };
   }
 }
@@ -2539,6 +2747,37 @@ document.addEventListener('DOMContentLoaded', () => {
   document.querySelectorAll('.auth-tab').forEach((btn) => {
     btn.onclick = () => switchAuthTab(btn.dataset.mode);
   });
+
+  // First-Time Admin Workspace Setup (GitHub Pages Zero-Secret Bootstrap)
+  const bootAdminForm = document.getElementById('form-admin-bootstrap');
+  if (bootAdminForm) {
+    bootAdminForm.onsubmit = async (e) => {
+      e.preventDefault();
+      setAuthError('');
+      const pw = document.getElementById('boot-admin-password').value;
+      const pw2 = document.getElementById('boot-admin-confirm').value;
+      if (pw !== pw2) {
+        setAuthError('Passwords do not match.');
+        return;
+      }
+      try {
+        const res = await api('/api/auth/bootstrap-admin', {
+          method: 'POST',
+          body: JSON.stringify({
+            name: document.getElementById('boot-admin-name').value,
+            employeeNumber: document.getElementById('boot-admin-empno').value,
+            email: document.getElementById('boot-admin-email').value,
+            phone: document.getElementById('boot-admin-phone').value,
+            password: pw
+          })
+        });
+        showToast('Administrator workspace initialized!');
+        await enterAuthenticatedSession(res.token);
+      } catch (err) {
+        setAuthError(err.message);
+      }
+    };
+  }
 
   // Sign-In Form
   document.getElementById('form-login').onsubmit = async (e) => {

@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Preston Automotive Onboarding — Knowledge Base, Coaching &amp; Workforce Platform</title>
   <meta name="description" content="Preston Automotive Group employee onboarding hub with natural-language knowledge base answers, AI role-play sales simulations, manager check-in automation, career pathing, and predictive retention analytics." />
-  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
-  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="manifest" href="./manifest.json" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
@@ -22,7 +22,7 @@
     <div class="auth-layout">
       <aside class="auth-brand-panel">
         <div class="brand-lockup">
-          <img src="/icon.svg" alt="Preston Automotive Logo" class="brand-mark" />
+          <img src="./icon.svg" alt="Preston Automotive Logo" class="brand-mark" />
           <div>
             <span class="brand-kicker">Preston Automotive Group</span>
             <strong class="brand-name">Onboarding &amp; Coaching Hub</strong>
@@ -72,9 +72,46 @@
             <button type="button" id="tab-auth-login" class="auth-tab active" data-mode="login">Sign In</button>
             <button type="button" id="tab-auth-new-emp" class="auth-tab" data-mode="new-employee">I am a New Employee</button>
             <button type="button" id="tab-auth-admin-invite" class="auth-tab" data-mode="admin-invite">Admin Invite</button>
+            <button type="button" id="tab-auth-admin-setup" class="auth-tab hidden" data-mode="admin-setup">First-Time Admin</button>
           </div>
 
           <div id="auth-error-banner" class="alert-banner alert-error hidden" role="alert"></div>
+
+          <!-- MODE 0: FIRST-TIME ADMIN WORKSPACE SETUP (GITHUB PAGES STANDALONE) -->
+          <form id="form-admin-bootstrap" class="auth-form hidden">
+            <p class="form-helper-note">Initialize your Administrator credentials for this browser workspace. Your password is encrypted locally via Web Crypto SHA-256—no secrets are ever stored in Git.</p>
+            <div class="form-row-2">
+              <div class="form-group">
+                <label for="boot-admin-name">Administrator Name *</label>
+                <input type="text" id="boot-admin-name" required placeholder="e.g. Obi Onyeador" />
+              </div>
+              <div class="form-group">
+                <label for="boot-admin-empno">Employee Number *</label>
+                <input type="text" id="boot-admin-empno" required value="8886" placeholder="e.g. 8886" />
+              </div>
+            </div>
+            <div class="form-row-2">
+              <div class="form-group">
+                <label for="boot-admin-email">Admin Email Address *</label>
+                <input type="email" id="boot-admin-email" required autocomplete="username" placeholder="admin@prestonmotor.com" />
+              </div>
+              <div class="form-group">
+                <label for="boot-admin-phone">2FA Mobile Phone *</label>
+                <input type="tel" id="boot-admin-phone" required placeholder="(302) 555-0100" />
+              </div>
+            </div>
+            <div class="form-row-2">
+              <div class="form-group">
+                <label for="boot-admin-password">Create Password (Min. 8 chars) *</label>
+                <input type="password" id="boot-admin-password" required minlength="8" autocomplete="new-password" placeholder="Create strong password" />
+              </div>
+              <div class="form-group">
+                <label for="boot-admin-confirm">Confirm Password *</label>
+                <input type="password" id="boot-admin-confirm" required minlength="8" autocomplete="new-password" placeholder="Re-enter password" />
+              </div>
+            </div>
+            <button type="submit" id="btn-boot-admin-submit" class="btn btn-primary btn-block">Initialize Admin &amp; Launch Platform</button>
+          </form>
 
           <!-- MODE 1: EXISTING USER SIGN IN -->
           <form id="form-login" class="auth-form">
@@ -291,7 +328,7 @@
   <div id="app-workspace" class="workspace-shell hidden">
     <aside class="sidebar-nav" aria-label="Primary Navigation">
       <div class="sidebar-brand">
-        <img src="/icon.svg" alt="Preston" class="sidebar-logo" />
+        <img src="./icon.svg" alt="Preston" class="sidebar-logo" />
         <div>
           <strong class="sidebar-title">Preston Auto</strong>
           <span id="sidebar-location-sub" class="sidebar-sub">Onboarding Hub</span>
@@ -371,6 +408,6 @@
     </div>
   </div>
 
-  <script type="module" src="/app.js"></script>
+  <script type="module" src="./app.js"></script>
 </body>
 </html>

@@ -334,7 +334,7 @@ class OnboardingService extends ChangeNotifier {
     if (kIsWeb) {
       return Uri.base.origin;
     }
-    return 'https://onboarding.prestonmotor.com';
+    return 'https://sending2obi-888.github.io/preston-onboarding';
   }
 
   String get configuredServerUrl => _customServerUrl;
@@ -1442,8 +1442,19 @@ class OnboardingService extends ChangeNotifier {
 
     _localUsers.insert(0, newEmp);
 
+    final claimPayload = base64UrlEncode(utf8.encode(jsonEncode({
+      't': 'emp',
+      'name': cleanName,
+      'email': cleanEmail,
+      'empNo': cleanEmpNo,
+      'loc': location,
+      'role': jobRole,
+      'mentorName': resolvedMentorName,
+      'mentorEmail': resolvedMentorEmail,
+      'supName': supervisorName,
+    }))).replaceAll('=', '');
     final activationUrl =
-        '$webAppUrl/?newEmployee=1&email=${Uri.encodeComponent(cleanEmail)}&empNo=${Uri.encodeComponent(cleanEmpNo)}';
+        '$webAppUrl/?newEmployee=1&email=${Uri.encodeComponent(cleanEmail)}&empNo=${Uri.encodeComponent(cleanEmpNo)}&claim=${Uri.encodeComponent(claimPayload)}';
     final emailSubject =
         'Welcome to Preston Automotive Group! Your Onboarding Web App Link & Employee #$cleanEmpNo';
     final emailBody = 'Hello $cleanName,\n\n'

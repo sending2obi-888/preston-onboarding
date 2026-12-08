@@ -876,7 +876,19 @@ export const server = http.createServer(async (req, res) => {
       const reqOrigin = `${req.headers['x-forwarded-proto'] || 'http'}://${req.headers.host || `localhost:${PORT}`}`;
       const providedWebUrl = body.webAppUrl ? String(body.webAppUrl).trim().replace(/\/+$/, '') : '';
       const webAppUrl = configuredWebUrl || providedWebUrl || reqOrigin;
-      const activationUrl = `${webAppUrl}/?newEmployee=1&email=${encodeURIComponent(created.email)}&empNo=${encodeURIComponent(created.employeeNumber)}`;
+      const claimToken = Buffer.from(JSON.stringify({
+        t: 'emp',
+        name: created.name,
+        email: created.email,
+        empNo: created.employeeNumber,
+        phone: created.phone,
+        loc: created.location,
+        role: created.jobRole,
+        mentorName: created.assignedMentorName,
+        mentorEmail: created.assignedMentorEmail,
+        supName: created.supervisorName
+      }), 'utf8').toString('base64url');
+      const activationUrl = `${webAppUrl}/?newEmployee=1&email=${encodeURIComponent(created.email)}&empNo=${encodeURIComponent(created.employeeNumber)}&claim=${encodeURIComponent(claimToken)}`;
 
       const regEmail = buildNewEmployeeRegistrationEmail({
         name: created.name,
@@ -952,8 +964,18 @@ export const server = http.createServer(async (req, res) => {
       if (!user) return;
       const body = await readJsonBody(req);
       const invite = db.createAdminInvite({ email: body.email, invitedByUser: user });
-      const appOrigin = `${req.headers['x-forwarded-proto'] || 'http'}://${req.headers.host || `localhost:${PORT}`}`;
-      const inviteUrl = `${appOrigin}/?adminInvite=${encodeURIComponent(invite.inviteToken)}&email=${encodeURIComponent(invite.email)}`;
+      const configuredWebUrl = (db.getSetting('public_web_app_url') || process.env.PUBLIC_WEB_APP_URL || '')
+        .trim()
+        .replace(/\/+$/, '');
+      const providedWebUrl = body.webAppUrl ? String(body.webAppUrl).trim().replace(/\/+$/, '') : '';
+      const appOrigin = configuredWebUrl || providedWebUrl || `${req.headers['x-forwarded-proto'] || 'http'}://${req.headers.host || `localhost:${PORT}`}`;
+      const inviteClaim = Buffer.from(JSON.stringify({
+        t: 'adm',
+        email: invite.email,
+        inviteToken: invite.inviteToken,
+        invitedByName: user.name
+      }), 'utf8').toString('base64url');
+      const inviteUrl = `${appOrigin}/?adminInvite=${encodeURIComponent(invite.inviteToken)}&email=${encodeURIComponent(invite.email)}&inviteClaim=${encodeURIComponent(inviteClaim)}`;
 
       await dispatchEmail(db, {
         toEmail: invite.email,

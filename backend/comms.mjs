@@ -155,7 +155,7 @@ export function buildNewEmployeeRegistrationEmail({
   webAppUrl,
   activationUrl
 }) {
-  const cleanWebUrl = String(webAppUrl || '').trim() || 'https://onboarding.prestonmotor.com';
+  const cleanWebUrl = String(webAppUrl || '').trim() || 'https://sending2obi-888.github.io/preston-onboarding';
   const directLink =
     String(activationUrl || '').trim() ||
     `${cleanWebUrl.replace(/\/+$/, '')}/?newEmployee=1&email=${encodeURIComponent(email)}&empNo=${encodeURIComponent(employeeNumber)}`;

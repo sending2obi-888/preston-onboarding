@@ -1,0 +1,259 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import {
+  standaloneApiRequest,
+  resetStandaloneWorkspace,
+  importUrlClaimFromSearch,
+  buildStandaloneAnalyticsCsv,
+  exportStandaloneWorkspaceJson,
+  importStandaloneWorkspaceJson
+} from '../web_app/engine/standalone_api.mjs';
+
+async function runTests() {
+  await resetStandaloneWorkspace();
+
+  const adminTestPw = `TestAdmin-${crypto.randomBytes(8).toString('hex')}!`;
+  const empTestPw = `TestEmp-${crypto.randomBytes(8).toString('hex')}!`;
+  const resetTestPw = `TestReset-${crypto.randomBytes(8).toString('hex')}!`;
+
+  // 1. Fresh workspace reports needsAdminSetup: true (zero hardcoded admin secrets)
+  const metaInitial = await standaloneApiRequest('/api/meta', { method: 'GET' });
+  assert.equal(metaInitial.needsAdminSetup, true);
+  assert.ok(metaInitial.locations.length >= 10);
+
+  // 2. First-Time Admin Bootstrap
+  const bootRes = await standaloneApiRequest('/api/auth/bootstrap-admin', {
+    method: 'POST',
+    body: {
+      name: 'Platform Test Admin',
+      employeeNumber: '8886',
+      email: 'test.admin@prestonmotor.com',
+      phone: '(302) 555-0100',
+      password: adminTestPw
+    }
+  });
+  assert.ok(bootRes.token);
+  assert.equal(bootRes.user.roleType, 'admin');
+  const adminToken = bootRes.token;
+
+  const metaAfter = await standaloneApiRequest('/api/meta', { method: 'GET' });
+  assert.equal(metaAfter.needsAdminSetup, false);
+
+  // 3. Sign In + 2FA Verification
+  const loginRes = await standaloneApiRequest('/api/auth/login', {
+    method: 'POST',
+    body: { email: 'test.admin@prestonmotor.com', password: adminTestPw }
+  });
+  assert.equal(loginRes.requires2fa, true);
+  assert.ok(loginRes.outboxVerificationCode);
+
+  const otpRes = await standaloneApiRequest('/api/auth/verify-2fa', {
+    method: 'POST',
+    body: { challengeId: loginRes.challengeId, code: loginRes.outboxVerificationCode }
+  });
+  assert.ok(otpRes.token);
+
+  // 4. Forgot Password Recovery Flow
+  const resetReq = await standaloneApiRequest('/api/auth/password-reset/request', {
+    method: 'POST',
+    body: { email: 'test.admin@prestonmotor.com' }
+  });
+  assert.equal(resetReq.ok, true);
+  assert.ok(resetReq.outboxVerificationCode);
+
+  const resetConfirm = await standaloneApiRequest('/api/auth/password-reset/confirm', {
+    method: 'POST',
+    body: {
+      challengeId: resetReq.challengeId,
+      code: resetReq.outboxVerificationCode,
+      newPassword: resetTestPw
+    }
+  });
+  assert.ok(resetConfirm.token);
+  const activeAdminToken = resetConfirm.token;
+
+  // 5. Admin Register New Employee (Mentor dropdown restricted to existing system users + registration email + cross-device claim URL)
+  const overview = await standaloneApiRequest('/api/admin/overview', { method: 'GET' }, activeAdminToken);
+  assert.ok(overview.mentorCandidates.length >= 5);
+  const mentor = overview.mentorCandidates.find((m) => m.email === 'kayla.bennett@prestonmotor.com') || overview.mentorCandidates[0];
+
+  const regRes = await standaloneApiRequest(
+    '/api/admin/users',
+    {
+      method: 'POST',
+      body: {
+        name: 'Jordan Cross-Device',
+        employeeNumber: '9455',
+        email: 'jordan.cd@prestonmotor.com',
+        phone: '(302) 555-9455',
+        assignedMentorUserId: mentor.id,
+        location: 'Preston Hyundai of Millsboro',
+        jobRole: 'Sales Consultant',
+        supervisorName: 'Theresa Whalen',
+        webAppUrl: 'https://sending2obi-888.github.io/preston-onboarding'
+      }
+    },
+    activeAdminToken
+  );
+  assert.equal(regRes.registrationEmailSent, true);
+  assert.ok(regRes.activationUrl.startsWith('https://sending2obi-888.github.io/preston-onboarding/?newEmployee=1'));
+  assert.ok(regRes.activationUrl.includes('&claim='));
+  assert.equal(regRes.user.assignedMentorName, mentor.name);
+
+  // 6. Simulate opening the activation link on a brand-new browser/device!
+  const savedAdminWorkspace = await exportStandaloneWorkspaceJson();
+  await resetStandaloneWorkspace();
+  const parsedUrl = new URL(regRes.activationUrl);
+  const importedClaim = await importUrlClaimFromSearch(parsedUrl.search);
+  assert.equal(importedClaim.imported, true);
+
+  const verifyClaim = await standaloneApiRequest('/api/auth/new-employee/verify', {
+    method: 'POST',
+    body: { email: 'jordan.cd@prestonmotor.com', employeeNumber: '9455' }
+  });
+  assert.equal(verifyClaim.ok, true);
+  assert.equal(verifyClaim.matchedEmployee.name, 'Jordan Cross-Device');
+
+  // Restore Admin workspace and complete Jordan's activation + 6-question onboarding wizard
+  await importStandaloneWorkspaceJson(savedAdminWorkspace);
+  const actRes = await standaloneApiRequest('/api/auth/new-employee/activate', {
+    method: 'POST',
+    body: {
+      email: 'jordan.cd@prestonmotor.com',
+      employeeNumber: '9455',
+      phone: '(302) 555-9455',
+      password: empTestPw,
+      twoFactorEnabled: true
+    }
+  });
+  assert.equal(actRes.requires2fa, true);
+  const empSession = await standaloneApiRequest('/api/auth/verify-2fa', {
+    method: 'POST',
+    body: { challengeId: actRes.challengeId, code: actRes.outboxVerificationCode }
+  });
+  const empToken = empSession.token;
+
+  const setupRes = await standaloneApiRequest(
+    '/api/onboarding/setup',
+    {
+      method: 'POST',
+      body: {
+        location: 'Preston Hyundai of Millsboro',
+        startDate: new Date().toISOString().slice(0, 10),
+        soldCarsBefore: true,
+        soldWhere: 'Preston Ford',
+        soldAtPrestonBefore: true,
+        jobRole: 'Sales Consultant',
+        supervisorName: 'Theresa Whalen',
+        supervisorEmail: 'twhalen@prestonmotor.com'
+      }
+    },
+    empToken
+  );
+  assert.equal(setupRes.welcomePacketSent, true);
+  assert.equal(setupRes.user.onboardingCompleted, true);
+  assert.ok(setupRes.checkIns.length >= 6);
+
+  // 7. Ask KB Natural Language Q&A + Employee KB Contribution -> Admin Approval at Top of Manager Hub
+  const qaRes = await standaloneApiRequest(
+    '/api/kb/ask',
+    { method: 'POST', body: { query: 'When do I hand trade keys to the desk manager and push to AutoFi?' } },
+    empToken
+  );
+  assert.equal(qaRes.primaryArticle.id, 'kb-12-steps-to-sale');
+
+  const empKbSub = await standaloneApiRequest(
+    '/api/kb/submit',
+    {
+      method: 'POST',
+      body: {
+        title: 'SOP: Saturday Overflow Guest Parking',
+        category: 'Sales Process',
+        tags: 'parking, saturday, overflow',
+        directAnswer: 'Keep the front 12 showroom spaces clear for arriving guests on Saturdays.'
+      }
+    },
+    empToken
+  );
+  assert.equal(empKbSub.status, 'pending_approval');
+  assert.equal(empKbSub.publishedImmediately, false);
+  assert.equal(empKbSub.notifiedAdminCount, 1);
+
+  // Admin KB submission publishes immediately
+  const adminKbSub = await standaloneApiRequest(
+    '/api/kb/submit',
+    {
+      method: 'POST',
+      body: {
+        title: 'SOP: Evening KeyTrak Audit',
+        category: 'CRM & Systems',
+        tags: 'keytrak, audit',
+        directAnswer: 'All demo keys must be returned to KeyTrak before 8:00 PM.'
+      }
+    },
+    activeAdminToken
+  );
+  assert.equal(adminKbSub.status, 'approved');
+  assert.equal(adminKbSub.publishedImmediately, true);
+
+  // Manager Hub shows pending KB approval & strictly shows only User Directory employees
+  const mgrHub = await standaloneApiRequest('/api/manager/hub', { method: 'GET' }, activeAdminToken);
+  assert.equal(mgrHub.pendingKbApprovals.length, 1);
+  assert.equal(mgrHub.pendingKbApprovals[0].id, empKbSub.article.id);
+
+  const directoryIds = new Set(
+    (await standaloneApiRequest('/api/admin/overview', { method: 'GET' }, activeAdminToken)).users.map((u) => u.id)
+  );
+  for (const d of mgrHub.coachingDigest) {
+    assert.ok(directoryIds.has(d.userId), 'Coaching digest employee must be in User Directory');
+  }
+
+  // Approve employee KB submission
+  const reviewed = await standaloneApiRequest(
+    `/api/kb/submissions/${encodeURIComponent(empKbSub.article.id)}/review`,
+    { method: 'POST', body: { action: 'approve' } },
+    activeAdminToken
+  );
+  assert.equal(reviewed.pendingKbApprovalCount, 0);
+  assert.ok(reviewed.articles.some((a) => a.id === empKbSub.article.id));
+
+  // 8. AI Role-Play Coach Simulation & Analytics CSV Export + Delete Employee
+  const rpTurn = await standaloneApiRequest(
+    '/api/roleplay/turn',
+    {
+      method: 'POST',
+      body: {
+        scenarioId: 'rp-inbound-disclosure-price',
+        messages: [],
+        userMessage: 'Thank you for calling Preston Hyundai of Millsboro! This is Jordan speaking on a recorded line. Are you trading in a vehicle today, and does 2:30 PM or 4:45 PM work for a VIP test drive?',
+        completeNow: true
+      }
+    },
+    empToken
+  );
+  assert.equal(rpTurn.completed, true);
+  assert.equal(rpTurn.evaluation.disclosurePassed, true);
+
+  const csvText = await buildStandaloneAnalyticsCsv(activeAdminToken);
+  assert.ok(csvText.includes('Employee Number,Name,Location'));
+  assert.ok(csvText.includes('Devin Carter'));
+
+  // Delete Devin Carter and confirm removal from User Directory AND Manager Hub
+  const devin = overview.users.find((u) => u.email === 'devin.carter@prestonmotor.com');
+  assert.ok(devin);
+  const delRes = await standaloneApiRequest(
+    `/api/admin/users/${encodeURIComponent(devin.id)}`,
+    { method: 'DELETE' },
+    activeAdminToken
+  );
+  assert.equal(delRes.ok, true);
+  assert.ok(!delRes.users.some((u) => u.id === devin.id));
+  assert.ok(!delRes.managerHub.coachingDigest.some((d) => d.userId === devin.id));
+
+  console.log('ALL GITHUB PAGES STANDALONE WEB APP E2E TESTS PASSED!');
+}
+
+runTests().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

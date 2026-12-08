@@ -1,6 +1,10 @@
 # Preston Automotive Group — Onboarding, AI Role-Play Coaching & Workforce Platform
 
-A full-stack **Responsive Web Application** + **Material Design 3 Flutter Application (Android APK, Chromebook & Web)** + **Zero-Dependency Node.js (`>=22.5`) SQLite Backend** built for **Preston Automotive Group (PAG)**.
+A full-stack **GitHub-Hosted Responsive Web Application** + **Material Design 3 Flutter Application (Android APK, Chromebook & Web)** + **Zero-Dependency Node.js (`>=22.5`) SQLite Backend** built for **Preston Automotive Group (PAG)**.
+
+- **Live GitHub-Hosted Web App:** [**https://sending2obi-888.github.io/preston-onboarding/**](https://sending2obi-888.github.io/preston-onboarding/)
+  - Automatically deployed on every push to `main` via [`.github/workflows/deploy-pages.yml`](.github/workflows/deploy-pages.yml).
+  - Runs in **Dual-Mode Architecture**: operates 100% client-side on GitHub Pages with Web Crypto SHA-256 password hashing, First-Time Admin Setup (zero secrets stored in Git), cross-device URL claim tokens (`&claim=`), full grounded NLP Knowledge Base Q&A, AI Role-Play simulations, Manager Automation, Predictive Workforce Analytics (with CSV Import/Export), and Workspace JSON Backup/Restore—while seamlessly connecting to a live Node.js SQLite server whenever hosted alongside `backend/server.mjs` or configured with a remote API URL.
 
 ---
 

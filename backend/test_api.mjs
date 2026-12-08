@@ -485,7 +485,20 @@ assert.ok(byFullNameHashEmp && byFullNameHashEmp.id === testAcct.id, 'Matches "T
 const byCompactEmp = testDb.getUserByEmailAndEmpNo('testaccount', 'Emp #09876');
 assert.ok(byCompactEmp && byCompactEmp.id === testAcct.id, 'Matches compact "testaccount" with Emp #09876');
 
-const testAcctRandomPw = `PAG-${crypto.randomBytes(8).toString('hex')}!`;
+// Verify password policy enforcement (1 capital letter, 1 number, 1 special character, >= 8 chars)
+for (const weakPw of ['Ab1!xyz', 'lowercase123!', 'NoNumbersHere!', 'NoSpecial1234']) {
+  assert.throws(
+    () =>
+      testDb.activateNewEmployeePassword({
+        identifier: 'Test Account',
+        employeeNumber: '#9876',
+        password: weakPw
+      }),
+    /must contain at least 8 characters total, 1 capital letter, 1 number, and 1 special character/
+  );
+}
+
+const testAcctRandomPw = `PAG1-${crypto.randomBytes(8).toString('hex')}!`;
 const activatedTestAcct = testDb.activateNewEmployeePassword({
   identifier: 'Test Account',
   employeeNumber: '#9876',

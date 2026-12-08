@@ -130,8 +130,12 @@ class _AuthScreenState extends State<AuthScreen> {
   }
 
   Future<void> _confirmPasswordRecovery() async {
-    if (_forgotNewPwCtrl.text.length < 8) {
-      setState(() => _error = 'New password must be at least 8 characters.');
+    final pwErr = OnboardingService.validatePasswordRules(
+      _forgotNewPwCtrl.text,
+      label: 'New password',
+    );
+    if (pwErr != null) {
+      setState(() => _error = pwErr);
       return;
     }
     if (_forgotNewPwCtrl.text != _forgotConfirmPwCtrl.text) {
@@ -223,6 +227,14 @@ class _AuthScreenState extends State<AuthScreen> {
   }
 
   Future<void> _acceptAdminInvite() async {
+    final pwErr = OnboardingService.validatePasswordRules(
+      _invPwCtrl.text,
+      label: 'Admin password',
+    );
+    if (pwErr != null) {
+      setState(() => _error = pwErr);
+      return;
+    }
     setState(() {
       _busy = true;
       _error = null;
@@ -648,6 +660,7 @@ class _AuthScreenState extends State<AuthScreen> {
           obscureText: true,
           decoration: const InputDecoration(
             labelText: 'Create Admin Password',
+            helperText: '8+ chars, 1 capital letter, 1 number, 1 special char',
             border: OutlineInputBorder(),
           ),
         ),
@@ -833,7 +846,8 @@ class _AuthScreenState extends State<AuthScreen> {
           controller: _forgotNewPwCtrl,
           obscureText: true,
           decoration: const InputDecoration(
-            labelText: 'New Password (8+ chars)',
+            labelText: 'New Password',
+            helperText: '8+ chars, 1 capital letter, 1 number, 1 special char',
             border: OutlineInputBorder(),
           ),
         ),

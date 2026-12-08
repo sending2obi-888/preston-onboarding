@@ -103,14 +103,15 @@
             </div>
             <div class="form-row-2">
               <div class="form-group">
-                <label for="boot-admin-password">Create Password (Min. 8 chars) *</label>
-                <input type="password" id="boot-admin-password" required minlength="8" autocomplete="new-password" placeholder="Create strong password" />
+                <label for="boot-admin-password">Create Password *</label>
+                <input type="password" id="boot-admin-password" required minlength="8" autocomplete="new-password" placeholder="8+ chars, 1 A-Z, 1 0-9, 1 symbol" />
               </div>
               <div class="form-group">
                 <label for="boot-admin-confirm">Confirm Password *</label>
                 <input type="password" id="boot-admin-confirm" required minlength="8" autocomplete="new-password" placeholder="Re-enter password" />
               </div>
             </div>
+            <p class="form-helper-note" style="margin-top:-0.35rem; margin-bottom:0.85rem;">Password rules: at least 8 characters total, 1 capital letter, 1 number, and 1 special character.</p>
             <button type="submit" id="btn-boot-admin-submit" class="btn btn-primary btn-block">Initialize Admin &amp; Launch Platform</button>
           </form>
 
@@ -155,8 +156,8 @@
               <input type="text" id="forgot-code-input" inputmode="numeric" maxlength="6" required class="mono-input otp-large-input" placeholder="000000" />
             </div>
             <div class="form-group">
-              <label for="forgot-new-password">New Password (Min. 8 characters)</label>
-              <input type="password" id="forgot-new-password" required minlength="8" placeholder="Create a new password" />
+              <label for="forgot-new-password">New Password (8+ chars, 1 capital, 1 number, 1 special)</label>
+              <input type="password" id="forgot-new-password" required minlength="8" placeholder="8+ chars, 1 A-Z, 1 0-9, 1 symbol" />
             </div>
             <div class="form-group">
               <label for="forgot-confirm-password">Confirm New Password</label>
@@ -196,14 +197,14 @@
           <!-- MODE 2B: BROWSER PASSWORD CREATION PAGE (?createPassword=1) -->
           <form id="form-new-emp-activate" class="auth-form hidden">
             <div id="matched-emp-summary" class="matched-emp-box"></div>
-            <p class="form-helper-note">Create your new password below (minimum 8 characters). After saving, you will be directed back to the cellphone or web app to sign in with your new credential.</p>
+            <p class="form-helper-note">Create your new password below (requires at least 8 characters total, 1 capital letter, 1 number, and 1 special character). After saving, you will be directed back to the cellphone or web app to sign in with your new credential.</p>
             <div class="form-group">
               <label for="activate-phone">Mobile Phone Number (Optional — for SMS 2FA)</label>
               <input type="tel" id="activate-phone" placeholder="(302) 555-0199" />
             </div>
             <div class="form-group">
-              <label for="activate-password">Create New Password (Min. 8 characters)</label>
-              <input type="password" id="activate-password" required minlength="8" autocomplete="new-password" placeholder="Create a strong password" />
+              <label for="activate-password">Create New Password (8+ chars, 1 capital, 1 number, 1 special)</label>
+              <input type="password" id="activate-password" required minlength="8" autocomplete="new-password" placeholder="8+ chars, 1 A-Z, 1 0-9, 1 symbol" />
             </div>
             <div class="form-group">
               <label for="activate-password-confirm">Confirm New Password</label>
@@ -248,8 +249,8 @@
               <input type="tel" id="invite-phone-input" required placeholder="(302) 555-0140" />
             </div>
             <div class="form-group">
-              <label for="invite-password-input">Create Admin Password</label>
-              <input type="password" id="invite-password-input" required minlength="8" placeholder="Minimum 8 characters" />
+              <label for="invite-password-input">Create Admin Password (8+ chars, 1 capital, 1 number, 1 special)</label>
+              <input type="password" id="invite-password-input" required minlength="8" placeholder="8+ chars, 1 A-Z, 1 0-9, 1 symbol" />
             </div>
             <button type="submit" id="btn-accept-invite" class="btn btn-primary btn-block">Create Admin Account</button>
           </form>

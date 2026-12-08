@@ -232,7 +232,7 @@ ${setupLink}
 ============================================================
 WHAT HAPPENS NEXT
 ============================================================
-1. Open the link above in your browser and choose your new password (minimum 8 characters).
+1. Open the link above in your browser and choose your new password (at least 8 characters total, including 1 capital letter, 1 number, and 1 special character).
 2. As soon as you finish creating your password, the page will automatically direct you back to ${returnTargetText}.
 3. Sign in with your Username ("${name}") or Email ("${email}") and your newly created password!
 

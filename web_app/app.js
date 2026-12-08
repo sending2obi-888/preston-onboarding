@@ -5,7 +5,8 @@ import {
   buildStandaloneAnalyticsCsv,
   exportStandaloneWorkspaceJson,
   importStandaloneWorkspaceJson,
-  resetStandaloneWorkspace
+  resetStandaloneWorkspace,
+  validatePasswordPolicy
 } from './engine/standalone_api.mjs';
 
 const state = {
@@ -2892,8 +2893,8 @@ function renderAccountView(stage) {
               <input type="password" id="acc-curr-pw" placeholder="Current password" />
             </div>
             <div class="form-group">
-              <label for="acc-new-pw">New Password</label>
-              <input type="password" id="acc-new-pw" placeholder="Min. 8 characters" />
+              <label for="acc-new-pw">New Password (8+ chars, 1 capital, 1 number, 1 special)</label>
+              <input type="password" id="acc-new-pw" placeholder="8+ chars, 1 A-Z, 1 0-9, 1 symbol" />
             </div>
           </div>
           <button type="submit" class="btn btn-primary btn-sm">Save Security Settings</button>
@@ -2904,6 +2905,14 @@ function renderAccountView(stage) {
 
   document.getElementById('form-account-security').onsubmit = async (e) => {
     e.preventDefault();
+    const newPwVal = document.getElementById('acc-new-pw').value;
+    if (newPwVal) {
+      const pwCheck = validatePasswordPolicy(newPwVal, 'New password');
+      if (!pwCheck.ok) {
+        showToast(pwCheck.error);
+        return;
+      }
+    }
     try {
       const res = await api('/api/account/preferences', {
         method: 'POST',
@@ -2911,7 +2920,7 @@ function renderAccountView(stage) {
           phone: document.getElementById('acc-phone').value,
           twoFactorEnabled: document.getElementById('acc-2fa').checked,
           currentPassword: document.getElementById('acc-curr-pw').value,
-          newPassword: document.getElementById('acc-new-pw').value
+          newPassword: newPwVal
         })
       });
       state.user = res.user;
@@ -4470,6 +4479,11 @@ document.addEventListener('DOMContentLoaded', () => {
         setAuthError('Passwords do not match.');
         return;
       }
+      const bootPwCheck = validatePasswordPolicy(pw, 'Admin password');
+      if (!bootPwCheck.ok) {
+        setAuthError(bootPwCheck.error);
+        return;
+      }
       try {
         const res = await api('/api/auth/bootstrap-admin', {
           method: 'POST',
@@ -4572,6 +4586,11 @@ document.addEventListener('DOMContentLoaded', () => {
       setAuthError('New passwords do not match.');
       return;
     }
+    const resetPwCheck = validatePasswordPolicy(pw1, 'New password');
+    if (!resetPwCheck.ok) {
+      setAuthError(resetPwCheck.error);
+      return;
+    }
     try {
       const res = await api('/api/auth/password-reset/confirm', {
         method: 'POST',
@@ -4653,6 +4672,11 @@ document.addEventListener('DOMContentLoaded', () => {
     const pw2 = document.getElementById('activate-password-confirm').value;
     if (pw !== pw2) {
       setAuthError('Passwords do not match.');
+      return;
+    }
+    const actPwCheck = validatePasswordPolicy(pw, 'Password');
+    if (!actPwCheck.ok) {
+      setAuthError(actPwCheck.error);
       return;
     }
     if (!state.matchedClaimEmployee) {
@@ -4752,6 +4776,12 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('form-admin-invite').onsubmit = async (e) => {
     e.preventDefault();
     setAuthError('');
+    const invPw = document.getElementById('invite-password-input').value;
+    const invPwCheck = validatePasswordPolicy(invPw, 'Admin password');
+    if (!invPwCheck.ok) {
+      setAuthError(invPwCheck.error);
+      return;
+    }
     try {
       const res = await api('/api/auth/admin-invite/accept', {
         method: 'POST',
@@ -4761,7 +4791,7 @@ document.addEventListener('DOMContentLoaded', () => {
           name: document.getElementById('invite-name-input').value,
           employeeNumber: document.getElementById('invite-empno-input').value,
           phone: document.getElementById('invite-phone-input').value,
-          password: document.getElementById('invite-password-input').value
+          password: invPw
         })
       });
       if (res.requires2fa) {

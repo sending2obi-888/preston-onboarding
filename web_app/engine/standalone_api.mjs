@@ -141,6 +141,25 @@ export async function verifyPasswordWeb(password, storedHash) {
   return actual === expected;
 }
 
+export const PASSWORD_POLICY_SUMMARY =
+  'At least 8 characters total, including 1 capital letter, 1 number, and 1 special character';
+
+export function validatePasswordPolicy(password, label = 'Password') {
+  const pw = String(password ?? '');
+  const missing = [];
+  if (pw.length < 8) missing.push('at least 8 characters total');
+  if (!/[A-Z]/.test(pw)) missing.push('1 capital letter');
+  if (!/[0-9]/.test(pw)) missing.push('1 number');
+  if (!/[^A-Za-z0-9]/.test(pw)) missing.push('1 special character');
+  if (missing.length > 0) {
+    return {
+      ok: false,
+      error: `${label} must contain at least 8 characters total, 1 capital letter, 1 number, and 1 special character (missing: ${missing.join(', ')}).`
+    };
+  }
+  return { ok: true, error: '' };
+}
+
 export function encodeClaimToken(payloadObj) {
   const json = JSON.stringify(payloadObj);
   const bytes = new TextEncoder().encode(json);
@@ -474,7 +493,7 @@ ${setupLink}
 ============================================================
 WHAT HAPPENS NEXT
 ============================================================
-1. Open the link above in your browser and choose your new password (minimum 8 characters).
+1. Open the link above in your browser and choose your new password (at least 8 characters total, including 1 capital letter, 1 number, and 1 special character).
 2. As soon as you finish creating your password, the page will automatically direct you back to ${returnTargetText}.
 3. Sign in with your Username ("${name}") or Email ("${email}") and your newly created password!
 
@@ -2258,7 +2277,8 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
 
     if (!cleanName || cleanName.length < 2) throw HttpError(400, 'Please enter your full name.');
     if (!cleanEmail || !cleanEmail.includes('@')) throw HttpError(400, 'Please enter a valid email address.');
-    if (password.length < 8) throw HttpError(400, 'Admin password must be at least 8 characters long.');
+    const adminPwCheck = validatePasswordPolicy(password, 'Admin password');
+    if (!adminPwCheck.ok) throw HttpError(400, adminPwCheck.error);
     if (store.users.some((u) => u.email.toLowerCase() === cleanEmail)) {
       throw HttpError(400, `Email ${cleanEmail} is already assigned to a cohort record. Choose another email.`);
     }
@@ -2413,8 +2433,9 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
   }
 
   if (pathname === '/api/auth/password-reset/confirm' && method === 'POST') {
-    if (!body.newPassword || String(body.newPassword).length < 8) {
-      throw HttpError(400, 'New password must be at least 8 characters long.');
+    const pwCheck = validatePasswordPolicy(body.newPassword, 'New password');
+    if (!pwCheck.ok) {
+      throw HttpError(400, pwCheck.error);
     }
     const verified = await verifyOtpInStore(store, body.challengeId, body.code, 'password_reset');
     if (!verified.ok) throw HttpError(400, verified.error);
@@ -2540,8 +2561,9 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
     if (rawUser.status === 'active' && rawUser.passwordHash) {
       throw HttpError(400, 'This employee account has already been activated.');
     }
-    if (!body.password || String(body.password).length < 8) {
-      throw HttpError(400, 'Password must be at least 8 characters long.');
+    const pwCheck = validatePasswordPolicy(body.password, 'Password');
+    if (!pwCheck.ok) {
+      throw HttpError(400, pwCheck.error);
     }
 
     rawUser.passwordHash = await hashPasswordWeb(body.password);
@@ -2620,7 +2642,8 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
       throw HttpError(400, `This invite was issued specifically for ${inv.email}.`);
     }
     if (!body.name || String(body.name).trim().length < 2) throw HttpError(400, 'Please enter your full name.');
-    if (!body.password || String(body.password).length < 8) throw HttpError(400, 'Password must be at least 8 characters.');
+    const pwCheck = validatePasswordPolicy(body.password, 'Password');
+    if (!pwCheck.ok) throw HttpError(400, pwCheck.error);
 
     const now = new Date().toISOString();
     let adminUser = store.users.find((u) => u.email.toLowerCase() === inv.email.toLowerCase());
@@ -2785,7 +2808,8 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
     if (body.newPassword) {
       const ok = await verifyPasswordWeb(body.currentPassword || '', rawUser.passwordHash);
       if (!ok) throw HttpError(400, 'Current password is incorrect.');
-      if (String(body.newPassword).length < 8) throw HttpError(400, 'New password must be at least 8 characters.');
+      const pwCheck = validatePasswordPolicy(body.newPassword, 'New password');
+      if (!pwCheck.ok) throw HttpError(400, pwCheck.error);
       rawUser.passwordHash = await hashPasswordWeb(body.newPassword);
     }
     if (body.phone !== undefined) rawUser.phone = String(body.phone).trim();

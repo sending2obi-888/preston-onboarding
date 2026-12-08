@@ -1502,13 +1502,27 @@ class OnboardingService extends ChangeNotifier {
     };
   }
 
+  static String? validatePasswordRules(String password,
+      {String label = 'Password'}) {
+    final missing = <String>[];
+    if (password.length < 8) missing.add('at least 8 characters total');
+    if (!RegExp(r'[A-Z]').hasMatch(password)) missing.add('1 capital letter');
+    if (!RegExp(r'[0-9]').hasMatch(password)) missing.add('1 number');
+    if (!RegExp(r'[^A-Za-z0-9]').hasMatch(password)) {
+      missing.add('1 special character');
+    }
+    if (missing.isEmpty) return null;
+    return '$label must contain at least 8 characters total, 1 capital letter, 1 number, and 1 special character (missing: ${missing.join(', ')}).';
+  }
+
   Future<void> confirmPasswordReset({
     required String challengeId,
     required String code,
     required String newPassword,
   }) async {
-    if (newPassword.length < 8) {
-      throw Exception('New password must be at least 8 characters long.');
+    final pwErr = validatePasswordRules(newPassword, label: 'New password');
+    if (pwErr != null) {
+      throw Exception(pwErr);
     }
     if (isOnlineBackend && challengeId != 'local-reset-challenge') {
       final res = await _apiCall(
@@ -1603,7 +1617,7 @@ class OnboardingService extends ChangeNotifier {
         'Create Your Preston Automotive Onboarding Password (Employee #$storedEmpNo)';
     final emailBody = 'Hello $empName,\n\n'
         'We verified your first-time New Hire login request for $empLocation ($empRole).\n\n'
-        'Click the secure link below to create your new password in your browser:\n'
+        'Click the secure link below to create your new password in your browser (requires at least 8 characters total, 1 capital letter, 1 number, and 1 special character):\n'
         '$passwordSetupUrl\n\n'
         '• Username: $empName\n'
         '• Registered Email: $empEmail\n'
@@ -1662,6 +1676,9 @@ class OnboardingService extends ChangeNotifier {
     required String password,
     required String phone,
   }) async {
+    final pwErr = validatePasswordRules(password, label: 'Password');
+    if (pwErr != null) throw Exception(pwErr);
+
     if (isOnlineBackend) {
       return await _apiCall('/api/auth/new-employee/activate',
           method: 'POST',
@@ -1701,6 +1718,9 @@ class OnboardingService extends ChangeNotifier {
     required String phone,
     required String password,
   }) async {
+    final pwErr = validatePasswordRules(password, label: 'Admin password');
+    if (pwErr != null) throw Exception(pwErr);
+
     if (await checkBackendReachability()) {
       return await _apiCall('/api/auth/admin-invite/accept',
           method: 'POST',

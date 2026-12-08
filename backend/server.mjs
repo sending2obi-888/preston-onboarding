@@ -4,7 +4,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { OnboardingDatabase, verifyPassword, hashPassword } from './db.mjs';
+import { OnboardingDatabase, verifyPassword, hashPassword, validatePasswordPolicy } from './db.mjs';
 import { seedInitialData } from './seed.mjs';
 import {
   PRESTON_LOCATIONS,
@@ -567,8 +567,9 @@ export const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/auth/password-reset/confirm' && req.method === 'POST') {
       const body = await readJsonBody(req);
-      if (!body.newPassword || String(body.newPassword).length < 8) {
-        return sendJson(res, 400, { error: 'New password must be at least 8 characters long.' });
+      const pwCheck = validatePasswordPolicy(body.newPassword, 'New password');
+      if (!pwCheck.ok) {
+        return sendJson(res, 400, { error: pwCheck.error });
       }
       const verified = db.verifyOtpChallenge(body.challengeId, body.code, 'password_reset');
       if (!verified.ok) {
@@ -657,8 +658,9 @@ export const server = http.createServer(async (req, res) => {
         if (!verifyPassword(body.currentPassword || '', raw.password_hash)) {
           return sendJson(res, 400, { error: 'Current password is incorrect.' });
         }
-        if (String(body.newPassword).length < 8) {
-          return sendJson(res, 400, { error: 'New password must be at least 8 characters.' });
+        const pwCheck = validatePasswordPolicy(body.newPassword, 'New password');
+        if (!pwCheck.ok) {
+          return sendJson(res, 400, { error: pwCheck.error });
         }
         db.db.prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?')
           .run(hashPassword(body.newPassword), new Date().toISOString(), user.id);

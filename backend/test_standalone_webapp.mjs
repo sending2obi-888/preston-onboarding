@@ -21,9 +21,9 @@ async function runTests() {
 
   await resetStandaloneWorkspace({ skipDefaultAdmin: true });
 
-  const adminTestPw = `TestAdmin-${crypto.randomBytes(8).toString('hex')}!`;
-  const empTestPw = `TestEmp-${crypto.randomBytes(8).toString('hex')}!`;
-  const resetTestPw = `TestReset-${crypto.randomBytes(8).toString('hex')}!`;
+  const adminTestPw = `TestAdmin1-${crypto.randomBytes(8).toString('hex')}!`;
+  const empTestPw = `TestEmp1-${crypto.randomBytes(8).toString('hex')}!`;
+  const resetTestPw = `TestReset1-${crypto.randomBytes(8).toString('hex')}!`;
 
   // 1. Uninitialized workspace reports needsAdminSetup: true
   const metaInitial = await standaloneApiRequest('/api/meta', { method: 'GET' });
@@ -544,7 +544,7 @@ async function runTests() {
   // 2) New Hire enters username "Test Account" + "#9876" -> sends email with ?createPassword=1 browser link
   // 3) Browser opens ?createPassword=1 link (even on a separate device/browser via claim), creates password, and returns mobileReturnUrl + directs back to Sign In
   // 4) New Hire signs in using username "Test Account" + newly created credential!
-  const testAccountPw = `PAG-${crypto.randomBytes(8).toString('hex')}!`;
+  const testAccountPw = `PAG1-${crypto.randomBytes(8).toString('hex')}!`;
   const testAcctReg = await standaloneApiRequest(
     '/api/admin/users',
     {
@@ -601,6 +601,24 @@ async function runTests() {
   assert.equal(browserVerifyNoResend.ok, true);
   assert.equal(browserVerifyNoResend.passwordEmailSent, false);
   assert.equal(browserVerifyNoResend.matchedEmployee.name, 'Test Account');
+
+  for (const weakPw of ['Ab1!xyz', 'lowercase123!', 'NoNumbersHere!', 'NoSpecial1234']) {
+    await assert.rejects(
+      () =>
+        standaloneApiRequest('/api/auth/new-employee/activate', {
+          method: 'POST',
+          body: {
+            identifier: 'Test Account',
+            email: 'test.account@prestonmotor.com',
+            employeeNumber: '9876',
+            password: weakPw,
+            claim: setupUrlObj.searchParams.get('claim'),
+            returnToLogin: true
+          }
+        }),
+      /must contain at least 8 characters total, 1 capital letter, 1 number, and 1 special character/
+    );
+  }
 
   const browserCreatePw = await standaloneApiRequest('/api/auth/new-employee/activate', {
     method: 'POST',

@@ -42,6 +42,25 @@ export function verifyPassword(password, storedHash) {
   return crypto.timingSafeEqual(derived, keyBuf);
 }
 
+export const PASSWORD_POLICY_SUMMARY =
+  'At least 8 characters total, including 1 capital letter, 1 number, and 1 special character';
+
+export function validatePasswordPolicy(password, label = 'Password') {
+  const pw = String(password ?? '');
+  const missing = [];
+  if (pw.length < 8) missing.push('at least 8 characters total');
+  if (!/[A-Z]/.test(pw)) missing.push('1 capital letter');
+  if (!/[0-9]/.test(pw)) missing.push('1 number');
+  if (!/[^A-Za-z0-9]/.test(pw)) missing.push('1 special character');
+  if (missing.length > 0) {
+    return {
+      ok: false,
+      error: `${label} must contain at least 8 characters total, 1 capital letter, 1 number, and 1 special character (missing: ${missing.join(', ')}).`
+    };
+  }
+  return { ok: true, error: '' };
+}
+
 export function normalizeEmployeeNumber(raw) {
   let s = String(raw || '').trim().toLowerCase();
   s = s.replace(/^(?:employee|emp)\b[\s.#:-]*/i, '');
@@ -532,8 +551,9 @@ export class OnboardingDatabase {
   }
 
   resetUserPassword(userId, newPassword) {
-    if (!newPassword || String(newPassword).length < 8) {
-      throw new Error('New password must be at least 8 characters long.');
+    const pwCheck = validatePasswordPolicy(newPassword, 'New password');
+    if (!pwCheck.ok) {
+      throw new Error(pwCheck.error);
     }
     const rawUser = this.getUserById(userId);
     if (!rawUser) throw new Error('Account not found.');
@@ -692,8 +712,9 @@ export class OnboardingDatabase {
     if (user.status === 'active' && user.password_hash) {
       throw new Error('This employee account has already been activated. Please sign in with your password.');
     }
-    if (!password || String(password).length < 8) {
-      throw new Error('Password must be at least 8 characters long.');
+    const pwCheck = validatePasswordPolicy(password, 'Password');
+    if (!pwCheck.ok) {
+      throw new Error(pwCheck.error);
     }
     const now = new Date().toISOString();
     const updatedPhone = String(phone || user.phone || '').trim();
@@ -870,7 +891,8 @@ export class OnboardingDatabase {
       throw new Error(`This invite was issued specifically for ${inv.email}.`);
     }
     if (!name || String(name).trim().length < 2) throw new Error('Please enter your full name.');
-    if (!password || String(password).length < 8) throw new Error('Password must be at least 8 characters.');
+    const pwCheck = validatePasswordPolicy(password, 'Password');
+    if (!pwCheck.ok) throw new Error(pwCheck.error);
 
     const now = new Date().toISOString();
     const existing = this.getUserByEmail(inv.email);

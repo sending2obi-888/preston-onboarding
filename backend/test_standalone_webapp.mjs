@@ -10,13 +10,22 @@ import {
 } from '../web_app/engine/standalone_api.mjs';
 
 async function runTests() {
-  await resetStandaloneWorkspace();
+  // 0. Default workspace initializes Admin Obi Onyeador (Employee #8886) via salted SHA-256 hash
+  const defaultSeeded = await resetStandaloneWorkspace();
+  const obiDefault = defaultSeeded.users.find((u) => u.employeeNumber === '8886');
+  assert.ok(obiDefault, 'Default workspace includes Admin Obi Onyeador (#8886)');
+  assert.equal(obiDefault.name, 'Obi Onyeador');
+  assert.equal(obiDefault.roleType, 'admin');
+  const metaDefault = await standaloneApiRequest('/api/meta', { method: 'GET' });
+  assert.equal(metaDefault.needsAdminSetup, false);
+
+  await resetStandaloneWorkspace({ skipDefaultAdmin: true });
 
   const adminTestPw = `TestAdmin-${crypto.randomBytes(8).toString('hex')}!`;
   const empTestPw = `TestEmp-${crypto.randomBytes(8).toString('hex')}!`;
   const resetTestPw = `TestReset-${crypto.randomBytes(8).toString('hex')}!`;
 
-  // 1. Fresh workspace reports needsAdminSetup: true (zero hardcoded admin secrets)
+  // 1. Uninitialized workspace reports needsAdminSetup: true
   const metaInitial = await standaloneApiRequest('/api/meta', { method: 'GET' });
   assert.equal(metaInitial.needsAdminSetup, true);
   assert.ok(metaInitial.locations.length >= 10);

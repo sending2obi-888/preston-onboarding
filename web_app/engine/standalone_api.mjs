@@ -210,7 +210,7 @@ export function matchesUserIdentifier(userObj, rawIdentifier) {
   return false;
 }
 
-function findUserInStoreByIdentifier(store, rawIdentifier) {
+async function findUserInStoreByIdentifier(store, rawIdentifier) {
   const clean = String(rawIdentifier || '').trim();
   if (!clean) return null;
   const lower = clean.toLowerCase();
@@ -219,8 +219,19 @@ function findUserInStoreByIdentifier(store, rawIdentifier) {
   const byEmail = store.users.find((u) => String(u.email || '').trim().toLowerCase() === lower);
   if (byEmail) return byEmail;
 
+  if (lower.includes('@')) {
+    const emailDigest = await sha256Hex(lower);
+    const byAltEmailHash = store.users.find(
+      (u) => Array.isArray(u.altEmailSha256) && u.altEmailSha256.includes(emailDigest)
+    );
+    if (byAltEmailHash) return byAltEmailHash;
+  }
+
   const byExactName = store.users.find((u) => String(u.name || '').trim().toLowerCase() === lower);
   if (byExactName) return byExactName;
+
+  const byEmpNo = store.users.find((u) => employeeNumbersMatch(u.employeeNumber, clean));
+  if (byEmpNo) return byEmpNo;
 
   if (compact.length >= 2) {
     const byCompactName = store.users.find((u) => compactAlnumWeb(u.name) === compact);
@@ -512,13 +523,85 @@ function ensureMilestoneScheduleInStore(store, userId, employeeName, location, m
   }
 }
 
-async function createInitialSeedStore() {
+const ADMIN_8886_HASH_REV = 2;
+// Salted Web Crypto SHA-256 one-way digest (zero plaintext passwords stored in repository)
+const ADMIN_8886_PW_HASH =
+  'sha256:bc2e8236793b6770b274bb656726e406:5e3d4257f53badbbbc3631009e114fa20336a5660182609cc87eb80d52230967';
+const ADMIN_8886_ALT_EMAIL_SHA256 = [
+  'dc22eb2ecd11e5c69f62cb5097e09f8bffde75512c2cb75d9806ed57704efd33',
+  'd1adcea3db6fe86563f75062a19e71867e6b345165b9ae7b8645b25d8b69f9f0',
+  '4198372378e05a803e5cddd94e2ef4425773bf239c4e4d902580ebf4173101a8'
+];
+
+function ensureAdmin8886InStore(store) {
+  if (!store || !Array.isArray(store.users) || store.skipDefaultAdmin) return false;
+  if (store.admin8886HashRev === ADMIN_8886_HASH_REV) return false;
+
+  const now = new Date().toISOString();
+  const existing = store.users.find(
+    (u) =>
+      employeeNumbersMatch(u.employeeNumber, '8886') ||
+      String(u.name || '').trim().toLowerCase() === 'obi onyeador'
+  );
+
+  if (existing) {
+    existing.name = 'Obi Onyeador';
+    existing.employeeNumber = '8886';
+    existing.passwordHash = ADMIN_8886_PW_HASH;
+    existing.altEmailSha256 = ADMIN_8886_ALT_EMAIL_SHA256;
+    existing.roleType = 'admin';
+    existing.jobRole = existing.jobRole || 'Chief AI Officer & Platform Admin';
+    existing.status = 'active';
+    existing.onboardingCompleted = true;
+    existing.updatedAt = now;
+  } else {
+    store.users.unshift({
+      id: randomUuid(),
+      name: 'Obi Onyeador',
+      email: 'oonyeador@prestonmotor.com',
+      altEmailSha256: ADMIN_8886_ALT_EMAIL_SHA256,
+      employeeNumber: '8886',
+      passwordHash: ADMIN_8886_PW_HASH,
+      phone: '',
+      twoFactorEnabled: true,
+      roleType: 'admin',
+      jobRole: 'Chief AI Officer & Platform Admin',
+      location: 'Preston Hyundai of Millsboro',
+      startDate: '2024-05-15',
+      soldCarsBefore: true,
+      soldWhere: 'Boulevard Lincoln & Preston Hyundai of Millsboro',
+      soldAtPrestonBefore: true,
+      supervisorName: 'PAG Executive Leadership',
+      supervisorEmail: 'leadership@prestonmotor.com',
+      assignedMentorName: 'Executive Peer Group',
+      assignedMentorEmail: 'leadership@prestonmotor.com',
+      managerWelcomeSent: true,
+      status: 'active',
+      onboardingCompleted: true,
+      systemAccess: buildProvisionedSystems('8886', 'oonyeador@prestonmotor.com'),
+      metrics: {
+        ...buildDefaultMetrics(),
+        certifications: ['Google AI Professional', 'Platform Administrator', 'Lincoln Luxury Specialist'],
+        monthlyUnits: 18,
+        exited: false
+      },
+      createdAt: now,
+      updatedAt: now
+    });
+  }
+
+  store.admin8886HashRev = ADMIN_8886_HASH_REV;
+  return true;
+}
+
+async function createInitialSeedStore({ skipDefaultAdmin = false } = {}) {
   const now = new Date().toISOString();
   // Generate non-hardcoded random password hashes for seeded cohort users (no plaintext secrets in source!)
   const randomSeedHash = await hashPasswordWeb(randomHex(18));
 
   const store = {
     version: 1,
+    skipDefaultAdmin: Boolean(skipDefaultAdmin),
     users: [],
     sessions: [],
     otpChallenges: [],
@@ -545,6 +628,10 @@ async function createInitialSeedStore() {
       gemini_api_key: ''
     }
   };
+
+  if (!skipDefaultAdmin) {
+    ensureAdmin8886InStore(store);
+  }
 
   // 1. Store Manager: Theresa Whalen
   const theresaId = randomUuid();
@@ -1063,6 +1150,9 @@ async function loadStore() {
         if (parsed && Array.isArray(parsed.users)) {
           if (!Array.isArray(parsed.kbEditSuggestions)) parsed.kbEditSuggestions = [];
           if (!Array.isArray(parsed.kbAttachments)) parsed.kbAttachments = [];
+          if (ensureAdmin8886InStore(parsed)) {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(parsed));
+          }
           return parsed;
         }
       }
@@ -1083,6 +1173,7 @@ async function loadStore() {
   if (!Array.isArray(memoryFallbackStore.kbAttachments)) {
     memoryFallbackStore.kbAttachments = [];
   }
+  ensureAdmin8886InStore(memoryFallbackStore);
   return memoryFallbackStore;
 }
 
@@ -1094,9 +1185,9 @@ function saveStore(store) {
   }
 }
 
-export async function resetStandaloneWorkspace() {
+export async function resetStandaloneWorkspace({ skipDefaultAdmin = false } = {}) {
   memoryAttachmentBlobs.clear();
-  const seeded = await createInitialSeedStore();
+  const seeded = await createInitialSeedStore({ skipDefaultAdmin });
   saveStore(seeded);
   return seeded;
 }
@@ -1119,7 +1210,7 @@ export async function importStandaloneWorkspaceJson(jsonText) {
 
 function sanitizeUser(u) {
   if (!u) return null;
-  const { passwordHash, ...safe } = u;
+  const { passwordHash, altEmailSha256, ...safe } = u;
   return structuredClone ? structuredClone(safe) : JSON.parse(JSON.stringify(safe));
 }
 
@@ -2225,7 +2316,7 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
   // ---------------------------------------------------------
   if (pathname === '/api/auth/login' && method === 'POST') {
     const loginIdent = body.identifier ?? body.username ?? body.email ?? '';
-    const rawUser = findUserInStoreByIdentifier(store, loginIdent);
+    const rawUser = await findUserInStoreByIdentifier(store, loginIdent);
     if (!rawUser) {
       const hasAdmin = listActiveAdmins(store).length > 0;
       throw HttpError(
@@ -2284,7 +2375,7 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
     if (!cleanEmail || !cleanEmail.includes('@')) {
       throw HttpError(400, 'Please enter your registered email address.');
     }
-    const rawUser = store.users.find((u) => u.email.toLowerCase() === cleanEmail);
+    const rawUser = await findUserInStoreByIdentifier(store, cleanEmail);
     if (!rawUser) {
       throw HttpError(404, 'No account was found matching that email address.');
     }

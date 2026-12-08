@@ -425,6 +425,9 @@ export class OnboardingDatabase {
     const exactName = allRows.find((r) => String(r.name || '').trim().toLowerCase() === lower);
     if (exactName) return exactName;
 
+    const byEmpNo = allRows.find((r) => employeeNumbersMatch(r.employee_number, clean));
+    if (byEmpNo) return byEmpNo;
+
     if (compact.length >= 2) {
       const compactName = allRows.find((r) => compactAlnum(r.name) === compact);
       if (compactName) return compactName;

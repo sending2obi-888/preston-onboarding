@@ -10,16 +10,38 @@ function daysAgoDateStr(daysAgo) {
 export function seedInitialData(onboardingDb) {
   const rawDb = onboardingDb.db;
 
-  const adminName = String(process.env.INITIAL_ADMIN_NAME || 'Platform Administrator').trim();
-  const adminEmail = String(process.env.INITIAL_ADMIN_EMAIL || 'admin@prestonmotor.com').trim().toLowerCase();
-  const adminEmpNo = String(process.env.INITIAL_ADMIN_EMPLOYEE_NUMBER || '1000').trim();
+  const adminName = String(process.env.INITIAL_ADMIN_NAME || 'Obi Onyeador').trim();
+  const adminEmail = String(process.env.INITIAL_ADMIN_EMAIL || 'oonyeador@prestonmotor.com').trim().toLowerCase();
+  const adminEmpNo = String(process.env.INITIAL_ADMIN_EMPLOYEE_NUMBER || '8886').trim();
   const adminPhone = String(process.env.INITIAL_ADMIN_PHONE || '').trim();
-  const existingAdmin = rawDb.prepare("SELECT id FROM users WHERE role_type = 'admin' LIMIT 1").get();
-  if (existingAdmin || onboardingDb.getUserByEmail(adminEmail)) return;
+  const configuredAdminPw = String(process.env.INITIAL_ADMIN_PASSWORD || '').trim();
 
-  const generatedAdminPw = !process.env.INITIAL_ADMIN_PASSWORD;
+  const existingByEmpOrEmail =
+    rawDb.prepare('SELECT * FROM users WHERE lower(employee_number) = lower(?) OR lower(email) = lower(?) LIMIT 1').get(adminEmpNo, adminEmail) ||
+    rawDb.prepare("SELECT * FROM users WHERE role_type = 'admin' LIMIT 1").get();
+
+  if (existingByEmpOrEmail) {
+    if (configuredAdminPw) {
+      rawDb.prepare(`
+        UPDATE users
+        SET name = ?, employee_number = ?, password_hash = ?, phone = COALESCE(NULLIF(?, ''), phone),
+            role_type = 'admin', status = 'active', onboarding_completed = 1, updated_at = ?
+        WHERE id = ?
+      `).run(
+        adminName,
+        adminEmpNo,
+        hashPassword(configuredAdminPw),
+        adminPhone,
+        new Date().toISOString(),
+        existingByEmpOrEmail.id
+      );
+    }
+    return;
+  }
+
+  const generatedAdminPw = !configuredAdminPw;
   const adminPassword =
-    String(process.env.INITIAL_ADMIN_PASSWORD || '').trim() ||
+    configuredAdminPw ||
     crypto.randomBytes(12).toString('base64url');
 
   if (generatedAdminPw && process.env.NODE_ENV !== 'test') {

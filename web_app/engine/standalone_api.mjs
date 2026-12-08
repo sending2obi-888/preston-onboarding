@@ -3853,16 +3853,64 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
   }
 
   if (pathname.startsWith('/api/admin/users/') && method === 'PATCH') {
-    requireAdmin();
+    const actingAdmin = requireAdmin();
     const targetId = decodeURIComponent(pathname.slice('/api/admin/users/'.length));
     const raw = store.users.find((u) => u.id === targetId);
     if (!raw) throw HttpError(404, 'User not found.');
+
+    const nowIso = new Date().toISOString();
+    const prevEmail = String(raw.email || '').trim().toLowerCase();
+    let emailChanged = false;
+
+    if (body.email !== undefined && body.email !== null) {
+      const cleanEmail = String(body.email).trim().toLowerCase();
+      if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        throw HttpError(400, 'Please enter a valid email address.');
+      }
+      const conflict = store.users.find(
+        (u) => u.id !== targetId && String(u.email || '').trim().toLowerCase() === cleanEmail
+      );
+      if (conflict) {
+        throw HttpError(400, `Email "${cleanEmail}" is already assigned to another account (${conflict.name}).`);
+      }
+      if (cleanEmail !== prevEmail) {
+        raw.email = cleanEmail;
+        emailChanged = true;
+      }
+    }
+
+    let passwordChanged = false;
+    const rawNewPw =
+      body.newPassword !== undefined && body.newPassword !== null && String(body.newPassword) !== ''
+        ? String(body.newPassword)
+        : body.password !== undefined && body.password !== null && String(body.password) !== ''
+          ? String(body.password)
+          : '';
+    if (rawNewPw.length > 0) {
+      const pwCheck = validatePasswordPolicy(rawNewPw, 'New password');
+      if (!pwCheck.ok) {
+        throw HttpError(400, pwCheck.error);
+      }
+      raw.passwordHash = await hashPasswordWeb(rawNewPw);
+      raw.status = 'active';
+      passwordChanged = true;
+    }
 
     if (body.assignedMentorName !== undefined) raw.assignedMentorName = body.assignedMentorName;
     if (body.assignedMentorEmail !== undefined) raw.assignedMentorEmail = body.assignedMentorEmail;
     if (body.supervisorName !== undefined) raw.supervisorName = body.supervisorName;
     if (body.location !== undefined) raw.location = body.location;
     if (body.jobRole !== undefined) raw.jobRole = body.jobRole;
+    if (
+      emailChanged &&
+      raw.systemAccess?.crm?.username &&
+      String(raw.systemAccess.crm.username).trim().toLowerCase() === prevEmail
+    ) {
+      raw.systemAccess = {
+        ...raw.systemAccess,
+        crm: { ...raw.systemAccess.crm, username: raw.email }
+      };
+    }
     if (body.systemKey) {
       raw.systemAccess = { ...(raw.systemAccess || {}) };
       raw.systemAccess[body.systemKey] = {
@@ -3870,18 +3918,40 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
         status: body.systemStatus || 'Provisioned'
       };
     }
+    raw.metrics = { ...(raw.metrics || buildDefaultMetrics()) };
     if (body.addCertification) {
-      raw.metrics = { ...(raw.metrics || buildDefaultMetrics()) };
       const certs = Array.isArray(raw.metrics.certifications) ? [...raw.metrics.certifications] : [];
       if (!certs.includes(body.addCertification)) certs.push(body.addCertification);
       raw.metrics.certifications = certs;
     }
-    raw.updatedAt = new Date().toISOString();
+    if (emailChanged) {
+      raw.metrics.lastAdminEmailUpdateAt = nowIso;
+      if (prevEmail) {
+        store.users.forEach((u) => {
+          if (String(u.assignedMentorEmail || '').trim().toLowerCase() === prevEmail) {
+            u.assignedMentorEmail = raw.email;
+          }
+        });
+      }
+    }
+    if (passwordChanged) {
+      raw.metrics.manualPasswordOverride = true;
+      raw.metrics.lastAdminPasswordResetAt = nowIso;
+      if (actingAdmin.id !== targetId) {
+        store.sessions = store.sessions.filter((s) => s.userId !== targetId);
+        store.otpChallenges = store.otpChallenges.filter((c) => c.userId !== targetId);
+      }
+    }
+
+    raw.updatedAt = nowIso;
     saveStore(store);
 
     const user = sanitizeUser(raw);
     return {
+      ok: true,
       user,
+      users: listAllUsersForAdmin(store),
+      mentorCandidates: listMentorCandidates(store),
       inspector: {
         user,
         searches: store.searchLogs.filter((s) => s.userId === targetId),

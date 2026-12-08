@@ -3644,6 +3644,7 @@ function renderAdminView(stage) {
                   <td>
                     <div style="display:flex; gap:0.45rem; flex-wrap:wrap; align-items:center;">
                       <button type="button" class="btn btn-secondary btn-sm btn-inspect-user" data-uid="${escapeHtml(u.id)}">Inspect</button>
+                      <button type="button" class="btn btn-secondary btn-sm btn-edit-credentials" data-uid="${escapeHtml(u.id)}" data-name="${escapeHtml(u.name)}" data-email="${escapeHtml(u.email)}" data-empno="${escapeHtml(u.employeeNumber)}" data-status="${escapeHtml(u.status)}">Edit Login</button>
                       <button type="button" class="btn btn-secondary btn-sm btn-resend-welcome" data-uid="${escapeHtml(u.id)}" data-name="${escapeHtml(u.name)}" data-email="${escapeHtml(u.email)}" data-empno="${escapeHtml(u.employeeNumber)}">Resend Welcome</button>
                       ${u.id !== state.user?.id ? `
                         <button type="button" class="btn btn-danger-outline btn-sm btn-delete-user" data-uid="${escapeHtml(u.id)}" data-name="${escapeHtml(u.name)}" data-empno="${escapeHtml(u.employeeNumber)}">Delete</button>
@@ -4226,6 +4227,122 @@ function renderAdminView(stage) {
     };
   });
 
+  function openEditUserCredentialsModal({ userId, name, email, empNo, status }) {
+    openModal(`Edit User Email & Password: ${name}`, `
+      <div style="padding:0.75rem 0.9rem; background:var(--bg-surface-subtle); border-radius:8px; font-size:0.85rem; margin-bottom:1rem; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
+        <div><strong>${escapeHtml(name)}</strong> • <code class="mono-text">#${escapeHtml(empNo)}</code></div>
+        <span class="badge ${status === 'active' ? 'badge-ok' : 'badge-warn'}">${status === 'active' ? 'Active' : 'Pending Claim'}</span>
+      </div>
+
+      <div id="admin-cred-error" class="alert-box alert-error hidden" style="margin-bottom:0.9rem;"></div>
+
+      <form id="form-admin-edit-credentials">
+        <div class="form-group">
+          <label for="admin-cred-email">Email Address *</label>
+          <input type="email" id="admin-cred-email" required value="${escapeHtml(email || '')}" placeholder="employee@prestonmotor.com" />
+        </div>
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="admin-cred-password">New Password (Optional)</label>
+            <input type="password" id="admin-cred-password" placeholder="Leave blank to keep current password" autocomplete="new-password" />
+          </div>
+          <div class="form-group">
+            <label for="admin-cred-password-confirm">Confirm New Password</label>
+            <input type="password" id="admin-cred-password-confirm" placeholder="Re-enter new password" autocomplete="new-password" />
+          </div>
+        </div>
+        <p style="font-size:0.8rem; color:var(--text-secondary); margin:0.15rem 0 1rem; line-height:1.45;">
+          <strong>Password Rules:</strong> At least 8 characters total, 1 capital letter, 1 number, and 1 special character.
+          ${status !== 'active' ? ' Setting a password on a <strong>Pending Claim</strong> employee activates their login immediately.' : ' Leave the password fields blank to update only their email address.'}
+        </p>
+        <div style="display:flex; justify-content:flex-end; gap:0.55rem;">
+          <button type="button" id="btn-cancel-admin-cred" class="btn btn-secondary">Cancel</button>
+          <button type="submit" id="btn-save-admin-cred" class="btn btn-primary">Save Email &amp; Password</button>
+        </div>
+      </form>
+    `);
+
+    const errBox = document.getElementById('admin-cred-error');
+    const setCredErr = (msg) => {
+      if (!errBox) return;
+      if (!msg) {
+        errBox.textContent = '';
+        errBox.classList.add('hidden');
+      } else {
+        errBox.textContent = msg;
+        errBox.classList.remove('hidden');
+      }
+    };
+
+    const cancelBtn = document.getElementById('btn-cancel-admin-cred');
+    if (cancelBtn) cancelBtn.onclick = () => closeModal();
+
+    document.getElementById('form-admin-edit-credentials').onsubmit = async (ev) => {
+      ev.preventDefault();
+      setCredErr('');
+      const nextEmail = document.getElementById('admin-cred-email').value.trim().toLowerCase();
+      const nextPw = document.getElementById('admin-cred-password').value;
+      const confirmPw = document.getElementById('admin-cred-password-confirm').value;
+
+      if (!nextEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail)) {
+        setCredErr('Please enter a valid email address.');
+        return;
+      }
+      if (nextPw || confirmPw) {
+        if (nextPw !== confirmPw) {
+          setCredErr('New password and Confirm New Password do not match.');
+          return;
+        }
+        const pwCheck = validatePasswordPolicy(nextPw, 'New password');
+        if (!pwCheck.ok) {
+          setCredErr(pwCheck.error);
+          return;
+        }
+      }
+
+      const saveBtn = document.getElementById('btn-save-admin-cred');
+      if (saveBtn) saveBtn.disabled = true;
+      try {
+        const payload = { email: nextEmail };
+        if (nextPw) payload.newPassword = nextPw;
+        const res = await api(`/api/admin/users/${encodeURIComponent(userId)}`, {
+          method: 'PATCH',
+          body: JSON.stringify(payload)
+        });
+        if (res.user && state.user && res.user.id === state.user.id) {
+          state.user = res.user;
+        }
+        state.adminOverview = await api('/api/admin/overview');
+        closeModal();
+        const changedParts = [];
+        if (nextEmail !== String(email || '').trim().toLowerCase()) changedParts.push('email');
+        if (nextPw) changedParts.push('password');
+        showToast(
+          changedParts.length > 0
+            ? `Updated ${changedParts.join(' & ')} for ${name}!`
+            : `Saved credentials for ${name}!`
+        );
+        renderAdminView(stage);
+      } catch (err) {
+        setCredErr(err.message);
+      } finally {
+        if (saveBtn) saveBtn.disabled = false;
+      }
+    };
+  }
+
+  stage.querySelectorAll('.btn-edit-credentials').forEach((btn) => {
+    btn.onclick = () => {
+      openEditUserCredentialsModal({
+        userId: btn.dataset.uid,
+        name: btn.dataset.name,
+        email: btn.dataset.email,
+        empNo: btn.dataset.empno,
+        status: btn.dataset.status
+      });
+    };
+  });
+
   stage.querySelectorAll('.btn-inspect-user').forEach((btn) => {
     btn.onclick = async () => {
       const detail = await api(`/api/admin/users/${encodeURIComponent(btn.dataset.uid)}`);
@@ -4247,22 +4364,45 @@ function renderAdminView(stage) {
           </div>
         </div>
 
-        <form id="form-admin-update-mentor" style="display:flex; gap:0.55rem; align-items:flex-end; margin-bottom:1.2rem; flex-wrap:wrap;">
-          <div class="form-group" style="margin:0; flex:1; min-width:190px;">
-            <label>Update Assigned Mentor</label>
-            <select id="edit-mentor-id">
-              ${inspectorMentors.map((m) => `<option value="${escapeHtml(m.id)}" ${m.name === u.assignedMentorName ? 'selected' : ''}>${escapeHtml(m.name)} (#${escapeHtml(m.employeeNumber)} • ${escapeHtml(m.jobRole || m.location)})</option>`).join('')}
-            </select>
+        <div id="inspector-update-error" class="alert-box alert-error hidden" style="margin-bottom:0.85rem;"></div>
+
+        <form id="form-admin-update-mentor" style="padding:0.95rem; border:1px solid var(--border-subtle); border-radius:8px; margin-bottom:1.2rem;">
+          <div class="form-row-2" style="margin-bottom:0.65rem;">
+            <div class="form-group" style="margin:0;">
+              <label for="edit-user-email">Email Address *</label>
+              <input type="email" id="edit-user-email" required value="${escapeHtml(u.email || '')}" placeholder="employee@prestonmotor.com" />
+            </div>
+            <div class="form-group" style="margin:0;">
+              <label for="edit-mentor-id">Update Assigned Mentor</label>
+              <select id="edit-mentor-id">
+                ${inspectorMentors.map((m) => `<option value="${escapeHtml(m.id)}" ${m.name === u.assignedMentorName ? 'selected' : ''}>${escapeHtml(m.name)} (#${escapeHtml(m.employeeNumber)} • ${escapeHtml(m.jobRole || m.location)})</option>`).join('')}
+              </select>
+            </div>
           </div>
-          <div class="form-group" style="margin:0; flex:1; min-width:170px;">
-            <label>Award OEM / ASE Certification</label>
-            <input type="text" id="edit-add-cert" placeholder="e.g. Ford Master Certified" />
+          <div class="form-row-2" style="margin-bottom:0.45rem;">
+            <div class="form-group" style="margin:0;">
+              <label for="edit-user-password">Set New Password (Optional)</label>
+              <input type="password" id="edit-user-password" placeholder="Leave blank to keep current (8+ chars, 1 A-Z, 1 0-9, 1 symbol)" autocomplete="new-password" />
+            </div>
+            <div class="form-group" style="margin:0;">
+              <label for="edit-user-password-confirm">Confirm New Password</label>
+              <input type="password" id="edit-user-password-confirm" placeholder="Re-enter new password" autocomplete="new-password" />
+            </div>
           </div>
-          <button type="submit" class="btn btn-secondary btn-sm">Update Record</button>
-          <button type="button" id="btn-modal-resend-welcome" class="btn btn-secondary btn-sm">Resend Welcome Email</button>
-          ${u.id !== state.user?.id ? `
-            <button type="button" id="btn-modal-delete-emp" class="btn btn-danger-outline btn-sm">Delete Employee</button>
-          ` : ''}
+          <p style="font-size:0.78rem; color:var(--text-secondary); margin:0 0 0.75rem;">
+            Password rules: at least 8 characters total, 1 capital letter, 1 number, and 1 special character.
+          </p>
+          <div style="display:flex; gap:0.55rem; align-items:flex-end; flex-wrap:wrap;">
+            <div class="form-group" style="margin:0; flex:1; min-width:190px;">
+              <label for="edit-add-cert">Award OEM / ASE Certification</label>
+              <input type="text" id="edit-add-cert" placeholder="e.g. Ford Master Certified" />
+            </div>
+            <button type="submit" class="btn btn-primary btn-sm">Update Record &amp; Credentials</button>
+            <button type="button" id="btn-modal-resend-welcome" class="btn btn-secondary btn-sm">Resend Welcome Email</button>
+            ${u.id !== state.user?.id ? `
+              <button type="button" id="btn-modal-delete-emp" class="btn btn-danger-outline btn-sm">Delete Employee</button>
+            ` : ''}
+          </div>
         </form>
 
         <h3>Natural-Language Knowledge Base Searches (${detail.searches.length})</h3>
@@ -4320,22 +4460,66 @@ function renderAdminView(stage) {
         };
       }
 
+      const inspErrBox = document.getElementById('inspector-update-error');
+      const setInspErr = (msg) => {
+        if (!inspErrBox) return;
+        if (!msg) {
+          inspErrBox.textContent = '';
+          inspErrBox.classList.add('hidden');
+        } else {
+          inspErrBox.textContent = msg;
+          inspErrBox.classList.remove('hidden');
+        }
+      };
+
       document.getElementById('form-admin-update-mentor').onsubmit = async (ev) => {
         ev.preventDefault();
+        setInspErr('');
+        const nextEmail = document.getElementById('edit-user-email').value.trim().toLowerCase();
+        const nextPw = document.getElementById('edit-user-password').value;
+        const confirmPw = document.getElementById('edit-user-password-confirm').value;
+
+        if (!nextEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail)) {
+          setInspErr('Please enter a valid email address.');
+          return;
+        }
+        if (nextPw || confirmPw) {
+          if (nextPw !== confirmPw) {
+            setInspErr('New password and Confirm New Password do not match.');
+            return;
+          }
+          const pwCheck = validatePasswordPolicy(nextPw, 'New password');
+          if (!pwCheck.ok) {
+            setInspErr(pwCheck.error);
+            return;
+          }
+        }
+
         const chosenMentorId = document.getElementById('edit-mentor-id').value;
         const chosenMentor = inspectorMentors.find((m) => m.id === chosenMentorId);
-        await api(`/api/admin/users/${encodeURIComponent(u.id)}`, {
-          method: 'PATCH',
-          body: JSON.stringify({
-            assignedMentorName: chosenMentor?.name || u.assignedMentorName,
-            assignedMentorEmail: chosenMentor?.email || u.assignedMentorEmail,
-            addCertification: document.getElementById('edit-add-cert').value.trim()
-          })
-        });
-        state.adminOverview = await api('/api/admin/overview');
-        closeModal();
-        showToast('Updated employee mentor & certifications!');
-        renderAdminView(stage);
+        const payload = {
+          email: nextEmail,
+          assignedMentorName: chosenMentor?.name || u.assignedMentorName,
+          assignedMentorEmail: chosenMentor?.email || u.assignedMentorEmail,
+          addCertification: document.getElementById('edit-add-cert').value.trim()
+        };
+        if (nextPw) payload.newPassword = nextPw;
+
+        try {
+          const res = await api(`/api/admin/users/${encodeURIComponent(u.id)}`, {
+            method: 'PATCH',
+            body: JSON.stringify(payload)
+          });
+          if (res.user && state.user && res.user.id === state.user.id) {
+            state.user = res.user;
+          }
+          state.adminOverview = await api('/api/admin/overview');
+          closeModal();
+          showToast(`Updated record & credentials for ${u.name}!`);
+          renderAdminView(stage);
+        } catch (err) {
+          setInspErr(err.message);
+        }
       };
     };
   });

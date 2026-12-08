@@ -1770,12 +1770,75 @@ export class OnboardingDatabase {
     return { user, searches, coachingSessions, moduleProgress, checkIns, careerPath };
   }
 
-  updateUserAdminFields(userId, { assignedMentorName, assignedMentorEmail, supervisorName, location, jobRole, systemKey, systemStatus, addCertification }) {
+  updateUserAdminFields(
+    userId,
+    {
+      email,
+      newPassword,
+      password,
+      assignedMentorName,
+      assignedMentorEmail,
+      supervisorName,
+      location,
+      jobRole,
+      systemKey,
+      systemStatus,
+      addCertification
+    } = {},
+    actingAdminUser = null
+  ) {
     const raw = this.getUserById(userId);
     if (!raw) throw new Error('User not found.');
     const user = this.sanitizeUser(raw);
+    const nowIso = new Date().toISOString();
+
+    let nextEmail = raw.email;
+    let emailChanged = false;
+    if (email !== undefined && email !== null) {
+      const cleanEmail = String(email).trim().toLowerCase();
+      if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        throw new Error('Please enter a valid email address.');
+      }
+      const conflict = this.db
+        .prepare('SELECT id, name FROM users WHERE lower(email) = lower(?) AND id != ? LIMIT 1')
+        .get(cleanEmail, userId);
+      if (conflict) {
+        throw new Error(`Email "${cleanEmail}" is already assigned to another account (${conflict.name}).`);
+      }
+      if (cleanEmail !== String(raw.email || '').trim().toLowerCase()) {
+        nextEmail = cleanEmail;
+        emailChanged = true;
+      }
+    }
+
+    let nextPasswordHash = raw.password_hash;
+    let nextStatus = raw.status;
+    let passwordChanged = false;
+    const rawNewPw =
+      newPassword !== undefined && newPassword !== null && String(newPassword) !== ''
+        ? String(newPassword)
+        : password !== undefined && password !== null && String(password) !== ''
+          ? String(password)
+          : '';
+    if (rawNewPw.length > 0) {
+      const pwCheck = validatePasswordPolicy(rawNewPw, 'New password');
+      if (!pwCheck.ok) {
+        throw new Error(pwCheck.error);
+      }
+      nextPasswordHash = hashPassword(rawNewPw);
+      nextStatus = 'active';
+      passwordChanged = true;
+    }
 
     const systems = { ...user.systemAccess };
+    if (
+      emailChanged &&
+      systems.crm &&
+      systems.crm.username &&
+      String(systems.crm.username).trim().toLowerCase() === String(raw.email || '').trim().toLowerCase()
+    ) {
+      systems.crm = { ...systems.crm, username: nextEmail };
+    }
     if (systemKey && systems[systemKey]) {
       systems[systemKey] = { ...systems[systemKey], status: systemStatus || 'Provisioned' };
     } else if (systemKey) {
@@ -1788,13 +1851,24 @@ export class OnboardingDatabase {
       if (!certs.includes(addCertification)) certs.push(addCertification);
       metrics.certifications = certs;
     }
+    if (emailChanged) {
+      metrics.lastAdminEmailUpdateAt = nowIso;
+    }
+    if (passwordChanged) {
+      metrics.manualPasswordOverride = true;
+      metrics.lastAdminPasswordResetAt = nowIso;
+    }
 
     this.db.prepare(`
       UPDATE users
-      SET assigned_mentor_name = ?, assigned_mentor_email = ?, supervisor_name = ?,
+      SET email = ?, password_hash = ?, status = ?,
+          assigned_mentor_name = ?, assigned_mentor_email = ?, supervisor_name = ?,
           location = ?, job_role = ?, system_access_json = ?, metrics_json = ?, updated_at = ?
       WHERE id = ?
     `).run(
+      nextEmail,
+      nextPasswordHash,
+      nextStatus,
       assignedMentorName ?? raw.assigned_mentor_name,
       assignedMentorEmail ?? raw.assigned_mentor_email,
       supervisorName ?? raw.supervisor_name,
@@ -1802,9 +1876,21 @@ export class OnboardingDatabase {
       jobRole ?? raw.job_role,
       JSON.stringify(systems),
       JSON.stringify(metrics),
-      new Date().toISOString(),
+      nowIso,
       userId
     );
+
+    if (emailChanged && raw.email) {
+      this.db
+        .prepare('UPDATE users SET assigned_mentor_email = ? WHERE lower(assigned_mentor_email) = lower(?)')
+        .run(nextEmail, raw.email);
+    }
+
+    if (passwordChanged && (!actingAdminUser || actingAdminUser.id !== userId)) {
+      this.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+      this.db.prepare('DELETE FROM otp_challenges WHERE user_id = ?').run(userId);
+    }
+
     return this.sanitizeUser(this.getUserById(userId));
   }
 

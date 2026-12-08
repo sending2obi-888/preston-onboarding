@@ -1540,8 +1540,14 @@ export const server = http.createServer(async (req, res) => {
       if (!user) return;
       const targetId = decodeURIComponent(pathname.slice('/api/admin/users/'.length));
       const body = await readJsonBody(req);
-      const updated = db.updateUserAdminFields(targetId, body);
-      return sendJson(res, 200, { user: updated, inspector: db.getUserAdminInspector(targetId) });
+      const updated = db.updateUserAdminFields(targetId, body, user);
+      return sendJson(res, 200, {
+        ok: true,
+        user: updated,
+        users: db.listAllUsersForAdmin(),
+        mentorCandidates: db.listMentorCandidates(),
+        inspector: db.getUserAdminInspector(targetId)
+      });
     }
 
     if (pathname.startsWith('/api/admin/users/') && req.method === 'DELETE') {

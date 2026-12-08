@@ -769,6 +769,14 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
           TextButton.icon(
             onPressed: () {
               Navigator.pop(context);
+              _showEditCredentialsDialog(u);
+            },
+            icon: const Icon(Icons.lock_reset_outlined, size: 18),
+            label: const Text('Edit Email / Password'),
+          ),
+          TextButton.icon(
+            onPressed: () {
+              Navigator.pop(context);
               _resendWelcomeEmail(u);
             },
             icon: const Icon(Icons.forward_to_inbox_outlined, size: 18),
@@ -791,6 +799,213 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
             child: const Text('Close'),
           ),
         ],
+      ),
+    );
+  }
+
+  Future<void> _showEditCredentialsDialog(Map<String, dynamic> u) async {
+    final emailCtrl =
+        TextEditingController(text: (u['email'] ?? '').toString());
+    final pwCtrl = TextEditingController();
+    final confirmPwCtrl = TextEditingController();
+    final userId = u['id'].toString();
+    final name = (u['name'] ?? 'Employee').toString();
+    final empNo = (u['employeeNumber'] ?? '').toString();
+    final isActive = u['status'] == 'active';
+    var obscurePw = true;
+    var isSaving = false;
+    String? dialogError;
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: Text('Edit Login: $name (#$empNo)'),
+          content: SizedBox(
+            width: 460,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 7),
+                    decoration: BoxDecoration(
+                      color: isActive
+                          ? const Color(0xFFECFDF5)
+                          : const Color(0xFFFFFBEB),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      isActive
+                          ? 'Status: Active — leave password blank to update only email.'
+                          : 'Status: Pending Claim — setting a password activates login immediately.',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: isActive
+                            ? const Color(0xFF065F46)
+                            : const Color(0xFF92400E),
+                      ),
+                    ),
+                  ),
+                  if (dialogError != null) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: Colors.red.shade50,
+                        border: Border.all(color: Colors.red.shade200),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        dialogError!,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: Colors.red.shade800,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: emailCtrl,
+                    keyboardType: TextInputType.emailAddress,
+                    decoration: const InputDecoration(
+                      labelText: 'Email Address *',
+                      hintText: 'employee@prestonmotor.com',
+                      prefixIcon: Icon(Icons.alternate_email),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: pwCtrl,
+                    obscureText: obscurePw,
+                    decoration: InputDecoration(
+                      labelText: 'New Password (Optional)',
+                      hintText: 'Leave blank to keep current password',
+                      prefixIcon: const Icon(Icons.lock_outline),
+                      suffixIcon: IconButton(
+                        tooltip:
+                            obscurePw ? 'Show password' : 'Hide password',
+                        icon: Icon(
+                          obscurePw
+                              ? Icons.visibility_outlined
+                              : Icons.visibility_off_outlined,
+                        ),
+                        onPressed: () =>
+                            setDialogState(() => obscurePw = !obscurePw),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: confirmPwCtrl,
+                    obscureText: obscurePw,
+                    decoration: const InputDecoration(
+                      labelText: 'Confirm New Password',
+                      hintText: 'Re-enter new password',
+                      prefixIcon: Icon(Icons.verified_user_outlined),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  const Text(
+                    'Password Rules: At least 8 characters total, 1 capital letter, 1 number, and 1 special character.',
+                    style: TextStyle(fontSize: 12, color: Colors.black54),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: isSaving ? null : () => Navigator.pop(dialogContext),
+              child: const Text('Cancel'),
+            ),
+            FilledButton.icon(
+              onPressed: isSaving
+                  ? null
+                  : () async {
+                      final nextEmail = emailCtrl.text.trim().toLowerCase();
+                      final nextPw = pwCtrl.text;
+                      final confirmPw = confirmPwCtrl.text;
+                      final emailRegex =
+                          RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$');
+
+                      if (nextEmail.isEmpty ||
+                          !emailRegex.hasMatch(nextEmail)) {
+                        setDialogState(() {
+                          dialogError =
+                              'Please enter a valid email address.';
+                        });
+                        return;
+                      }
+                      if (nextPw.isNotEmpty || confirmPw.isNotEmpty) {
+                        if (nextPw != confirmPw) {
+                          setDialogState(() {
+                            dialogError =
+                                'New password and Confirm New Password do not match.';
+                          });
+                          return;
+                        }
+                        final pwErr =
+                            OnboardingService.validatePasswordRules(
+                          nextPw,
+                          label: 'New password',
+                        );
+                        if (pwErr != null) {
+                          setDialogState(() => dialogError = pwErr);
+                          return;
+                        }
+                      }
+
+                      setDialogState(() {
+                        dialogError = null;
+                        isSaving = true;
+                      });
+                      try {
+                        await _svc.adminUpdateUserCredentials(
+                          userId: userId,
+                          email: nextEmail,
+                          newPassword: nextPw.isNotEmpty ? nextPw : null,
+                        );
+                        if (!dialogContext.mounted) return;
+                        Navigator.pop(dialogContext);
+                        if (!mounted) return;
+                        final changed = <String>[];
+                        if (nextEmail !=
+                            (u['email'] ?? '')
+                                .toString()
+                                .trim()
+                                .toLowerCase()) {
+                          changed.add('email');
+                        }
+                        if (nextPw.isNotEmpty) changed.add('password');
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              changed.isNotEmpty
+                                  ? 'Updated ${changed.join(' & ')} for $name!'
+                                  : 'Saved credentials for $name!',
+                            ),
+                          ),
+                        );
+                      } catch (e) {
+                        setDialogState(() {
+                          isSaving = false;
+                          dialogError =
+                              e.toString().replaceFirst('Exception: ', '');
+                        });
+                      }
+                    },
+              icon: const Icon(Icons.save_outlined, size: 18),
+              label: Text(isSaving ? 'Saving...' : 'Save Changes'),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1503,38 +1718,99 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
             const SizedBox(height: 8),
             ...users.map((u) {
               final isSelf = u['id'] == _svc.currentUser?['id'];
+              final isActive = u['status'] == 'active';
               return Card(
                 margin: const EdgeInsets.only(bottom: 8),
-                child: ListTile(
-                  title: Text(
-                    '${u['name']} (#${u['employeeNumber']})',
-                    style: const TextStyle(fontWeight: FontWeight.w700),
-                  ),
-                  subtitle: Text(
-                    '${u['email']}\nMentor: ${u['assignedMentorName']} • Searches: ${u['searchCount'] ?? 0} • Coaching: ${u['coachingSessionCount'] ?? 0}',
-                  ),
-                  isThreeLine: true,
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
+                child: Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      OutlinedButton(
-                        onPressed: () => _inspectUser(u['id'].toString()),
-                        child: const Text('Inspect'),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              '${u['name']} (#${u['employeeNumber']})',
+                              style:
+                                  const TextStyle(fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: isActive
+                                  ? const Color(0xFFECFDF5)
+                                  : const Color(0xFFFFFBEB),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Text(
+                              isActive ? 'Active' : 'Pending Claim',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                                color: isActive
+                                    ? const Color(0xFF065F46)
+                                    : const Color(0xFF92400E),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-                      const SizedBox(width: 4),
-                      IconButton(
-                        tooltip: 'Resend Welcome Email',
-                        icon: const Icon(Icons.forward_to_inbox_outlined),
-                        onPressed: () => _resendWelcomeEmail(u),
+                      const SizedBox(height: 4),
+                      Text(
+                        '${u['email']}\nMentor: ${u['assignedMentorName']} • Searches: ${u['searchCount'] ?? 0} • Coaching: ${u['coachingSessionCount'] ?? 0}',
+                        style: const TextStyle(
+                            fontSize: 13, color: Colors.black87),
                       ),
-                      if (!isSelf) ...[
-                        IconButton(
-                          tooltip: 'Delete Employee',
-                          color: Colors.red.shade700,
-                          icon: const Icon(Icons.delete_outline),
-                          onPressed: () => _confirmDeleteUser(u),
-                        ),
-                      ],
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            onPressed: () =>
+                                _inspectUser(u['id'].toString()),
+                            icon: const Icon(Icons.person_search_outlined,
+                                size: 17),
+                            label: const Text('Inspect'),
+                          ),
+                          OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            onPressed: () => _showEditCredentialsDialog(u),
+                            icon:
+                                const Icon(Icons.lock_reset_outlined, size: 17),
+                            label: const Text('Edit Login'),
+                          ),
+                          OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            onPressed: () => _resendWelcomeEmail(u),
+                            icon: const Icon(
+                                Icons.forward_to_inbox_outlined,
+                                size: 17),
+                            label: const Text('Resend Welcome'),
+                          ),
+                          if (!isSelf)
+                            OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                foregroundColor: Colors.red.shade700,
+                              ),
+                              onPressed: () => _confirmDeleteUser(u),
+                              icon: const Icon(Icons.delete_outline, size: 17),
+                              label: const Text('Delete'),
+                            ),
+                        ],
+                      ),
                     ],
                   ),
                 ),

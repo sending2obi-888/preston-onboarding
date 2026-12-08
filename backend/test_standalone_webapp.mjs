@@ -665,6 +665,115 @@ async function runTests() {
   });
   assert.equal(syncedLogin.requires2fa, true);
 
+  // Verify Admin manual Email & Password updates in standalone GitHub Pages engine
+  const freshOverview = await standaloneApiRequest('/api/admin/overview', { method: 'GET' }, activeAdminToken);
+  const syncedTestUser = freshOverview.users.find((u) => u.employeeNumber === '9876');
+  const otherExistingUser = freshOverview.users.find((u) => u.id !== syncedTestUser.id);
+  assert.ok(syncedTestUser && otherExistingUser);
+
+  await assert.rejects(
+    () =>
+      standaloneApiRequest(
+        `/api/admin/users/${encodeURIComponent(syncedTestUser.id)}`,
+        { method: 'PATCH', body: { email: otherExistingUser.email } },
+        activeAdminToken
+      ),
+    /already assigned to another account/
+  );
+
+  await assert.rejects(
+    () =>
+      standaloneApiRequest(
+        `/api/admin/users/${encodeURIComponent(syncedTestUser.id)}`,
+        { method: 'PATCH', body: { newPassword: 'nouppercase1!' } },
+        activeAdminToken
+      ),
+    /must contain at least 8 characters total, 1 capital letter, 1 number, and 1 special character/
+  );
+
+  const adminSetPw = `Reset9-${crypto.randomBytes(6).toString('hex')}#`;
+  const manualPatchRes = await standaloneApiRequest(
+    `/api/admin/users/${encodeURIComponent(syncedTestUser.id)}`,
+    {
+      method: 'PATCH',
+      body: {
+        email: 'test.account.manual@prestonmotor.com',
+        newPassword: adminSetPw
+      }
+    },
+    activeAdminToken
+  );
+  assert.equal(manualPatchRes.ok, true);
+  assert.equal(manualPatchRes.user.email, 'test.account.manual@prestonmotor.com');
+  assert.equal(manualPatchRes.user.status, 'active');
+
+  // Old password must fail; new email + new password must succeed!
+  await assert.rejects(
+    () =>
+      standaloneApiRequest('/api/auth/login', {
+        method: 'POST',
+        body: {
+          identifier: 'test.account.manual@prestonmotor.com',
+          email: 'test.account.manual@prestonmotor.com',
+          password: testAccountPw
+        }
+      }),
+    /Invalid username\/email or password/
+  );
+
+  const loginWithManualCreds = await standaloneApiRequest('/api/auth/login', {
+    method: 'POST',
+    body: {
+      identifier: 'test.account.manual@prestonmotor.com',
+      email: 'test.account.manual@prestonmotor.com',
+      password: adminSetPw
+    }
+  });
+  assert.equal(loginWithManualCreds.requires2fa, true);
+
+  // Pending new hire manually assigned a password by Admin becomes active immediately
+  const pendingManualReg = await standaloneApiRequest(
+    '/api/admin/users',
+    {
+      method: 'POST',
+      body: {
+        name: 'Direct Activated Hire',
+        employeeNumber: '9878',
+        email: 'direct.hire@prestonmotor.com',
+        location: 'Preston Ford',
+        jobRole: 'Sales Consultant',
+        supervisorName: 'Theresa Whalen'
+      }
+    },
+    activeAdminToken
+  );
+  assert.equal(pendingManualReg.user.status, 'pending_claim');
+
+  const directPw = `Direct8-${crypto.randomBytes(6).toString('hex')}!`;
+  const directActivatePatch = await standaloneApiRequest(
+    `/api/admin/users/${encodeURIComponent(pendingManualReg.user.id)}`,
+    {
+      method: 'PATCH',
+      body: {
+        email: 'direct.hire.active@prestonmotor.com',
+        newPassword: directPw
+      }
+    },
+    activeAdminToken
+  );
+  assert.equal(directActivatePatch.user.status, 'active');
+  assert.equal(directActivatePatch.user.email, 'direct.hire.active@prestonmotor.com');
+
+  const directHireLogin = await standaloneApiRequest('/api/auth/login', {
+    method: 'POST',
+    body: {
+      identifier: 'direct.hire.active@prestonmotor.com',
+      email: 'direct.hire.active@prestonmotor.com',
+      password: directPw
+    }
+  });
+  assert.equal(directHireLogin.requires2fa, true);
+
   console.log('ALL GITHUB PAGES STANDALONE WEB APP E2E TESTS PASSED!');
 }
 

@@ -526,7 +526,60 @@ const pwSetupMail = commsMod.buildNewHirePasswordSetupEmail({
 assert.match(pwSetupMail.passwordSetupUrl, /createPassword=1&source=mobile/);
 assert.match(pwSetupMail.body, /Test Account/);
 
+// Verify Admin manual email & password update (updateUserAdminFields)
+const allUsersBefore = testDb.listAllUsersForAdmin();
+const anotherUser = allUsersBefore.find((u) => u.id !== testAcct.id);
+assert.ok(anotherUser);
+
+assert.throws(
+  () => testDb.updateUserAdminFields(testAcct.id, { email: 'not-an-email' }),
+  /Please enter a valid email address/
+);
+
+assert.throws(
+  () => testDb.updateUserAdminFields(testAcct.id, { email: anotherUser.email }),
+  /already assigned to another account/
+);
+
+assert.throws(
+  () => testDb.updateUserAdminFields(testAcct.id, { newPassword: 'weakpassword' }),
+  /must contain at least 8 characters total, 1 capital letter, 1 number, and 1 special character/
+);
+
+const manualNewPw = `Manual9-${crypto.randomBytes(6).toString('hex')}!`;
+const updatedCreds = testDb.updateUserAdminFields(testAcct.id, {
+  email: 'test.account.updated@prestonmotor.com',
+  newPassword: manualNewPw
+});
+assert.equal(updatedCreds.email, 'test.account.updated@prestonmotor.com');
+assert.equal(updatedCreds.status, 'active');
+
+const rawAfterManual = testDb.getUserByEmail('test.account.updated@prestonmotor.com');
+assert.ok(rawAfterManual);
+const { verifyPassword } = await import('./db.mjs');
+assert.equal(verifyPassword(testAcctRandomPw, rawAfterManual.password_hash), false, 'Old password must no longer match');
+assert.equal(verifyPassword(manualNewPw, rawAfterManual.password_hash), true, 'New manual password must verify');
+
+// Verify Admin manually setting password on a pending_claim user activates them immediately
+const pendingHire = testDb.createPreRegisteredEmployee({
+  name: 'Manual Pending Hire',
+  email: 'pending.manual@prestonmotor.com',
+  employeeNumber: '9877',
+  assignedMentorName: 'Theresa Whalen',
+  location: 'Preston Ford',
+  jobRole: 'Sales Consultant',
+  supervisorName: 'Theresa Whalen'
+});
+assert.equal(pendingHire.status, 'pending_claim');
+const pendingActivatedPw = `Ready8-${crypto.randomBytes(6).toString('hex')}!`;
+const activatedByAdmin = testDb.updateUserAdminFields(pendingHire.id, {
+  email: 'pending.ready@prestonmotor.com',
+  newPassword: pendingActivatedPw
+});
+assert.equal(activatedByAdmin.email, 'pending.ready@prestonmotor.com');
+assert.equal(activatedByAdmin.status, 'active');
+const rawPendingReady = testDb.getUserByEmail('pending.ready@prestonmotor.com');
+assert.equal(verifyPassword(pendingActivatedPw, rawPendingReady.password_hash), true);
+
 console.log('ALL BACKEND TESTS PASSED SUCCESSFULLY!');
 try { fs.unlinkSync(tmpDbPath); } catch {}
-
-

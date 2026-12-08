@@ -3363,6 +3363,128 @@ class OnboardingService extends ChangeNotifier {
     };
   }
 
+  Future<Map<String, dynamic>> adminUpdateUserCredentials({
+    required String userId,
+    String? email,
+    String? newPassword,
+  }) async {
+    final cleanEmail = email?.trim().toLowerCase();
+    if (cleanEmail != null) {
+      final emailRegex = RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$');
+      if (cleanEmail.isEmpty || !emailRegex.hasMatch(cleanEmail)) {
+        throw Exception('Please enter a valid email address.');
+      }
+    }
+
+    final rawNewPw = newPassword ?? '';
+    if (rawNewPw.isNotEmpty) {
+      final pwErr = validatePasswordRules(rawNewPw, label: 'New password');
+      if (pwErr != null) {
+        throw Exception(pwErr);
+      }
+    }
+
+    if (isOnlineBackend && !_token.startsWith('local-session:')) {
+      final body = <String, dynamic>{};
+      if (cleanEmail != null) body['email'] = cleanEmail;
+      if (rawNewPw.isNotEmpty) body['newPassword'] = rawNewPw;
+
+      final res = await _apiCall(
+        '/api/admin/users/${Uri.encodeComponent(userId)}',
+        method: 'PATCH',
+        body: body,
+      );
+      if (res['user'] is Map && currentUser != null && userId == currentUser!['id']) {
+        currentUser = Map<String, dynamic>.from(res['user'] as Map);
+      }
+      if (adminOverview != null && res['users'] is List) {
+        adminOverview = {
+          ...adminOverview!,
+          'users': List<Map<String, dynamic>>.from(res['users'] as List),
+          if (res['mentorCandidates'] is List)
+            'mentorCandidates':
+                List<Map<String, dynamic>>.from(res['mentorCandidates'] as List),
+        };
+      } else {
+        adminOverview = await _apiCall('/api/admin/overview');
+      }
+      notifyListeners();
+      return res;
+    }
+
+    final idx = _localUsers.indexWhere((u) => u['id'] == userId);
+    if (idx < 0) throw Exception('Employee record not found.');
+
+    final prevEmail = (_localUsers[idx]['email'] ?? '').toString().trim().toLowerCase();
+    if (cleanEmail != null) {
+      final conflictIdx = _localUsers.indexWhere(
+        (u) =>
+            u['id'] != userId &&
+            (u['email'] ?? '').toString().trim().toLowerCase() == cleanEmail,
+      );
+      if (conflictIdx >= 0) {
+        final conflictName = _localUsers[conflictIdx]['name'] ?? 'another user';
+        throw Exception(
+          'Email "$cleanEmail" is already assigned to another account ($conflictName).',
+        );
+      }
+      _localUsers[idx]['email'] = cleanEmail;
+      if (prevEmail.isNotEmpty && prevEmail != cleanEmail) {
+        for (final other in _localUsers) {
+          if ((other['assignedMentorEmail'] ?? '')
+                  .toString()
+                  .trim()
+                  .toLowerCase() ==
+              prevEmail) {
+            other['assignedMentorEmail'] = cleanEmail;
+          }
+        }
+      }
+    }
+
+    if (rawNewPw.isNotEmpty) {
+      String hashed = '';
+      if (!kIsWeb) {
+        try {
+          final rng = Random.secure();
+          final saltBytes =
+              List<int>.generate(16, (_) => rng.nextInt(256));
+          final saltHex = saltBytes
+              .map((b) => b.toRadixString(16).padLeft(2, '0'))
+              .join();
+          final digest = (await _filesChannel.invokeMethod<String>(
+                'sha256Hex',
+                {'input': '$saltHex:$rawNewPw'},
+              )) ??
+              '';
+          if (digest.length == 64) {
+            hashed = 'sha256\$$saltHex\$${digest.toLowerCase()}';
+          }
+        } catch (_) {}
+      }
+      if (hashed.isNotEmpty) {
+        _localUsers[idx]['passwordHash'] = hashed;
+        _localUsers[idx]['password'] = '';
+      } else {
+        _localUsers[idx]['passwordHash'] = '';
+        _localUsers[idx]['password'] = rawNewPw;
+      }
+      _localUsers[idx]['status'] = 'active';
+    }
+
+    if (currentUser != null && currentUser!['id'] == userId) {
+      currentUser = Map<String, dynamic>.from(_localUsers[idx]);
+    }
+
+    _saveLocalState();
+    _buildLocalLeadershipViews();
+    notifyListeners();
+    return {
+      'ok': true,
+      'user': Map<String, dynamic>.from(_localUsers[idx]),
+    };
+  }
+
   Future<void> adminDeleteEmployee(String userId) async {
     if (userId == currentUser?['id']) {
       throw Exception('You cannot delete your own active Administrator account.');

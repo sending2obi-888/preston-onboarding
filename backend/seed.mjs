@@ -21,7 +21,13 @@ export function seedInitialData(onboardingDb) {
     rawDb.prepare("SELECT * FROM users WHERE role_type = 'admin' LIMIT 1").get();
 
   if (existingByEmpOrEmail) {
-    if (configuredAdminPw) {
+    let existingMetrics = {};
+    try {
+      existingMetrics = JSON.parse(existingByEmpOrEmail.metrics_json || '{}');
+    } catch {
+      existingMetrics = {};
+    }
+    if (configuredAdminPw && !existingMetrics.manualPasswordOverride) {
       rawDb.prepare(`
         UPDATE users
         SET name = ?, employee_number = ?, password_hash = ?, phone = COALESCE(NULLIF(?, ''), phone),

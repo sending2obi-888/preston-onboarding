@@ -24,6 +24,26 @@ export const PRESTON_ROLES = [
   'Accounting & Deal Admin'
 ];
 
+export const KB_CATEGORIES = [
+  'CRM & Systems',
+  'Sales Process',
+  'Compliance & Disclosures',
+  'Handbook & Culture',
+  'Product & Lot Operations',
+  'Sales Consultants'
+];
+
+export function normalizeKbCategories(rawCategories, fallback = 'CRM & Systems') {
+  let list = [];
+  if (Array.isArray(rawCategories)) {
+    list = rawCategories.flatMap((c) => String(c || '').split(/\s*•\s*|\s*,\s*(?=[A-Z])/)).map((c) => c.trim()).filter(Boolean);
+  } else if (typeof rawCategories === 'string' && rawCategories.trim()) {
+    list = rawCategories.split(/\s*•\s*/).map((c) => c.trim()).filter(Boolean);
+  }
+  const unique = [...new Set(list)];
+  return unique.length > 0 ? unique : [fallback];
+}
+
 export const KNOWLEDGE_BASE_ARTICLES = [
   {
     id: 'kb-cdk-crm-basics',
@@ -639,6 +659,8 @@ export async function parseAndAnswerQuestion(query, customArticles = [], geminiA
     const summaryLower = (article.summary || '').toLowerCase();
     const contentLower = (article.content || '').toLowerCase();
     const directLower = (article.directAnswer || '').toLowerCase();
+    const articleCats = normalizeKbCategories(article.categories ?? article.category);
+    const categoriesLower = articleCats.join(' ').toLowerCase();
     const tagsLower = (article.tags || []).map((t) => t.toLowerCase());
 
     for (const tag of tagsLower) {
@@ -649,6 +671,7 @@ export async function parseAndAnswerQuestion(query, customArticles = [], geminiA
       const weight = isOriginal ? 1.0 : 0.55;
       if (titleLower.includes(token)) score += 10 * weight;
       if (tagsLower.some((tg) => tg.includes(token))) score += 9 * weight;
+      if (categoriesLower.includes(token)) score += 6 * weight;
       if (directLower.includes(token)) score += 6 * weight;
       if (summaryLower.includes(token)) score += 5 * weight;
       if (contentLower.includes(token)) score += 3 * weight;
@@ -721,12 +744,13 @@ export async function parseAndAnswerQuestion(query, customArticles = [], geminiA
         `- **Need Direct Help?** Reach out to your assigned **Culture Mentor** or **Direct Supervisor** listed in your Account tab.`;
     } else {
       const secondaryNote = supporting.length
-        ? `\n\n**Related Preston Guides:** ${supporting.map((s) => `*${s.title}* (${s.category})`).join(' • ')}`
+        ? `\n\n**Related Preston Guides:** ${supporting.map((s) => `*${s.title}* (${normalizeKbCategories(s.categories ?? s.category).join(' • ')})`).join(' • ')}`
         : '';
       synthesizedAnswer = `${primary.directAnswer}\n\n**Source:** *${primary.title}* — \`${primary.source}\`${secondaryNote}`;
     }
   }
 
+  const primaryCats = normalizeKbCategories(primary.categories ?? primary.category);
   return {
     query: cleanQuery,
     intent,
@@ -736,16 +760,21 @@ export async function parseAndAnswerQuestion(query, customArticles = [], geminiA
     primaryArticle: {
       id: primary.id,
       title: primary.title,
-      category: primary.category,
+      category: primaryCats.join(' • '),
+      categories: primaryCats,
       source: primary.source,
       content: primary.content
     },
-    citations: (topMatches.length ? topMatches : [{ article: primary, score: 1 }]).map(({ article, score }) => ({
-      id: article.id,
-      title: article.title,
-      category: article.category,
-      source: article.source,
-      relevanceScore: Math.min(99, Math.max(62, Math.round(score * 1.8)))
-    }))
+    citations: (topMatches.length ? topMatches : [{ article: primary, score: 1 }]).map(({ article, score }) => {
+      const artCats = normalizeKbCategories(article.categories ?? article.category);
+      return {
+        id: article.id,
+        title: article.title,
+        category: artCats.join(' • '),
+        categories: artCats,
+        source: article.source,
+        relevanceScore: Math.min(99, Math.max(62, Math.round(score * 1.8)))
+      };
+    })
   };
 }

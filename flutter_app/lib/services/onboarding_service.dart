@@ -992,7 +992,8 @@ class OnboardingService extends ChangeNotifier {
   // =========================================================
   Future<Map<String, dynamic>> submitKbEntry({
     required String title,
-    required String category,
+    String category = '',
+    List<String>? categories,
     required String tags,
     required String directAnswer,
     required String content,
@@ -1002,11 +1003,18 @@ class OnboardingService extends ChangeNotifier {
         .map((t) => t.trim())
         .where((t) => t.isNotEmpty)
         .toList();
+    final effectiveCategories = (categories != null && categories.isNotEmpty)
+        ? categories.map((c) => c.trim()).where((c) => c.isNotEmpty).toSet().toList()
+        : (category.trim().isNotEmpty
+            ? category.split('•').map((c) => c.trim()).where((c) => c.isNotEmpty).toSet().toList()
+            : <String>['CRM & Systems']);
+    final categoryLabel = effectiveCategories.join(' • ');
 
     if (isOnlineBackend && !_token.startsWith('local-session:')) {
       final res = await _apiCall('/api/kb/submit', method: 'POST', body: {
         'title': title,
-        'category': category,
+        'categories': effectiveCategories,
+        'category': categoryLabel,
         'tags': parsedTags,
         'directAnswer': directAnswer,
         'content': content,
@@ -1035,9 +1043,12 @@ class OnboardingService extends ChangeNotifier {
     final entry = <String, dynamic>{
       'id': 'kb-custom-${DateTime.now().millisecondsSinceEpoch}',
       'title': title,
-      'category': category,
-      'section': category.toLowerCase().contains('culture') ||
-              category.toLowerCase().contains('handbook')
+      'category': categoryLabel,
+      'categories': effectiveCategories,
+      'section': effectiveCategories.any((c) =>
+              c.toLowerCase().contains('culture') ||
+              c.toLowerCase().contains('handbook') ||
+              c.toLowerCase().contains('compliance'))
           ? 'culture'
           : 'sales',
       'source': isAdmin

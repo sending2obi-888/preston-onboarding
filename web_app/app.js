@@ -472,15 +472,89 @@ function renderCurrentView() {
   }
 }
 
+const KB_STANDARD_CATEGORIES = [
+  'CRM & Systems',
+  'Sales Process',
+  'Compliance & Disclosures',
+  'Handbook & Culture',
+  'Product & Lot Operations',
+  'Sales Consultants'
+];
+
+function getArticleCategories(art) {
+  if (!art) return ['CRM & Systems'];
+  if (Array.isArray(art.categories) && art.categories.length > 0) {
+    return [...new Set(art.categories.map((c) => String(c || '').trim()).filter(Boolean))];
+  }
+  const raw = String(art.category || '').trim();
+  if (!raw) return ['CRM & Systems'];
+  const split = raw.split(/\s*•\s*/).map((c) => c.trim()).filter(Boolean);
+  return split.length > 0 ? [...new Set(split)] : ['CRM & Systems'];
+}
+
+function renderCategoryBadges(art, badgeClass = 'badge-neutral') {
+  return `<span class="badge-row">${getArticleCategories(art)
+    .map((c) => `<span class="badge ${badgeClass}">${escapeHtml(c)}</span>`)
+    .join('')}</span>`;
+}
+
+function renderMultiCategoryPickerHtml(inputName, defaultSelected = ['CRM & Systems']) {
+  const available = Array.isArray(state.meta?.kbCategories) && state.meta.kbCategories.length
+    ? state.meta.kbCategories
+    : KB_STANDARD_CATEGORIES;
+  const selectedSet = new Set(defaultSelected);
+  return `
+    <div class="kb-category-grid" role="group" aria-label="Knowledge Base Categories">
+      ${available.map((cat) => {
+        const isChecked = selectedSet.has(cat);
+        return `
+          <label class="kb-cat-option ${isChecked ? 'selected' : ''}">
+            <input type="checkbox" name="${escapeHtml(inputName)}" value="${escapeHtml(cat)}" ${isChecked ? 'checked' : ''} />
+            <span>${escapeHtml(cat)}</span>
+          </label>
+        `;
+      }).join('')}
+    </div>
+  `;
+}
+
+function wireMultiCategoryPicker(container, inputName) {
+  if (!container) return;
+  container.querySelectorAll(`input[name="${inputName}"]`).forEach((cb) => {
+    cb.onchange = () => {
+      cb.closest('.kb-cat-option')?.classList.toggle('selected', cb.checked);
+    };
+  });
+}
+
+function readSelectedCategories(container, inputName) {
+  if (!container) return [];
+  return Array.from(container.querySelectorAll(`input[name="${inputName}"]:checked`))
+    .map((cb) => cb.value.trim())
+    .filter(Boolean);
+}
+
 // =========================================================
 // VIEW 1: ASK PRESTON NATURAL-LANGUAGE KNOWLEDGE BASE
 // =========================================================
 function renderAskView(stage) {
-  const categories = ['All', ...new Set(state.articles.map((a) => a.category))];
+  const categories = [
+    'All',
+    ...new Set([
+      ...(Array.isArray(state.meta?.kbCategories) && state.meta.kbCategories.length ? state.meta.kbCategories : KB_STANDARD_CATEGORIES),
+      ...state.articles.flatMap((a) => getArticleCategories(a))
+    ])
+  ];
   const filteredArticles = state.articles.filter((a) => {
-    const matchCat = state.kbCategoryFilter === 'All' || a.category === state.kbCategoryFilter;
+    const artCats = getArticleCategories(a);
+    const matchCat = state.kbCategoryFilter === 'All' || artCats.includes(state.kbCategoryFilter);
     const q = state.kbSearchFilter.toLowerCase();
-    const matchText = !q || a.title.toLowerCase().includes(q) || a.summary.toLowerCase().includes(q) || (a.tags || []).some((t) => t.toLowerCase().includes(q));
+    const matchText =
+      !q ||
+      a.title.toLowerCase().includes(q) ||
+      (a.summary || '').toLowerCase().includes(q) ||
+      artCats.some((c) => c.toLowerCase().includes(q)) ||
+      (a.tags || []).some((t) => t.toLowerCase().includes(q));
     return matchCat && matchText;
   });
 
@@ -501,7 +575,10 @@ function renderAskView(stage) {
           <article class="answer-result-box" id="nl-answer-card">
             <div class="card-header-row">
               <div>
-                <span class="badge badge-info">Grounded Answer • ${escapeHtml(state.lastQaResult.primaryArticle.category)}</span>
+                <div class="badge-row">
+                  <span class="badge badge-info">Grounded Answer</span>
+                  ${getArticleCategories(state.lastQaResult.primaryArticle).map((c) => `<span class="badge badge-neutral">${escapeHtml(c)}</span>`).join('')}
+                </div>
                 <h3 style="margin-top:0.45rem;">${escapeHtml(state.lastQaResult.query)}</h3>
               </div>
               <button type="button" id="btn-fav-qa" class="fav-star-btn ${fav ? 'favorited' : ''}">
@@ -549,20 +626,14 @@ function renderAskView(stage) {
               <input type="text" id="kb-sub-title" required placeholder="e.g. SOP: Saturday Service-to-Sales Appraisal Handoff" />
             </div>
             <div class="form-group">
-              <label for="kb-sub-category">Category *</label>
-              <select id="kb-sub-category">
-                <option value="CRM & Systems">CRM &amp; Systems</option>
-                <option value="Sales Process">Sales Process</option>
-                <option value="Compliance & Disclosures">Compliance &amp; Disclosures</option>
-                <option value="Handbook & Culture">Handbook &amp; Culture</option>
-                <option value="Product & Lot Operations">Product &amp; Lot Operations</option>
-              </select>
+              <label for="kb-sub-tags">Search Keywords / Tags (comma-separated)</label>
+              <input type="text" id="kb-sub-tags" placeholder="e.g. appraisal, service lane, trade keys, saturday" />
             </div>
           </div>
 
           <div class="form-group">
-            <label for="kb-sub-tags">Search Keywords / Tags (comma-separated)</label>
-            <input type="text" id="kb-sub-tags" placeholder="e.g. appraisal, service lane, trade keys, saturday" />
+            <label>Categories * <span style="font-weight:400; color:var(--text-secondary);">(Choose one or more categories for this entry)</span></label>
+            ${renderMultiCategoryPickerHtml('kb-sub-categories', ['CRM & Systems'])}
           </div>
 
           <div class="form-group">
@@ -597,8 +668,11 @@ function renderAskView(stage) {
         <div style="display:flex; flex-direction:column; gap:0.5rem;">
           ${state.myPendingKbSubmissions.map((sub) => `
             <div style="background:#ffffff; padding:0.7rem 0.9rem; border-radius:8px; border:1px solid var(--border-subtle); font-size:0.85rem;">
-              <strong>${escapeHtml(sub.title)}</strong> <span class="badge badge-neutral">${escapeHtml(sub.category)}</span>
-              <div style="color:var(--text-secondary); margin-top:0.2rem;">${escapeHtml(sub.directAnswer)}</div>
+              <div style="display:flex; flex-wrap:wrap; gap:0.45rem; align-items:center;">
+                <strong>${escapeHtml(sub.title)}</strong>
+                ${renderCategoryBadges(sub, 'badge-neutral')}
+              </div>
+              <div style="color:var(--text-secondary); margin-top:0.25rem;">${escapeHtml(sub.directAnswer)}</div>
             </div>
           `).join('')}
         </div>
@@ -658,7 +732,7 @@ function renderAskView(stage) {
           return `
             <article class="surface-card" style="margin-bottom:0;">
               <div class="card-header-row">
-                <span class="badge badge-neutral">${escapeHtml(art.category)}</span>
+                ${renderCategoryBadges(art, 'badge-neutral')}
                 <button type="button" class="fav-star-btn btn-fav-article ${fav ? 'favorited' : ''}" data-id="${escapeHtml(art.id)}">
                   ${fav ? '★ Saved' : '☆ Favorite'}
                 </button>
@@ -691,8 +765,14 @@ function renderAskView(stage) {
 
   const submitKbForm = document.getElementById('form-submit-kb');
   if (submitKbForm) {
+    wireMultiCategoryPicker(submitKbForm, 'kb-sub-categories');
     submitKbForm.onsubmit = async (e) => {
       e.preventDefault();
+      const selectedCategories = readSelectedCategories(submitKbForm, 'kb-sub-categories');
+      if (selectedCategories.length === 0) {
+        showToast('Please select at least one category for this Knowledge Base entry.');
+        return;
+      }
       const saveBtn = document.getElementById('btn-save-kb-entry');
       saveBtn.disabled = true;
       try {
@@ -700,7 +780,8 @@ function renderAskView(stage) {
           method: 'POST',
           body: JSON.stringify({
             title: document.getElementById('kb-sub-title').value,
-            category: document.getElementById('kb-sub-category').value,
+            categories: selectedCategories,
+            category: selectedCategories.join(' • '),
             tags: document.getElementById('kb-sub-tags').value,
             directAnswer: document.getElementById('kb-sub-direct').value,
             content: document.getElementById('kb-sub-content').value
@@ -761,7 +842,7 @@ function renderAskView(stage) {
         itemType: 'qa',
         itemId: qaId,
         title: `Q: ${state.lastQaResult.query}`,
-        category: state.lastQaResult.primaryArticle.category,
+        category: getArticleCategories(state.lastQaResult.primaryArticle).join(' • '),
         summary: state.lastQaResult.answer,
         payload: state.lastQaResult
       });
@@ -791,7 +872,7 @@ function renderAskView(stage) {
         itemType: 'kb_article',
         itemId: art.id,
         title: art.title,
-        category: art.category,
+        category: getArticleCategories(art).join(' • '),
         summary: art.directAnswer,
         payload: art
       });
@@ -802,9 +883,9 @@ function renderAskView(stage) {
     const art = state.articles.find((a) => a.id === artId);
     if (!art) return;
     openModal(art.title, `
-      <div style="margin-bottom:0.85rem;">
-        <span class="badge badge-info">${escapeHtml(art.category)}</span>
-        <span style="font-size:0.8rem; color:var(--text-muted); margin-left:0.5rem;">Source: ${escapeHtml(art.source)}</span>
+      <div style="margin-bottom:0.85rem; display:flex; flex-wrap:wrap; align-items:center; gap:0.5rem;">
+        ${renderCategoryBadges(art, 'badge-info')}
+        <span style="font-size:0.8rem; color:var(--text-muted);">Source: ${escapeHtml(art.source)}</span>
       </div>
       <div class="matched-emp-box" style="color:var(--text-primary); background:var(--brand-cobalt-soft);">
         <strong>Quick Takeaway:</strong> ${escapeHtml(art.directAnswer)}
@@ -1621,7 +1702,7 @@ function renderManagerView(stage) {
             <article style="background:#ffffff; border:1px solid var(--border-subtle); border-radius:10px; padding:1.05rem 1.15rem;">
               <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:1rem; flex-wrap:wrap;">
                 <div>
-                  <span class="badge badge-info">${escapeHtml(req.category)}</span>
+                  ${renderCategoryBadges(req, 'badge-info')}
                   <span style="font-size:0.8rem; color:var(--text-muted); margin-left:0.45rem;">
                     Submitted by <strong>${escapeHtml(req.submittedByName || 'Team Member')}</strong> (${escapeHtml(req.submittedByRole || 'Employee')} • ${escapeHtml(req.submittedByLocation || 'PAG')})
                   </span>
@@ -2289,12 +2370,15 @@ function renderAdminView(stage) {
         <section class="surface-card">
           <h2>Add Article to Knowledge Base</h2>
           <form id="form-admin-kb">
-            <div class="form-group"><label>Article Title</label><input type="text" id="akb-title" required placeholder="e.g. SOP: Evening KeyTrak & Lot Lockup" /></div>
             <div class="form-row-2">
-              <div class="form-group"><label>Category</label><input type="text" id="akb-cat" value="CRM & Systems" /></div>
+              <div class="form-group"><label>Article Title *</label><input type="text" id="akb-title" required placeholder="e.g. SOP: Evening KeyTrak & Lot Lockup" /></div>
               <div class="form-group"><label>Search Tags (comma-separated)</label><input type="text" id="akb-tags" placeholder="keytrak, keys, lockup" /></div>
             </div>
-            <div class="form-group"><label>Direct Natural-Language Answer</label><textarea id="akb-direct" rows="3" required></textarea></div>
+            <div class="form-group">
+              <label>Categories * <span style="font-weight:400; color:var(--text-secondary);">(Choose one or more)</span></label>
+              ${renderMultiCategoryPickerHtml('akb-categories', ['CRM & Systems'])}
+            </div>
+            <div class="form-group"><label>Direct Natural-Language Answer *</label><textarea id="akb-direct" rows="3" required></textarea></div>
             <div class="form-group"><label>Full Markdown Guide</label><textarea id="akb-content" rows="4"></textarea></div>
             <button type="submit" class="btn btn-primary btn-sm">Publish to Knowledge Base</button>
           </form>
@@ -2713,20 +2797,27 @@ function renderAdminView(stage) {
 
   const kbForm = document.getElementById('form-admin-kb');
   if (kbForm) {
+    wireMultiCategoryPicker(kbForm, 'akb-categories');
     kbForm.onsubmit = async (e) => {
       e.preventDefault();
+      const selectedCategories = readSelectedCategories(kbForm, 'akb-categories');
+      if (selectedCategories.length === 0) {
+        showToast('Please select at least one category.');
+        return;
+      }
       const res = await api('/api/admin/kb', {
         method: 'POST',
         body: JSON.stringify({
           title: document.getElementById('akb-title').value,
-          category: document.getElementById('akb-cat').value,
+          categories: selectedCategories,
+          category: selectedCategories.join(' • '),
           tags: document.getElementById('akb-tags').value,
           directAnswer: document.getElementById('akb-direct').value,
           content: document.getElementById('akb-content').value
         })
       });
       state.articles = res.articles;
-      kbForm.reset();
+      renderAdminView(stage);
       showToast('Added new Knowledge Base guide!');
     };
   }

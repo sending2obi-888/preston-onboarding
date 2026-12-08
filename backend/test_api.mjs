@@ -159,13 +159,15 @@ assert.equal(qaAdminKb.primaryArticle.id, adminKb.id, 'Admin KB entry immediatel
 
 const employeeKb = testDb.createCustomKbArticle({
   title: 'Boulevard Lincoln EV Charger Bay Etiquette',
-  category: 'Sales Consultants',
+  categories: ['Sales Consultants', 'Product & Lot Operations'],
   tags: ['ev', 'charger', 'boulevard', 'delivery'],
   directAnswer: 'Plug sold EV deliveries into Bay 2 Level-2 charger at least 3 hours prior to customer arrival.',
   content: 'Ensure 80%+ SOC before customer delivery walkthrough at Boulevard Lincoln.',
   submittedByUser: onboarded
 });
 assert.equal(employeeKb.status, 'pending_approval', 'Non-admin KB submission should require admin approval');
+assert.deepEqual(employeeKb.categories, ['Sales Consultants', 'Product & Lot Operations']);
+assert.equal(employeeKb.category, 'Sales Consultants • Product & Lot Operations');
 assert.ok(
   !testDb.listCustomKbArticles().some((a) => a.id === employeeKb.id),
   'Pending non-admin KB submission must not be visible to all users before approval'

@@ -23,15 +23,15 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
   final _kbTagsCtrl = TextEditingController();
   final _kbDirectCtrl = TextEditingController();
   final _kbContentCtrl = TextEditingController();
-  String _kbCategory = 'Sales Consultants';
+  final Set<String> _selectedKbCategories = {'CRM & Systems'};
 
   static const List<String> _kbCategories = [
-    'Sales Consultants',
     'CRM & Systems',
     'Sales Process',
     'Compliance & Disclosures',
     'Handbook & Culture',
-    'Operations & Lot Readiness',
+    'Product & Lot Operations',
+    'Sales Consultants',
   ];
 
   Future<void> _submitQuestion([String? preset]) async {
@@ -58,11 +58,21 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
       );
       return;
     }
+    if (_selectedKbCategories.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Please select at least one category.'),
+        ),
+      );
+      return;
+    }
     setState(() => _submittingKb = true);
     try {
+      final selectedList = _selectedKbCategories.toList();
       final res = await _svc.submitKbEntry(
         title: title,
-        category: _kbCategory,
+        categories: selectedList,
+        category: selectedList.join(' • '),
         tags: _kbTagsCtrl.text.trim(),
         directAnswer: direct,
         content: _kbContentCtrl.text.trim().isEmpty
@@ -77,7 +87,12 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
       _kbDirectCtrl.clear();
       _kbContentCtrl.clear();
       if (mounted) {
-        setState(() => _showAddForm = false);
+        setState(() {
+          _selectedKbCategories
+            ..clear()
+            ..add('CRM & Systems');
+          _showAddForm = false;
+        });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
@@ -205,20 +220,34 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                               ),
                             ),
                             const SizedBox(height: 10),
-                            DropdownButtonFormField<String>(
-                              initialValue: _kbCategory,
-                              decoration: const InputDecoration(
-                                labelText: 'Category',
-                                border: OutlineInputBorder(),
+                            const Text(
+                              'Categories (Choose one or more)',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
                               ),
-                              items: _kbCategories
-                                  .map((c) => DropdownMenuItem(
-                                        value: c,
-                                        child: Text(c),
-                                      ))
-                                  .toList(),
-                              onChanged: (v) =>
-                                  setState(() => _kbCategory = v ?? _kbCategory),
+                            ),
+                            const SizedBox(height: 6),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: _kbCategories.map((c) {
+                                final isSelected =
+                                    _selectedKbCategories.contains(c);
+                                return FilterChip(
+                                  label: Text(c),
+                                  selected: isSelected,
+                                  onSelected: (selected) {
+                                    setState(() {
+                                      if (selected) {
+                                        _selectedKbCategories.add(c);
+                                      } else {
+                                        _selectedKbCategories.remove(c);
+                                      }
+                                    });
+                                  },
+                                );
+                              }).toList(),
                             ),
                             const SizedBox(height: 10),
                             TextField(

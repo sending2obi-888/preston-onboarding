@@ -167,8 +167,8 @@ async function runTests() {
     {
       method: 'POST',
       body: {
-        title: 'SOP: Saturday Overflow Guest Parking',
-        category: 'Sales Process',
+        title: 'SOP: Saturday Overflow Guest Parking & Disclosure Reminder',
+        categories: ['Sales Process', 'Product & Lot Operations', 'Compliance & Disclosures'],
         tags: 'parking, saturday, overflow',
         directAnswer: 'Keep the front 12 showroom spaces clear for arriving guests on Saturdays.'
       }
@@ -178,15 +178,24 @@ async function runTests() {
   assert.equal(empKbSub.status, 'pending_approval');
   assert.equal(empKbSub.publishedImmediately, false);
   assert.equal(empKbSub.notifiedAdminCount, 1);
+  assert.deepEqual(empKbSub.article.categories, [
+    'Sales Process',
+    'Product & Lot Operations',
+    'Compliance & Disclosures'
+  ]);
+  assert.equal(
+    empKbSub.article.category,
+    'Sales Process • Product & Lot Operations • Compliance & Disclosures'
+  );
 
-  // Admin KB submission publishes immediately
+  // Admin KB submission with multiple categories publishes immediately
   const adminKbSub = await standaloneApiRequest(
     '/api/kb/submit',
     {
       method: 'POST',
       body: {
         title: 'SOP: Evening KeyTrak Audit',
-        category: 'CRM & Systems',
+        categories: ['CRM & Systems', 'Product & Lot Operations'],
         tags: 'keytrak, audit',
         directAnswer: 'All demo keys must be returned to KeyTrak before 8:00 PM.'
       }
@@ -195,6 +204,7 @@ async function runTests() {
   );
   assert.equal(adminKbSub.status, 'approved');
   assert.equal(adminKbSub.publishedImmediately, true);
+  assert.deepEqual(adminKbSub.article.categories, ['CRM & Systems', 'Product & Lot Operations']);
 
   // Manager Hub shows pending KB approval & strictly shows only User Directory employees
   const mgrHub = await standaloneApiRequest('/api/manager/hub', { method: 'GET' }, activeAdminToken);

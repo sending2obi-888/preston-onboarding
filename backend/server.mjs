@@ -8,6 +8,8 @@ import { seedInitialData } from './seed.mjs';
 import {
   PRESTON_LOCATIONS,
   PRESTON_ROLES,
+  KB_CATEGORIES,
+  normalizeKbCategories,
   KNOWLEDGE_BASE_ARTICLES,
   SALES_TRAINING_MODULES,
   CAREER_PATHS,
@@ -192,6 +194,7 @@ export const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, {
         locations: PRESTON_LOCATIONS,
         roles: PRESTON_ROLES,
+        kbCategories: KB_CATEGORIES,
         careerPaths: CAREER_PATHS,
         modules: SALES_TRAINING_MODULES,
         scenarios: ROLEPLAY_SCENARIOS
@@ -520,12 +523,13 @@ export const server = http.createServer(async (req, res) => {
         ? body.tags.map((t) => String(t).trim()).filter(Boolean)
         : String(body.tags || '').split(',').map((t) => t.trim()).filter(Boolean);
 
-      const category = String(body.category || 'CRM & Systems').trim();
-      const section = /handbook|culture|conduct|compliance/i.test(category) ? 'culture' : 'sales';
+      const categories = normalizeKbCategories(body.categories ?? body.category);
+      const section = categories.some((c) => /handbook|culture|conduct|compliance/i.test(c)) ? 'culture' : 'sales';
 
       const created = db.createCustomKbArticle({
         title: body.title,
-        category,
+        categories,
+        category: categories.join(' • '),
         section,
         tags: tagsList,
         directAnswer: body.directAnswer,
@@ -543,7 +547,7 @@ export const server = http.createServer(async (req, res) => {
           await dispatchEmail(db, {
             toEmail: adm.email,
             subject: `KB Approval Requested: "${created.title}" submitted by ${user.name}`,
-            body: `Hello ${adm.name},\n\n${user.name} (${user.jobRole} • ${user.location}, Emp #${user.employeeNumber}) submitted a new Knowledge Base entry awaiting Administrator approval:\n\n• Title: ${created.title}\n• Category: ${created.category}\n• Summary / Direct Answer: ${created.directAnswer}\n\nOpen the Manager Automation page in the Preston Onboarding App (at the top, above Weekly Coaching Digests) to approve or decline this entry.\n\n— Preston Automotive Onboarding`,
+            body: `Hello ${adm.name},\n\n${user.name} (${user.jobRole} • ${user.location}, Emp #${user.employeeNumber}) submitted a new Knowledge Base entry awaiting Administrator approval:\n\n• Title: ${created.title}\n• Categories: ${created.categories.join(', ')}\n• Summary / Direct Answer: ${created.directAnswer}\n\nOpen the Manager Automation page in the Preston Onboarding App (at the top, above Weekly Coaching Digests) to approve or decline this entry.\n\n— Preston Automotive Onboarding`,
             category: 'kb_approval_request',
             metadata: {
               articleId: created.id,
@@ -645,7 +649,10 @@ export const server = http.createServer(async (req, res) => {
       const allArticles = [...db.listCustomKbArticles(), ...KNOWLEDGE_BASE_ARTICLES];
       return sendJson(res, 200, {
         announcements: db.listAnnouncements(),
-        cultureArticles: allArticles.filter((a) => a.section === 'culture' || a.category === 'Compliance & Disclosures')
+        cultureArticles: allArticles.filter((a) => {
+          const cats = normalizeKbCategories(a.categories ?? a.category);
+          return a.section === 'culture' || cats.some((c) => /handbook|culture|conduct|compliance/i.test(c));
+        })
       });
     }
 
@@ -1097,10 +1104,12 @@ export const server = http.createServer(async (req, res) => {
       if (!body.title || !body.directAnswer) {
         return sendJson(res, 400, { error: 'Title and Direct Answer are required.' });
       }
+      const categories = normalizeKbCategories(body.categories ?? body.category);
       const created = db.createCustomKbArticle({
         title: body.title,
-        category: body.category || 'CRM & Systems',
-        section: body.section || 'sales',
+        categories,
+        category: categories.join(' • '),
+        section: body.section || '',
         source: body.source || `Added by ${user.name}`,
         tags: String(body.tags || '').split(',').map((t) => t.trim()).filter(Boolean),
         directAnswer: body.directAnswer,

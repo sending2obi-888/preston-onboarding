@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PRESTON_LOCATIONS, SALES_TRAINING_MODULES, CAREER_PATHS } from './knowledge_base.mjs';
+import { PRESTON_LOCATIONS, SALES_TRAINING_MODULES, CAREER_PATHS, normalizeKbCategories } from './knowledge_base.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_DB_DIR = path.join(__dirname, 'data');
@@ -220,6 +220,7 @@ export class OnboardingDatabase {
         id TEXT PRIMARY KEY,
         title TEXT NOT NULL,
         category TEXT NOT NULL,
+        categories_json TEXT DEFAULT '[]',
         section TEXT DEFAULT 'sales',
         source TEXT DEFAULT 'Admin Knowledge Base',
         tags_json TEXT DEFAULT '[]',
@@ -255,7 +256,7 @@ export class OnboardingDatabase {
       );
     `);
 
-    // Ensure existing SQLite databases gain approval columns cleanly
+    // Ensure existing SQLite databases gain approval & multi-category columns cleanly
     const kbCols = new Set(
       this.db.prepare('PRAGMA table_info(custom_kb_articles)').all().map((c) => c.name)
     );
@@ -264,6 +265,7 @@ export class OnboardingDatabase {
         this.db.exec(`ALTER TABLE custom_kb_articles ADD COLUMN ${colDef};`);
       }
     };
+    addKbCol("categories_json TEXT DEFAULT '[]'", 'categories_json');
     addKbCol("status TEXT NOT NULL DEFAULT 'approved'", 'status');
     addKbCol("submitted_by_user_id TEXT DEFAULT ''", 'submitted_by_user_id');
     addKbCol("submitted_by_name TEXT DEFAULT ''", 'submitted_by_name');
@@ -950,10 +952,18 @@ export class OnboardingDatabase {
   }
 
   _mapKbRow(r) {
+    let parsedCats = [];
+    try {
+      parsedCats = JSON.parse(r.categories_json || '[]');
+    } catch {
+      parsedCats = [];
+    }
+    const categories = normalizeKbCategories(parsedCats.length > 0 ? parsedCats : r.category);
     return {
       id: r.id,
       title: r.title,
-      category: r.category,
+      category: categories.join(' • '),
+      categories,
       section: r.section,
       source: r.source,
       tags: JSON.parse(r.tags_json || '[]'),
@@ -997,7 +1007,8 @@ export class OnboardingDatabase {
   createCustomKbArticle({
     title,
     category,
-    section = 'sales',
+    categories,
+    section = '',
     source = '',
     tags = [],
     directAnswer,
@@ -1008,6 +1019,11 @@ export class OnboardingDatabase {
     const now = new Date().toISOString();
     const isAdmin = !submittedByUser || submittedByUser.roleType === 'admin';
     const status = isAdmin ? 'approved' : 'pending_approval';
+    const resolvedCategories = normalizeKbCategories(categories ?? category);
+    const categoryLabel = resolvedCategories.join(' • ');
+    const resolvedSection =
+      section ||
+      (resolvedCategories.some((c) => /handbook|culture|conduct|compliance/i.test(c)) ? 'culture' : 'sales');
     const effectiveSource =
       source ||
       (isAdmin
@@ -1016,15 +1032,16 @@ export class OnboardingDatabase {
 
     this.db.prepare(`
       INSERT INTO custom_kb_articles (
-        id, title, category, section, source, tags_json, summary, direct_answer, content,
+        id, title, category, categories_json, section, source, tags_json, summary, direct_answer, content,
         status, submitted_by_user_id, submitted_by_name, submitted_by_email,
         submitted_by_role, submitted_by_location, reviewed_by_name, reviewed_at, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       id,
       String(title).trim(),
-      String(category || 'CRM & Systems').trim(),
-      section,
+      categoryLabel,
+      JSON.stringify(resolvedCategories),
+      resolvedSection,
       effectiveSource,
       JSON.stringify(tags),
       String(directAnswer).trim().slice(0, 180),

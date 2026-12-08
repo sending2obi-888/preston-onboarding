@@ -5,6 +5,8 @@
 import {
   PRESTON_LOCATIONS,
   PRESTON_ROLES,
+  KB_CATEGORIES,
+  normalizeKbCategories,
   KNOWLEDGE_BASE_ARTICLES,
   SALES_TRAINING_MODULES,
   CAREER_PATHS,
@@ -1660,6 +1662,7 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
       needsAdminSetup: activeAdmins.length === 0,
       locations: PRESTON_LOCATIONS,
       roles: PRESTON_ROLES,
+      kbCategories: KB_CATEGORIES,
       careerPaths: CAREER_PATHS,
       modules: SALES_TRAINING_MODULES,
       scenarios: ROLEPLAY_SCENARIOS
@@ -2130,8 +2133,9 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
     const tags = Array.isArray(body.tags)
       ? body.tags.map((t) => String(t).trim()).filter(Boolean)
       : String(body.tags || '').split(',').map((t) => t.trim()).filter(Boolean);
-    const category = String(body.category || 'CRM & Systems').trim();
-    const section = /handbook|culture|conduct|compliance/i.test(category) ? 'culture' : 'sales';
+    const categories = normalizeKbCategories(body.categories ?? body.category);
+    const category = categories.join(' • ');
+    const section = categories.some((c) => /handbook|culture|conduct|compliance/i.test(c)) ? 'culture' : 'sales';
     const isAdmin = user.roleType === 'admin';
     const now = new Date().toISOString();
 
@@ -2139,6 +2143,7 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
       id: `kb-custom-${randomHex(4)}`,
       title: String(body.title).trim(),
       category,
+      categories,
       section,
       source: isAdmin
         ? `PAG Admin Knowledge Base (${user.name})`
@@ -2169,7 +2174,7 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
         await dispatchStandaloneEmail(store, {
           toEmail: adm.email,
           subject: `KB Approval Requested: "${created.title}" submitted by ${user.name}`,
-          body: `Hello ${adm.name},\n\n${user.name} (${user.jobRole} • ${user.location}, Emp #${user.employeeNumber}) submitted a new Knowledge Base entry awaiting Administrator approval:\n\n• Title: ${created.title}\n• Category: ${created.category}\n• Summary: ${created.directAnswer}\n\nOpen the Manager Automation page (at the top, above Weekly Coaching Digests) to approve or decline this entry.`,
+          body: `Hello ${adm.name},\n\n${user.name} (${user.jobRole} • ${user.location}, Emp #${user.employeeNumber}) submitted a new Knowledge Base entry awaiting Administrator approval:\n\n• Title: ${created.title}\n• Categories: ${created.categories.join(', ')}\n• Summary: ${created.directAnswer}\n\nOpen the Manager Automation page (at the top, above Weekly Coaching Digests) to approve or decline this entry.`,
           category: 'kb_approval_request',
           metadata: { articleId: created.id, submittedByUserId: user.id, submittedByName: user.name }
         });
@@ -2294,7 +2299,10 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
     );
     return {
       announcements: sortedAnnouncements,
-      cultureArticles: allArticles.filter((a) => a.section === 'culture' || a.category === 'Compliance & Disclosures')
+      cultureArticles: allArticles.filter((a) => {
+        const cats = normalizeKbCategories(a.categories ?? a.category);
+        return a.section === 'culture' || cats.some((c) => /handbook|culture|conduct|compliance/i.test(c));
+      })
     };
   }
 
@@ -2894,11 +2902,13 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
     const adminUser = sanitizeUser(requireAdmin());
     if (!body.title || !body.directAnswer) throw HttpError(400, 'Title and Direct Answer are required.');
     const now = new Date().toISOString();
+    const categories = normalizeKbCategories(body.categories ?? body.category);
     const created = {
       id: `kb-custom-${randomHex(4)}`,
       title: String(body.title).trim(),
-      category: body.category || 'CRM & Systems',
-      section: body.section || 'sales',
+      category: categories.join(' • '),
+      categories,
+      section: body.section || (categories.some((c) => /handbook|culture|conduct|compliance/i.test(c)) ? 'culture' : 'sales'),
       source: body.source || `Added by ${adminUser.name}`,
       tags: String(body.tags || '').split(',').map((t) => t.trim()).filter(Boolean),
       summary: String(body.directAnswer).trim().slice(0, 180),

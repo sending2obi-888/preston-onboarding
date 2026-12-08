@@ -3,7 +3,16 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PRESTON_LOCATIONS, SALES_TRAINING_MODULES, CAREER_PATHS, normalizeKbCategories, formatKbDateLabel, resolveKbDateIso } from './knowledge_base.mjs';
+import {
+  PRESTON_LOCATIONS,
+  KNOWLEDGE_BASE_ARTICLES,
+  SALES_TRAINING_MODULES,
+  CAREER_PATHS,
+  normalizeKbCategories,
+  formatKbDateLabel,
+  resolveKbDateIso,
+  mergeKbArticles
+} from './knowledge_base.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_DB_DIR = path.join(__dirname, 'data');
@@ -228,6 +237,28 @@ export class OnboardingDatabase {
         direct_answer TEXT NOT NULL,
         content TEXT NOT NULL,
         status TEXT NOT NULL DEFAULT 'approved',
+        submitted_by_user_id TEXT DEFAULT '',
+        submitted_by_name TEXT DEFAULT '',
+        submitted_by_email TEXT DEFAULT '',
+        submitted_by_role TEXT DEFAULT '',
+        submitted_by_location TEXT DEFAULT '',
+        reviewed_by_name TEXT DEFAULT '',
+        reviewed_at TEXT DEFAULT '',
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS kb_edit_suggestions (
+        id TEXT PRIMARY KEY,
+        article_id TEXT NOT NULL,
+        original_title TEXT NOT NULL,
+        proposed_title TEXT NOT NULL,
+        proposed_category TEXT NOT NULL,
+        proposed_categories_json TEXT DEFAULT '[]',
+        proposed_tags_json TEXT DEFAULT '[]',
+        proposed_direct_answer TEXT NOT NULL,
+        proposed_content TEXT NOT NULL,
+        edit_reason TEXT DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'pending',
         submitted_by_user_id TEXT DEFAULT '',
         submitted_by_name TEXT DEFAULT '',
         submitted_by_email TEXT DEFAULT '',
@@ -987,9 +1018,13 @@ export class OnboardingDatabase {
 
   listCustomKbArticles() {
     return this.db
-      .prepare("SELECT * FROM custom_kb_articles WHERE COALESCE(status, 'approved') = 'approved' ORDER BY created_at DESC")
+      .prepare("SELECT * FROM custom_kb_articles WHERE COALESCE(status, 'approved') = 'approved' ORDER BY COALESCE(NULLIF(reviewed_at, ''), created_at) DESC")
       .all()
       .map((r) => this._mapKbRow(r));
+  }
+
+  getCombinedKbArticles() {
+    return mergeKbArticles(this.listCustomKbArticles(), KNOWLEDGE_BASE_ARTICLES);
   }
 
   listPendingKbSubmissions() {
@@ -1005,6 +1040,239 @@ export class OnboardingDatabase {
       .prepare("SELECT * FROM custom_kb_articles WHERE submitted_by_user_id = ? AND status = 'pending_approval' ORDER BY created_at DESC")
       .all(userId)
       .map((r) => this._mapKbRow(r));
+  }
+
+  _mapKbEditRow(r) {
+    let parsedCats = [];
+    try {
+      parsedCats = JSON.parse(r.proposed_categories_json || '[]');
+    } catch {
+      parsedCats = [];
+    }
+    const proposedCategories = normalizeKbCategories(parsedCats.length > 0 ? parsedCats : r.proposed_category);
+    let proposedTags = [];
+    try {
+      proposedTags = JSON.parse(r.proposed_tags_json || '[]');
+    } catch {
+      proposedTags = [];
+    }
+    return {
+      id: r.id,
+      articleId: r.article_id,
+      originalTitle: r.original_title,
+      proposedTitle: r.proposed_title,
+      proposedCategory: proposedCategories.join(' • '),
+      proposedCategories,
+      proposedTags,
+      proposedDirectAnswer: r.proposed_direct_answer,
+      proposedContent: r.proposed_content,
+      reason: r.edit_reason || '',
+      status: r.status || 'pending',
+      submittedByUserId: r.submitted_by_user_id || '',
+      submittedByName: r.submitted_by_name || 'Team Member',
+      submittedByEmail: r.submitted_by_email || '',
+      submittedByRole: r.submitted_by_role || 'Employee',
+      submittedByLocation: r.submitted_by_location || 'Preston Automotive Group',
+      reviewedByName: r.reviewed_by_name || '',
+      reviewedAt: r.reviewed_at || '',
+      createdAt: r.created_at,
+      uploadedAt: r.created_at,
+      updatedAt: r.reviewed_at || r.created_at,
+      uploadedDateLabel: formatKbDateLabel(r.created_at)
+    };
+  }
+
+  createKbEditSuggestion({
+    articleId,
+    proposedTitle,
+    proposedCategory,
+    proposedCategories,
+    proposedTags,
+    proposedDirectAnswer,
+    proposedContent,
+    reason = '',
+    submittedByUser = null,
+    guestName = ''
+  }) {
+    const target = this.getCombinedKbArticles().find((a) => a.id === articleId);
+    if (!target) {
+      throw new Error('Target Knowledge Base entry or SOP not found.');
+    }
+
+    const cleanTitle = String(proposedTitle ?? target.title ?? '').trim();
+    const cleanDirect = String(proposedDirectAnswer ?? target.directAnswer ?? '').trim();
+    if (!cleanTitle || !cleanDirect) {
+      throw new Error('Proposed Title and Quick Direct Answer are required.');
+    }
+
+    const resolvedCategories = normalizeKbCategories(
+      proposedCategories ?? proposedCategory ?? target.categories ?? target.category
+    );
+    const parsedTags =
+      proposedTags === undefined
+        ? (Array.isArray(target.tags) ? target.tags : [])
+        : Array.isArray(proposedTags)
+          ? proposedTags.map((t) => String(t).trim()).filter(Boolean)
+          : String(proposedTags || '').split(',').map((t) => t.trim()).filter(Boolean);
+
+    const id = `kb-edit-${crypto.randomBytes(4).toString('hex')}`;
+    const now = new Date().toISOString();
+    const cleanGuestName = String(guestName || '').trim();
+
+    this.db.prepare(`
+      INSERT INTO kb_edit_suggestions (
+        id, article_id, original_title, proposed_title, proposed_category, proposed_categories_json,
+        proposed_tags_json, proposed_direct_answer, proposed_content, edit_reason, status,
+        submitted_by_user_id, submitted_by_name, submitted_by_email, submitted_by_role,
+        submitted_by_location, reviewed_by_name, reviewed_at, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, '', '', ?)
+    `).run(
+      id,
+      target.id,
+      target.title,
+      cleanTitle,
+      resolvedCategories.join(' • '),
+      JSON.stringify(resolvedCategories),
+      JSON.stringify(parsedTags),
+      cleanDirect,
+      String(proposedContent ?? target.content ?? cleanDirect).trim(),
+      String(reason || '').trim(),
+      submittedByUser?.id || '',
+      submittedByUser?.name || cleanGuestName || 'Team Member (Guest)',
+      submittedByUser?.email || '',
+      submittedByUser?.jobRole || submittedByUser?.roleType || (cleanGuestName ? 'Guest (Skipped Login)' : 'Employee'),
+      submittedByUser?.location || 'Preston Automotive Group',
+      now
+    );
+
+    const row = this.db.prepare('SELECT * FROM kb_edit_suggestions WHERE id = ?').get(id);
+    return {
+      ...this._mapKbEditRow(row),
+      currentDirectAnswer: target.directAnswer,
+      currentContent: target.content
+    };
+  }
+
+  listPendingKbEditSuggestions() {
+    const combinedById = new Map(this.getCombinedKbArticles().map((a) => [a.id, a]));
+    return this.db
+      .prepare("SELECT * FROM kb_edit_suggestions WHERE status = 'pending' ORDER BY created_at DESC")
+      .all()
+      .map((r) => {
+        const mapped = this._mapKbEditRow(r);
+        const current = combinedById.get(mapped.articleId);
+        return {
+          ...mapped,
+          currentTitle: current?.title || mapped.originalTitle,
+          currentDirectAnswer: current?.directAnswer || '',
+          currentContent: current?.content || '',
+          currentUpdatedDateLabel: current?.uploadedDateLabel || formatKbDateLabel(current)
+        };
+      });
+  }
+
+  listUserPendingKbEditSuggestions(userId) {
+    if (!userId) return [];
+    return this.db
+      .prepare("SELECT * FROM kb_edit_suggestions WHERE submitted_by_user_id = ? AND status = 'pending' ORDER BY created_at DESC")
+      .all(userId)
+      .map((r) => this._mapKbEditRow(r));
+  }
+
+  reviewKbEditSuggestion(suggestionId, actionOrOptions, maybeAdminUserId = '') {
+    const action = typeof actionOrOptions === 'string' ? actionOrOptions : actionOrOptions?.action;
+    let adminUser = typeof actionOrOptions === 'object' ? actionOrOptions?.adminUser : null;
+    if (!adminUser && maybeAdminUserId) {
+      adminUser = this.getUserById(maybeAdminUserId);
+    }
+
+    const row = this.db.prepare('SELECT * FROM kb_edit_suggestions WHERE id = ?').get(suggestionId);
+    if (!row) throw new Error('Knowledge Base edit suggestion not found.');
+
+    const nextStatus = action === 'approve' ? 'approved' : 'rejected';
+    const now = new Date().toISOString();
+    const mapped = this._mapKbEditRow(row);
+    let updatedArticle = null;
+
+    if (nextStatus === 'approved') {
+      const target = this.getCombinedKbArticles().find((a) => a.id === mapped.articleId);
+      const originalCreatedAt = target?.uploadedAt || target?.createdAt || now;
+      const baseSource = String(target?.source || 'Preston Knowledge Base').replace(/\s*•\s*Updated.*$/i, '');
+      const updatedSource = `${baseSource} • Updated by ${mapped.submittedByName}`;
+      const resolvedSection = mapped.proposedCategories.some((c) => /handbook|culture|conduct|compliance/i.test(c))
+        ? 'culture'
+        : (target?.section || 'sales');
+
+      this.db.prepare(`
+        INSERT OR REPLACE INTO custom_kb_articles (
+          id, title, category, categories_json, section, source, tags_json, summary, direct_answer, content,
+          status, submitted_by_user_id, submitted_by_name, submitted_by_email,
+          submitted_by_role, submitted_by_location, reviewed_by_name, reviewed_at, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'approved', ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        mapped.articleId,
+        mapped.proposedTitle,
+        mapped.proposedCategory,
+        JSON.stringify(mapped.proposedCategories),
+        resolvedSection,
+        updatedSource,
+        JSON.stringify(mapped.proposedTags),
+        mapped.proposedDirectAnswer.slice(0, 180),
+        mapped.proposedDirectAnswer,
+        mapped.proposedContent || mapped.proposedDirectAnswer,
+        mapped.submittedByUserId,
+        mapped.submittedByName,
+        mapped.submittedByEmail,
+        mapped.submittedByRole,
+        mapped.submittedByLocation,
+        adminUser?.name || 'Administrator',
+        now,
+        originalCreatedAt
+      );
+
+      const artRow = this.db.prepare('SELECT * FROM custom_kb_articles WHERE id = ?').get(mapped.articleId);
+      if (artRow) updatedArticle = this._mapKbRow(artRow);
+    }
+
+    this.db.prepare(`
+      UPDATE kb_edit_suggestions
+      SET status = ?, reviewed_by_name = ?, reviewed_at = ?
+      WHERE id = ?
+    `).run(nextStatus, adminUser?.name || 'Administrator', now, suggestionId);
+
+    const updatedSugRow = this.db.prepare('SELECT * FROM kb_edit_suggestions WHERE id = ?').get(suggestionId);
+    const suggestion = this._mapKbEditRow(updatedSugRow);
+    return {
+      status: suggestion.status,
+      suggestion,
+      updatedArticle
+    };
+  }
+
+  getAdminAlertsSummary() {
+    const pendingKbEditSuggestions = this.listPendingKbEditSuggestions();
+    const pendingKbSubmissions = this.listPendingKbSubmissions();
+    const openConcernReports = this.listConcernReports().filter((c) => c.status !== 'resolved');
+    const gmCheckpointEscalations = this.computeWorkforceAnalytics()?.checkpointEscalations || [];
+    const counts = {
+      pendingKbEditSuggestions: pendingKbEditSuggestions.length,
+      pendingKbSubmissions: pendingKbSubmissions.length,
+      openConcernReports: openConcernReports.length,
+      gmCheckpointEscalations: gmCheckpointEscalations.length
+    };
+    const totalAlertCount =
+      counts.pendingKbEditSuggestions +
+      counts.pendingKbSubmissions +
+      counts.openConcernReports +
+      counts.gmCheckpointEscalations;
+    return {
+      pendingKbEditSuggestions,
+      pendingKbSubmissions,
+      openConcernReports,
+      gmCheckpointEscalations,
+      counts,
+      totalAlertCount
+    };
   }
 
   createCustomKbArticle({
@@ -1212,6 +1480,9 @@ export class OnboardingDatabase {
       this.db.prepare('DELETE FROM check_ins WHERE user_id = ?').run(userId);
       this.db
         .prepare("DELETE FROM custom_kb_articles WHERE submitted_by_user_id = ? AND status = 'pending_approval'")
+        .run(userId);
+      this.db
+        .prepare("DELETE FROM kb_edit_suggestions WHERE submitted_by_user_id = ? AND status = 'pending'")
         .run(userId);
       this.db.prepare('DELETE FROM users WHERE id = ?').run(userId);
       this.db.exec('COMMIT');

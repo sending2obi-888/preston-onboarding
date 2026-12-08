@@ -316,6 +316,83 @@ async function runTests() {
   assert.ok(loanerQaRes.answer.includes(lincolnKb.article.uploadedDateLabel));
   assert.ok(loanerQaRes.citations.every((c) => Boolean(c.uploadedDateLabel)));
 
+  // 11. Verify Skip-Login (Zero-Auth) Immediate KB Sync + Suggest Edits + Unified Admin Alerts
+  const guestKbRes = await standaloneApiRequest('/api/kb/articles', { method: 'GET' }, '');
+  assert.ok(guestKbRes.articles.some((a) => a.title === 'Lincoln Loaners'), 'Skip-Login guest immediately sees newly added Lincoln Loaners entry without logging in');
+
+  const guestQaRes = await standaloneApiRequest(
+    '/api/kb/ask',
+    { method: 'POST', body: { query: 'Tell me about Lincoln loaners' } },
+    ''
+  );
+  assert.equal(guestQaRes.primaryArticle.title, 'Lincoln Loaners', 'Skip-Login guest can ask natural-language Q&A without authentication');
+
+  // Guest suggests an edit to "Lincoln Loaners" & signed-in employee suggests an edit to a built-in SOP
+  const guestEditRes = await standaloneApiRequest(
+    `/api/kb/articles/${encodeURIComponent(lincolnInList.id)}/suggest-edit`,
+    {
+      method: 'POST',
+      body: {
+        proposedTitle: 'Lincoln Loaners',
+        proposedCategories: ['Product & Lot Operations', 'Sales Process'],
+        proposedTags: 'lincoln, loaner, loaners, lm26999',
+        proposedDirectAnswer: 'Current Lincoln Loaners units are s196, s415, lm26032, lm26105, and lm26999. Verify valid DL, insurance, and signed loaner agreement prior to key release.',
+        reason: 'Added new Lincoln loaner unit lm26999 to fleet.',
+        guestName: 'Service Lane Advisor'
+      }
+    },
+    ''
+  );
+  assert.equal(guestEditRes.ok, true);
+  assert.equal(guestEditRes.suggestion.status, 'pending');
+
+  const sopEditRes = await standaloneApiRequest(
+    '/api/kb/articles/kb-employee-handbook/suggest-edit',
+    {
+      method: 'POST',
+      body: {
+        proposedTitle: 'Preston Employee Handbook & Dress Code SOP',
+        proposedCategories: ['Culture & Benefits', 'Compliance & Disclosures'],
+        proposedTags: 'handbook, dress code, polo, PTO',
+        proposedDirectAnswer: 'Preston branded polos or business casual attire are required Monday–Saturday; closed-toe footwear is required in all service and lot areas.',
+        reason: 'Clarified Saturday polo & service lane closed-toe footwear rule.'
+      }
+    },
+    empToken
+  );
+  assert.equal(sopEditRes.ok, true);
+
+  // Admin overview exposes unified adminAlerts containing suggested edits + other admin alerts
+  const adminOverviewWithEdits = await standaloneApiRequest('/api/admin/overview', { method: 'GET' }, activeAdminToken);
+  assert.ok(adminOverviewWithEdits.adminAlerts, 'Admin overview includes unified adminAlerts object');
+  assert.equal(adminOverviewWithEdits.adminAlerts.counts.pendingKbEditSuggestions, 2);
+  assert.ok(adminOverviewWithEdits.adminAlertCount >= 2, 'Admin alert badge count reflects pending suggested edits & alerts');
+
+  // Admin approves both suggested edits -> immediately updates KB & built-in SOP in place for zero-login search
+  await standaloneApiRequest(
+    `/api/kb/edit-suggestions/${encodeURIComponent(guestEditRes.suggestion.id)}/review`,
+    { method: 'POST', body: { action: 'approve' } },
+    activeAdminToken
+  );
+  const sopApproved = await standaloneApiRequest(
+    `/api/kb/edit-suggestions/${encodeURIComponent(sopEditRes.suggestion.id)}/review`,
+    { method: 'POST', body: { action: 'approve' } },
+    activeAdminToken
+  );
+  assert.equal(sopApproved.adminAlerts.counts.pendingKbEditSuggestions, 0);
+
+  const guestSyncedKb = await standaloneApiRequest('/api/kb/articles', { method: 'GET' }, '');
+  const handbookMatches = guestSyncedKb.articles.filter((a) => a.id === 'kb-employee-handbook');
+  assert.equal(handbookMatches.length, 1, 'Approved edit to built-in SOP overrides in place without duplicates');
+  assert.equal(handbookMatches[0].title, 'Preston Employee Handbook & Dress Code SOP');
+
+  const guestUpdatedQa = await standaloneApiRequest(
+    '/api/kb/ask',
+    { method: 'POST', body: { query: 'Which units are in Lincoln loaners?' } },
+    ''
+  );
+  assert.ok(guestUpdatedQa.answer.includes('lm26999'), 'Skip-Login guest immediately receives updated answer after edit approval');
+
   // Delete Devin Carter and confirm removal from User Directory AND Manager Hub
   const devin = overview.users.find((u) => u.email === 'devin.carter@prestonmotor.com');
   assert.ok(devin);

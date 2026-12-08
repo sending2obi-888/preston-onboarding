@@ -789,6 +789,354 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
     }
   }
 
+  Widget _buildAdminAlertsCard(BuildContext context) {
+    final rawAlerts = _svc.adminOverview?['adminAlerts'];
+    final alerts = rawAlerts is Map
+        ? Map<String, dynamic>.from(rawAlerts)
+        : <String, dynamic>{};
+
+    final suggestedEdits = List<Map<String, dynamic>>.from(
+        alerts['pendingKbEditSuggestions'] ??
+            _svc.adminOverview?['kbEditSuggestions'] ??
+            []);
+    final pendingSubmissions = List<Map<String, dynamic>>.from(
+        alerts['pendingKbSubmissions'] ??
+            _svc.managerHub?['pendingKbApprovals'] ??
+            []);
+    final openConcerns = List<Map<String, dynamic>>.from(
+        alerts['openConcernReports'] ??
+            ((_svc.adminOverview?['concernReports'] as List? ?? [])
+                .whereType<Map>()
+                .where((c) => c['status'] != 'resolved')
+                .map((c) => Map<String, dynamic>.from(c))
+                .toList()));
+    final gmEscalations = List<Map<String, dynamic>>.from(
+        alerts['gmCheckpointEscalations'] ??
+            _svc.workforceAnalytics?['checkpointEscalations'] ??
+            []);
+    final totalAlerts = suggestedEdits.length +
+        pendingSubmissions.length +
+        openConcerns.length +
+        gmEscalations.length;
+
+    return Card(
+      color: totalAlerts > 0 ? const Color(0xFFFFFBEB) : Colors.white,
+      margin: const EdgeInsets.only(bottom: 14),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      totalAlerts > 0
+                          ? Icons.notifications_active_outlined
+                          : Icons.verified_outlined,
+                      color: totalAlerts > 0
+                          ? const Color(0xFFB45309)
+                          : const Color(0xFF166534),
+                    ),
+                    const SizedBox(width: 8),
+                    const Text(
+                      'Admin Alerts & Suggested KB / SOP Edits',
+                      style:
+                          TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+                    ),
+                  ],
+                ),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: totalAlerts > 0
+                        ? const Color(0xFFFEE2E2)
+                        : const Color(0xFFDCFCE7),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    totalAlerts > 0
+                        ? '$totalAlerts Active Alert${totalAlerts == 1 ? '' : 's'}'
+                        : 'All Clear (0 Alerts)',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                      color: totalAlerts > 0
+                          ? const Color(0xFFB91C1C)
+                          : const Color(0xFF166534),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              'Consolidated queue for suggested edits to Knowledge Entries & SOPs, pending new KB submissions, confidential workplace concerns, and overdue 30/60-day GM escalations.',
+              style: TextStyle(fontSize: 12.5, color: Colors.black54),
+            ),
+            if (totalAlerts == 0) ...[
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF0FDF4),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: const Text(
+                  'No pending KB/SOP edit suggestions, new KB submissions, open concerns, or GM check-in escalations.',
+                  style: TextStyle(fontSize: 13, color: Color(0xFF166534)),
+                ),
+              ),
+            ],
+            if (suggestedEdits.isNotEmpty) ...[
+              const Divider(height: 22),
+              Text(
+                'Suggested Edits to Knowledge Entries & SOPs (${suggestedEdits.length})',
+                style:
+                    const TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
+              ),
+              const SizedBox(height: 8),
+              ...suggestedEdits.map((s) => Container(
+                    margin: const EdgeInsets.only(bottom: 10),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: const Color(0xFFF59E0B)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Target: ${s['currentTitle'] ?? s['originalTitle']}',
+                          style: const TextStyle(
+                              fontWeight: FontWeight.w800, fontSize: 14),
+                        ),
+                        if (s['proposedTitle'] != null &&
+                            s['proposedTitle'] !=
+                                (s['currentTitle'] ?? s['originalTitle']))
+                          Text(
+                            'Proposed Title: ${s['proposedTitle']}',
+                            style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xFF1363C6)),
+                          ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Suggested by ${s['submittedByName'] ?? 'Team Member'} (${s['submittedByRole'] ?? 'Employee'}) • ${OnboardingService.formatKbDate(s)} • Categories: ${s['proposedCategory'] ?? ''}',
+                          style: const TextStyle(
+                              fontSize: 12, color: Colors.black54),
+                        ),
+                        if ((s['reason'] ?? '').toString().isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(8),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFFEF3C7),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              'Reason for Edit: ${s['reason']}',
+                              style: const TextStyle(
+                                  fontSize: 12.5, fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                        ],
+                        if ((s['currentDirectAnswer'] ?? '')
+                            .toString()
+                            .isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          Text(
+                            'Current Answer: ${s['currentDirectAnswer']}',
+                            style: const TextStyle(
+                                fontSize: 12, color: Colors.black54),
+                          ),
+                        ],
+                        const SizedBox(height: 6),
+                        Text(
+                          'Proposed Answer: ${s['proposedDirectAnswer'] ?? ''}',
+                          style: const TextStyle(fontSize: 13, height: 1.4),
+                        ),
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            FilledButton.icon(
+                              onPressed: () async {
+                                await _svc.reviewKbEditSuggestion(
+                                    s['id'].toString(), 'approve');
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                          'Approved & applied edit to "${s['proposedTitle']}" — synced immediately!'),
+                                    ),
+                                  );
+                                }
+                              },
+                              icon: const Icon(Icons.check_circle_outline,
+                                  size: 17),
+                              label: const Text('Approve & Apply Edit'),
+                            ),
+                            OutlinedButton(
+                              onPressed: () async {
+                                await _svc.reviewKbEditSuggestion(
+                                    s['id'].toString(), 'reject');
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      content:
+                                          Text('Declined suggested KB/SOP edit.'),
+                                    ),
+                                  );
+                                }
+                              },
+                              child: const Text('Decline'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  )),
+            ],
+            if (pendingSubmissions.isNotEmpty) ...[
+              const Divider(height: 22),
+              Text(
+                'Pending New Knowledge Base Entries (${pendingSubmissions.length})',
+                style:
+                    const TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
+              ),
+              const SizedBox(height: 8),
+              ...pendingSubmissions.map((p) => Container(
+                    margin: const EdgeInsets.only(bottom: 10),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: Colors.black12),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${p['title']} (${p['category']})',
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                        Text(
+                          'Submitted by ${p['submittedByName'] ?? 'Team Member'} • ${OnboardingService.formatKbDate(p)}',
+                          style: const TextStyle(
+                              fontSize: 12, color: Colors.black54),
+                        ),
+                        const SizedBox(height: 6),
+                        Text((p['directAnswer'] ?? '').toString(),
+                            style: const TextStyle(fontSize: 13)),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          children: [
+                            FilledButton(
+                              onPressed: () => _svc.reviewKbSubmission(
+                                  p['id'].toString(), 'approve'),
+                              child: const Text('Approve & Publish'),
+                            ),
+                            OutlinedButton(
+                              onPressed: () => _svc.reviewKbSubmission(
+                                  p['id'].toString(), 'reject'),
+                              child: const Text('Decline'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  )),
+            ],
+            if (openConcerns.isNotEmpty) ...[
+              const Divider(height: 22),
+              Text(
+                'Open Confidential Workplace / Compliance Concerns (${openConcerns.length})',
+                style:
+                    const TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
+              ),
+              const SizedBox(height: 8),
+              ...openConcerns.map((c) => Container(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFF1F2),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: const Color(0xFFFECDD3)),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '${c['ticketCode']} • ${c['category']}',
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.w800, fontSize: 13.5),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                'Reporter: ${c['reporterName'] ?? 'Anonymous'} • ${c['location'] ?? 'PAG'}',
+                                style: const TextStyle(
+                                    fontSize: 12, color: Colors.black54),
+                              ),
+                              const SizedBox(height: 4),
+                              Text((c['description'] ?? '').toString(),
+                                  style: const TextStyle(fontSize: 13)),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        OutlinedButton(
+                          onPressed: () => _svc.adminResolveConcern(
+                              (c['id'] ?? c['ticketCode']).toString()),
+                          child: const Text('Mark Resolved'),
+                        ),
+                      ],
+                    ),
+                  )),
+            ],
+            if (gmEscalations.isNotEmpty) ...[
+              const Divider(height: 22),
+              Text(
+                'GM Check-In Escalations: Overdue 30/60-Day Reviews (${gmEscalations.length})',
+                style:
+                    const TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
+              ),
+              const SizedBox(height: 8),
+              ...gmEscalations.map((g) => Container(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFF1F2),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      '${g['employeeName']} (#${g['employeeNumber']}) -> Escalated to GM ${g['generalManager']} (${g['location']}) • Missing: ${(g['missingMilestones'] as List? ?? []).join(', ')}',
+                      style: const TextStyle(fontSize: 12.5),
+                    ),
+                  )),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -807,6 +1155,7 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
         return ListView(
           padding: const EdgeInsets.all(18),
           children: [
+            _buildAdminAlertsCard(context),
             Card(
               child: Padding(
                 padding: const EdgeInsets.all(16),

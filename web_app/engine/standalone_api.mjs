@@ -10,6 +10,7 @@ import {
   formatKbDateLabel,
   resolveKbDateIso,
   KNOWLEDGE_BASE_ARTICLES,
+  mergeKbArticles,
   SALES_TRAINING_MODULES,
   CAREER_PATHS,
   parseAndAnswerQuestion
@@ -311,6 +312,7 @@ async function createInitialSeedStore() {
     announcements: [],
     concernReports: [],
     customKbArticles: [],
+    kbEditSuggestions: [],
     outboxMessages: [],
     settings: {
       public_web_app_url: DEFAULT_PUBLIC_WEB_APP_URL,
@@ -838,7 +840,10 @@ async function loadStore() {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (parsed && Array.isArray(parsed.users)) return parsed;
+        if (parsed && Array.isArray(parsed.users)) {
+          if (!Array.isArray(parsed.kbEditSuggestions)) parsed.kbEditSuggestions = [];
+          return parsed;
+        }
       }
     } catch {
       // Re-initialize cleanly if corrupted
@@ -850,6 +855,9 @@ async function loadStore() {
 
   if (!memoryFallbackStore) {
     memoryFallbackStore = await createInitialSeedStore();
+  }
+  if (!Array.isArray(memoryFallbackStore.kbEditSuggestions)) {
+    memoryFallbackStore.kbEditSuggestions = [];
   }
   return memoryFallbackStore;
 }
@@ -878,6 +886,7 @@ export async function importStandaloneWorkspaceJson(jsonText) {
   if (!parsed || !Array.isArray(parsed.users)) {
     throw new Error('Invalid Preston Onboarding workspace backup file.');
   }
+  if (!Array.isArray(parsed.kbEditSuggestions)) parsed.kbEditSuggestions = [];
   saveStore(parsed);
   return parsed;
 }
@@ -926,6 +935,10 @@ function listApprovedCustomKb(store) {
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
+function getCombinedStandaloneKb(store) {
+  return mergeKbArticles(listApprovedCustomKb(store), KNOWLEDGE_BASE_ARTICLES);
+}
+
 function listPendingKb(store) {
   return [...store.customKbArticles]
     .filter((a) => a.status === 'pending_approval')
@@ -938,6 +951,68 @@ function listUserPendingKb(store, userId) {
     .filter((a) => a.submittedByUserId === userId && a.status === 'pending_approval')
     .map(hydrateCustomKbArticle)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+function hydrateKbEditSuggestion(s, combinedById = null) {
+  const proposedCategories = normalizeKbCategories(s.proposedCategories ?? s.proposedCategory);
+  const createdAt = s.createdAt || new Date().toISOString();
+  const current = combinedById ? combinedById.get(s.articleId) : null;
+  return {
+    ...s,
+    proposedCategories,
+    proposedCategory: proposedCategories.join(' • '),
+    proposedTags: Array.isArray(s.proposedTags) ? s.proposedTags : [],
+    uploadedAt: createdAt,
+    updatedAt: s.reviewedAt || createdAt,
+    uploadedDateLabel: formatKbDateLabel(createdAt),
+    currentTitle: current?.title || s.currentTitle || s.originalTitle,
+    currentDirectAnswer: current?.directAnswer ?? s.currentDirectAnswer ?? '',
+    currentContent: current?.content ?? s.currentContent ?? '',
+    currentUpdatedDateLabel: current ? (current.uploadedDateLabel || formatKbDateLabel(current)) : (s.currentUpdatedDateLabel || '')
+  };
+}
+
+function listPendingKbEditSuggestions(store) {
+  const combinedById = new Map(getCombinedStandaloneKb(store).map((a) => [a.id, a]));
+  return [...(store.kbEditSuggestions || [])]
+    .filter((s) => (s.status || 'pending') === 'pending')
+    .map((s) => hydrateKbEditSuggestion(s, combinedById))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+function listUserPendingKbEditSuggestions(store, userId) {
+  if (!userId) return [];
+  const combinedById = new Map(getCombinedStandaloneKb(store).map((a) => [a.id, a]));
+  return [...(store.kbEditSuggestions || [])]
+    .filter((s) => s.submittedByUserId === userId && (s.status || 'pending') === 'pending')
+    .map((s) => hydrateKbEditSuggestion(s, combinedById))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+function computeStandaloneAdminAlerts(store) {
+  const pendingKbEditSuggestions = listPendingKbEditSuggestions(store);
+  const pendingKbSubmissions = listPendingKb(store);
+  const openConcernReports = (store.concernReports || []).filter((c) => c.status !== 'resolved');
+  const gmCheckpointEscalations = computeWorkforceAnalytics(store)?.checkpointEscalations || [];
+  const counts = {
+    pendingKbEditSuggestions: pendingKbEditSuggestions.length,
+    pendingKbSubmissions: pendingKbSubmissions.length,
+    openConcernReports: openConcernReports.length,
+    gmCheckpointEscalations: gmCheckpointEscalations.length
+  };
+  const totalAlertCount =
+    counts.pendingKbEditSuggestions +
+    counts.pendingKbSubmissions +
+    counts.openConcernReports +
+    counts.gmCheckpointEscalations;
+  return {
+    pendingKbEditSuggestions,
+    pendingKbSubmissions,
+    openConcernReports,
+    gmCheckpointEscalations,
+    counts,
+    totalAlertCount
+  };
 }
 
 function logOutbox(store, { channel, recipient, subject = '', body, category = '', deliveryStatus = 'logged_outbox', metadata = {} }) {
@@ -2034,6 +2109,7 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
     const rawUser = requireAuth();
     const user = sanitizeUser(rawUser);
     const isLeader = user.roleType === 'admin' || user.roleType === 'manager';
+    const isAdmin = user.roleType === 'admin';
     return {
       user,
       favorites: store.favorites.filter((f) => f.userId === user.id),
@@ -2042,7 +2118,9 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
       coachingHistory: store.coachingSessions.filter((c) => c.userId === user.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
       careerPath: CAREER_PATHS[user.jobRole] || CAREER_PATHS['Sales Consultant'],
       myPendingKbSubmissions: listUserPendingKb(store, user.id),
-      pendingKbApprovalCount: isLeader ? listPendingKb(store).length : 0
+      myPendingKbEditSuggestions: listUserPendingKbEditSuggestions(store, user.id),
+      pendingKbApprovalCount: isLeader ? listPendingKb(store).length : 0,
+      adminAlertCount: isAdmin ? computeStandaloneAdminAlerts(store).totalAlertCount : 0
     };
   }
 
@@ -2130,21 +2208,233 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
   }
 
   // ---------------------------------------------------------
-  // KNOWLEDGE BASE Q&A, CONTRIBUTIONS & ADMIN APPROVAL
+  // KNOWLEDGE BASE Q&A, LIVE SYNC, EDIT SUGGESTIONS & ADMIN APPROVAL
   // ---------------------------------------------------------
+  const optionalUser = () => {
+    const raw = token ? getUserByToken(store, token) : null;
+    return raw ? sanitizeUser(raw) : null;
+  };
+
+  const broadcastStandaloneKbSync = (reason = 'kb_updated') => {
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        const bc = new BroadcastChannel('pag_kb_live_sync');
+        bc.postMessage({ type: 'kb_sync', reason, updatedAt: new Date().toISOString() });
+        bc.close();
+      }
+      if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+        window.dispatchEvent(new CustomEvent('pag-kb-sync', { detail: { reason } }));
+      }
+    } catch {
+      // Ignore in headless Node tests
+    }
+  };
+
   if (pathname === '/api/kb/articles' && method === 'GET') {
-    const rawUser = requireAuth();
-    const isLeader = rawUser.roleType === 'admin' || rawUser.roleType === 'manager';
+    const user = optionalUser();
+    const isLeader = Boolean(user && (user.roleType === 'admin' || user.roleType === 'manager'));
+    const isAdmin = Boolean(user && user.roleType === 'admin');
     return {
-      articles: [...listApprovedCustomKb(store), ...KNOWLEDGE_BASE_ARTICLES],
-      myPendingKbSubmissions: listUserPendingKb(store, rawUser.id),
-      pendingKbApprovalCount: isLeader ? listPendingKb(store).length : 0
+      articles: getCombinedStandaloneKb(store),
+      isGuest: !user,
+      myPendingKbSubmissions: user ? listUserPendingKb(store, user.id) : [],
+      myPendingKbEditSuggestions: user ? listUserPendingKbEditSuggestions(store, user.id) : [],
+      pendingKbApprovalCount: isLeader ? listPendingKb(store).length : 0,
+      adminAlertCount: isAdmin ? computeStandaloneAdminAlerts(store).totalAlertCount : 0
+    };
+  }
+
+  if (
+    ((pathname.startsWith('/api/kb/articles/') && pathname.endsWith('/suggest-edit')) ||
+      pathname === '/api/kb/edit-suggestions') &&
+    method === 'POST'
+  ) {
+    const user = optionalUser();
+    const actor = user || {
+      id: '',
+      name: String(body.guestName || 'Team Member (Guest)').trim() || 'Team Member (Guest)',
+      email: '',
+      employeeNumber: 'Guest',
+      roleType: 'guest',
+      jobRole: 'Guest (Skipped Login)',
+      location: 'Preston Automotive Group'
+    };
+    const articleId =
+      pathname.startsWith('/api/kb/articles/') && pathname.endsWith('/suggest-edit')
+        ? decodeURIComponent(pathname.slice('/api/kb/articles/'.length, -'/suggest-edit'.length))
+        : String(body.articleId || '').trim();
+
+    const combined = getCombinedStandaloneKb(store);
+    const target = combined.find((a) => a.id === articleId);
+    if (!target) throw HttpError(404, 'Target Knowledge Base entry or SOP not found.');
+
+    const proposedTitle = String(body.proposedTitle ?? body.title ?? target.title ?? '').trim();
+    const proposedDirectAnswer = String(body.proposedDirectAnswer ?? body.directAnswer ?? target.directAnswer ?? '').trim();
+    if (!proposedTitle || !proposedDirectAnswer) {
+      throw HttpError(400, 'Proposed Title and Quick Direct Answer are required.');
+    }
+
+    const proposedCategories = normalizeKbCategories(
+      body.proposedCategories ?? body.categories ?? body.proposedCategory ?? body.category ?? target.categories ?? target.category
+    );
+    const proposedTags =
+      body.proposedTags === undefined && body.tags === undefined
+        ? (Array.isArray(target.tags) ? target.tags : [])
+        : Array.isArray(body.proposedTags ?? body.tags)
+          ? (body.proposedTags ?? body.tags).map((t) => String(t).trim()).filter(Boolean)
+          : String(body.proposedTags ?? body.tags ?? '').split(',').map((t) => t.trim()).filter(Boolean);
+
+    const now = new Date().toISOString();
+    const createdSug = {
+      id: `kb-edit-${randomHex(4)}`,
+      articleId: target.id,
+      originalTitle: target.title,
+      proposedTitle,
+      proposedCategories,
+      proposedCategory: proposedCategories.join(' • '),
+      proposedTags,
+      proposedDirectAnswer,
+      proposedContent: String(body.proposedContent ?? body.content ?? target.content ?? proposedDirectAnswer).trim(),
+      reason: String(body.reason ?? body.editSummary ?? '').trim(),
+      status: 'pending',
+      submittedByUserId: actor.id,
+      submittedByName: actor.name,
+      submittedByEmail: actor.email,
+      submittedByRole: actor.jobRole || actor.roleType,
+      submittedByLocation: actor.location || 'Preston Automotive Group',
+      reviewedByName: '',
+      reviewedAt: '',
+      createdAt: now
+    };
+    store.kbEditSuggestions.unshift(createdSug);
+
+    const activeAdmins = listActiveAdmins(store);
+    for (const adm of activeAdmins) {
+      await dispatchStandaloneEmail(store, {
+        toEmail: adm.email,
+        subject: `[Admin Alert] Suggested Edit to KB / SOP: "${createdSug.originalTitle}"`,
+        body:
+          `Hello ${adm.name},\n\n` +
+          `${actor.name} (${actor.jobRole} • ${actor.location}) suggested an edit to "${createdSug.originalTitle}":\n\n` +
+          `• Proposed Title: ${createdSug.proposedTitle}\n` +
+          `• Categories: ${createdSug.proposedCategories.join(', ')}\n` +
+          (createdSug.reason ? `• What Changed / Reason: ${createdSug.reason}\n` : '') +
+          `• Proposed Direct Answer: ${createdSug.proposedDirectAnswer}\n\n` +
+          `Open the Admin Back-End Portal (Admin Alerts & Action Center) to review and apply or decline this edit.`,
+        category: 'kb_edit_suggestion',
+        metadata: { suggestionId: createdSug.id, articleId: createdSug.articleId, submittedByUserId: actor.id }
+      });
+    }
+
+    saveStore(store);
+    broadcastStandaloneKbSync('kb_edit_suggested');
+    const isAdmin = Boolean(user && user.roleType === 'admin');
+    const hydrated = hydrateKbEditSuggestion(createdSug, new Map(combined.map((a) => [a.id, a])));
+    const adminAlerts = isAdmin ? computeStandaloneAdminAlerts(store) : undefined;
+    return {
+      ok: true,
+      suggestion: hydrated,
+      notifiedAdminCount: activeAdmins.length,
+      myPendingKbEditSuggestions: user ? listUserPendingKbEditSuggestions(store, user.id) : [hydrated],
+      adminAlerts,
+      adminAlertCount: adminAlerts ? adminAlerts.totalAlertCount : 0
+    };
+  }
+
+  if (pathname.startsWith('/api/kb/edit-suggestions/') && pathname.endsWith('/review') && method === 'POST') {
+    const adminUser = sanitizeUser(requireAdmin());
+    const sugId = decodeURIComponent(pathname.slice('/api/kb/edit-suggestions/'.length, -'/review'.length));
+    const sug = (store.kbEditSuggestions || []).find((s) => s.id === sugId);
+    if (!sug) throw HttpError(404, 'Knowledge Base edit suggestion not found.');
+
+    const action = body.action === 'reject' ? 'reject' : 'approve';
+    const now = new Date().toISOString();
+    sug.status = action === 'approve' ? 'approved' : 'rejected';
+    sug.reviewedByName = adminUser.name;
+    sug.reviewedAt = now;
+
+    let updatedArticle = null;
+    if (action === 'approve') {
+      const combined = getCombinedStandaloneKb(store);
+      const target = combined.find((a) => a.id === sug.articleId);
+      const originalCreatedAt = target?.uploadedAt || target?.createdAt || now;
+      const baseSource = String(target?.source || 'Preston Knowledge Base').replace(/\s*•\s*Updated.*$/i, '');
+      const updatedSource = `${baseSource} • Updated by ${sug.submittedByName}`;
+      const proposedCategories = normalizeKbCategories(sug.proposedCategories ?? sug.proposedCategory);
+      const resolvedSection = proposedCategories.some((c) => /handbook|culture|conduct|compliance/i.test(c))
+        ? 'culture'
+        : (target?.section || 'sales');
+
+      const nextObj = {
+        id: sug.articleId,
+        title: sug.proposedTitle,
+        category: proposedCategories.join(' • '),
+        categories: proposedCategories,
+        section: resolvedSection,
+        source: updatedSource,
+        tags: Array.isArray(sug.proposedTags) ? sug.proposedTags : [],
+        summary: String(sug.proposedDirectAnswer || '').slice(0, 180),
+        directAnswer: sug.proposedDirectAnswer,
+        content: sug.proposedContent || sug.proposedDirectAnswer,
+        status: 'approved',
+        submittedByUserId: sug.submittedByUserId,
+        submittedByName: sug.submittedByName,
+        submittedByEmail: sug.submittedByEmail,
+        submittedByRole: sug.submittedByRole,
+        submittedByLocation: sug.submittedByLocation,
+        reviewedByName: adminUser.name,
+        reviewedAt: now,
+        createdAt: originalCreatedAt,
+        uploadedAt: originalCreatedAt,
+        updatedAt: now,
+        uploadedDateLabel: formatKbDateLabel(now)
+      };
+
+      const existingIdx = store.customKbArticles.findIndex((a) => a.id === sug.articleId);
+      if (existingIdx >= 0) {
+        store.customKbArticles[existingIdx] = nextObj;
+      } else {
+        store.customKbArticles.unshift(nextObj);
+      }
+      updatedArticle = hydrateCustomKbArticle(nextObj);
+
+      if (sug.submittedByEmail) {
+        await dispatchStandaloneEmail(store, {
+          toEmail: sug.submittedByEmail,
+          subject: `Approved & Applied: Your Suggested Edit to "${sug.proposedTitle}"`,
+          body: `Hi ${sug.submittedByName || 'Team Member'},\n\n${adminUser.name} approved and applied your suggested edit to "${sug.proposedTitle}" (${nextObj.category}). The updated entry and new Updated Date are now live across Preston Automotive Group!`,
+          category: 'kb_edit_suggestion_decision',
+          metadata: { suggestionId: sug.id, articleId: sug.articleId, action: 'approve', reviewedBy: adminUser.name }
+        });
+      }
+    }
+
+    saveStore(store);
+    if (action === 'approve') broadcastStandaloneKbSync('kb_edit_approved');
+    const adminAlerts = computeStandaloneAdminAlerts(store);
+    return {
+      ok: true,
+      suggestion: hydrateKbEditSuggestion(sug),
+      updatedArticle,
+      articles: getCombinedStandaloneKb(store),
+      myPendingKbEditSuggestions: listUserPendingKbEditSuggestions(store, adminUser.id),
+      adminAlerts,
+      kbEditSuggestions: adminAlerts.pendingKbEditSuggestions,
+      adminAlertCount: adminAlerts.totalAlertCount
     };
   }
 
   if (pathname === '/api/kb/submit' && method === 'POST') {
-    const rawUser = requireAuth();
-    const user = sanitizeUser(rawUser);
+    const user = optionalUser();
+    const actor = user || {
+      id: '',
+      name: String(body.guestName || 'Team Member (Guest)').trim() || 'Team Member (Guest)',
+      email: '',
+      employeeNumber: 'Guest',
+      roleType: 'guest',
+      jobRole: 'Guest (Skipped Login)',
+      location: 'Preston Automotive Group'
+    };
     if (!body.title || !String(body.title).trim() || !body.directAnswer || !String(body.directAnswer).trim()) {
       throw HttpError(400, 'Title and Quick Answer / Summary are required.');
     }
@@ -2155,7 +2445,7 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
     const categories = normalizeKbCategories(body.categories ?? body.category);
     const category = categories.join(' • ');
     const section = categories.some((c) => /handbook|culture|conduct|compliance/i.test(c)) ? 'culture' : 'sales';
-    const isAdmin = user.roleType === 'admin';
+    const isAdmin = actor.roleType === 'admin';
     const now = new Date().toISOString();
 
     const created = {
@@ -2165,19 +2455,19 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
       categories,
       section,
       source: isAdmin
-        ? `PAG Admin Knowledge Base (${user.name})`
-        : `Team Contribution — ${user.name} (${user.location || 'PAG'})`,
+        ? `PAG Admin Knowledge Base (${actor.name})`
+        : `Team Contribution — ${actor.name} (${actor.location || 'PAG'})`,
       tags,
       summary: String(body.directAnswer).trim().slice(0, 180),
       directAnswer: String(body.directAnswer).trim(),
       content: String(body.content || body.directAnswer).trim(),
       status: isAdmin ? 'approved' : 'pending_approval',
-      submittedByUserId: user.id,
-      submittedByName: user.name,
-      submittedByEmail: user.email,
-      submittedByRole: user.jobRole || user.roleType,
-      submittedByLocation: user.location || 'Preston Automotive Group',
-      reviewedByName: isAdmin ? user.name : '',
+      submittedByUserId: actor.id,
+      submittedByName: actor.name,
+      submittedByEmail: actor.email,
+      submittedByRole: actor.jobRole || actor.roleType,
+      submittedByLocation: actor.location || 'Preston Automotive Group',
+      reviewedByName: isAdmin ? actor.name : '',
       reviewedAt: isAdmin ? now : '',
       createdAt: now,
       uploadedAt: now,
@@ -2195,25 +2485,27 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
       for (const adm of activeAdmins) {
         await dispatchStandaloneEmail(store, {
           toEmail: adm.email,
-          subject: `KB Approval Requested: "${created.title}" submitted by ${user.name}`,
-          body: `Hello ${adm.name},\n\n${user.name} (${user.jobRole} • ${user.location}, Emp #${user.employeeNumber}) submitted a new Knowledge Base entry awaiting Administrator approval:\n\n• Title: ${created.title}\n• Categories: ${created.categories.join(', ')}\n• Summary: ${created.directAnswer}\n\nOpen the Manager Automation page (at the top, above Weekly Coaching Digests) to approve or decline this entry.`,
+          subject: `KB Approval Requested: "${created.title}" submitted by ${actor.name}`,
+          body: `Hello ${adm.name},\n\n${actor.name} (${actor.jobRole} • ${actor.location}) submitted a new Knowledge Base entry awaiting Administrator approval:\n\n• Title: ${created.title}\n• Categories: ${created.categories.join(', ')}\n• Summary: ${created.directAnswer}\n\nOpen the Manager Automation page or Admin Back-End Alerts to approve or decline this entry.`,
           category: 'kb_approval_request',
-          metadata: { articleId: created.id, submittedByUserId: user.id, submittedByName: user.name }
+          metadata: { articleId: created.id, submittedByUserId: actor.id, submittedByName: actor.name }
         });
       }
     }
 
     saveStore(store);
-    const isLeader = user.roleType === 'admin' || user.roleType === 'manager';
+    broadcastStandaloneKbSync(publishedImmediately ? 'kb_added' : 'kb_pending_submitted');
+    const isLeader = Boolean(user && (user.roleType === 'admin' || user.roleType === 'manager'));
     return {
       ok: true,
       article: hydrateCustomKbArticle(created),
       status: created.status,
       publishedImmediately,
       notifiedAdminCount,
-      articles: [...listApprovedCustomKb(store), ...KNOWLEDGE_BASE_ARTICLES],
-      myPendingKbSubmissions: listUserPendingKb(store, user.id),
-      pendingKbApprovalCount: isLeader ? listPendingKb(store).length : 0
+      articles: getCombinedStandaloneKb(store),
+      myPendingKbSubmissions: user ? listUserPendingKb(store, user.id) : [hydrateCustomKbArticle(created)],
+      pendingKbApprovalCount: isLeader ? listPendingKb(store).length : 0,
+      adminAlertCount: isAdmin ? computeStandaloneAdminAlerts(store).totalAlertCount : 0
     };
   }
 
@@ -2242,36 +2534,42 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
     }
 
     saveStore(store);
+    if (action === 'approve') broadcastStandaloneKbSync('kb_approved');
+    const adminAlerts = computeStandaloneAdminAlerts(store);
     return {
       ok: true,
       reviewed: target,
       hub: computeManagerWorkflowHub(store),
-      articles: [...listApprovedCustomKb(store), ...KNOWLEDGE_BASE_ARTICLES],
-      pendingKbApprovalCount: listPendingKb(store).length
+      articles: getCombinedStandaloneKb(store),
+      pendingKbApprovalCount: listPendingKb(store).length,
+      adminAlerts,
+      adminAlertCount: adminAlerts.totalAlertCount
     };
   }
 
   if (pathname === '/api/kb/ask' && method === 'POST') {
-    const user = sanitizeUser(requireAuth());
+    const user = optionalUser();
     if (!body.query || !String(body.query).trim()) throw HttpError(400, 'Please enter a question.');
     const customArticles = listApprovedCustomKb(store);
     const geminiKey = store.settings?.gemini_api_key || '';
     const result = await parseAndAnswerQuestion(body.query, customArticles, geminiKey);
 
-    store.searchLogs.unshift({
-      id: randomUuid(),
-      userId: user.id,
-      userName: user.name,
-      userEmail: user.email,
-      employeeNumber: user.employeeNumber,
-      query: result.query,
-      intent: result.intent || '',
-      matchedArticleId: result.primaryArticle.id,
-      matchedTitle: result.primaryArticle.title,
-      answerPreview: String(result.answer || '').slice(0, 400),
-      createdAt: new Date().toISOString()
-    });
-    saveStore(store);
+    if (user) {
+      store.searchLogs.unshift({
+        id: randomUuid(),
+        userId: user.id,
+        userName: user.name,
+        userEmail: user.email,
+        employeeNumber: user.employeeNumber,
+        query: result.query,
+        intent: result.intent || '',
+        matchedArticleId: result.primaryArticle.id,
+        matchedTitle: result.primaryArticle.title,
+        answerPreview: String(result.answer || '').slice(0, 400),
+        createdAt: new Date().toISOString()
+      });
+      saveStore(store);
+    }
     return result;
   }
 
@@ -2317,8 +2615,7 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
   // CULTURE HUB, SALES MODULES & AI ROLE-PLAY
   // ---------------------------------------------------------
   if (pathname === '/api/culture/hub' && method === 'GET') {
-    requireAuth();
-    const allArticles = [...listApprovedCustomKb(store), ...KNOWLEDGE_BASE_ARTICLES];
+    const allArticles = getCombinedStandaloneKb(store);
     const sortedAnnouncements = [...store.announcements].sort(
       (a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.createdAt.localeCompare(a.createdAt)
     );
@@ -2594,11 +2891,16 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
   // ---------------------------------------------------------
   if (pathname === '/api/admin/overview' && method === 'GET') {
     requireAdmin();
+    const adminAlerts = computeStandaloneAdminAlerts(store);
     return {
       users: listAllUsersForAdmin(store),
       mentorCandidates: listMentorCandidates(store),
       invites: store.adminInvites,
       concernReports: store.concernReports,
+      kbEditSuggestions: adminAlerts.pendingKbEditSuggestions,
+      pendingKbApprovals: adminAlerts.pendingKbSubmissions,
+      adminAlerts,
+      adminAlertCount: adminAlerts.totalAlertCount,
       outbox: store.outboxMessages.slice(0, 60),
       gatewaySettings: {
         twilioConfigured: Boolean(store.settings.twilio_account_sid && store.settings.twilio_auth_token && store.settings.twilio_from_number),
@@ -2857,8 +3159,12 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
     store.customKbArticles = store.customKbArticles.filter(
       (a) => !(a.submittedByUserId === targetId && a.status === 'pending_approval')
     );
+    store.kbEditSuggestions = (store.kbEditSuggestions || []).filter(
+      (s) => !(s.submittedByUserId === targetId && (s.status || 'pending') === 'pending')
+    );
     saveStore(store);
 
+    const adminAlerts = computeStandaloneAdminAlerts(store);
     return {
       ok: true,
       deletedUser,
@@ -2866,7 +3172,10 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
       mentorCandidates: listMentorCandidates(store),
       managerHub: computeManagerWorkflowHub(store),
       analytics: computeWorkforceAnalytics(store),
-      pendingKbApprovalCount: listPendingKb(store).length
+      pendingKbApprovalCount: listPendingKb(store).length,
+      adminAlerts,
+      kbEditSuggestions: adminAlerts.pendingKbEditSuggestions,
+      adminAlertCount: adminAlerts.totalAlertCount
     };
   }
 
@@ -2947,14 +3256,18 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
       submittedByLocation: adminUser.location,
       reviewedByName: adminUser.name,
       reviewedAt: now,
-      createdAt: now
+      createdAt: now,
+      uploadedAt: now,
+      updatedAt: now,
+      uploadedDateLabel: formatKbDateLabel(now)
     };
     store.customKbArticles.unshift(created);
     saveStore(store);
+    broadcastStandaloneKbSync('kb_admin_added');
     return {
       id: created.id,
-      article: created,
-      articles: [...listApprovedCustomKb(store), ...KNOWLEDGE_BASE_ARTICLES]
+      article: hydrateCustomKbArticle(created),
+      articles: getCombinedStandaloneKb(store)
     };
   }
 
@@ -2967,7 +3280,12 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
       report.adminNotes = body.adminNotes || '';
       saveStore(store);
     }
-    return { concernReports: store.concernReports };
+    const adminAlerts = computeStandaloneAdminAlerts(store);
+    return {
+      concernReports: store.concernReports,
+      adminAlerts,
+      adminAlertCount: adminAlerts.totalAlertCount
+    };
   }
 
   if (pathname === '/api/admin/settings' && method === 'POST') {

@@ -10,13 +10,18 @@ import {
 
 const state = {
   token: localStorage.getItem('pag_onboarding_token') || '',
+  isGuestMode: sessionStorage.getItem('pag_guest_mode') === '1',
   apiMode: '', // 'server' | 'standalone'
   backendApiBase: (localStorage.getItem('pag_backend_api_url') || '').trim().replace(/\/+$/, ''),
   user: null,
   meta: { locations: [], roles: [], careerPaths: {}, modules: [], scenarios: [], needsAdminSetup: false },
   articles: [],
+  kbRevision: 0,
+  lastKbSyncedAt: '',
   myPendingKbSubmissions: [],
+  myPendingKbEditSuggestions: [],
   pendingKbApprovalCount: 0,
+  adminAlertCount: 0,
   showAddKbForm: false,
   favorites: [],
   moduleProgress: {},
@@ -147,7 +152,7 @@ async function api(path, options = {}) {
   const targetUrl = state.backendApiBase
     ? `${state.backendApiBase}${path}`
     : `.${path}`;
-  const resp = await fetch(targetUrl, { ...options, headers });
+  const resp = await fetch(targetUrl, { ...options, headers, cache: 'no-store' });
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
     throw new Error(data.error || `Request failed (${resp.status})`);
@@ -155,11 +160,47 @@ async function api(path, options = {}) {
   return data;
 }
 
+function loadGuestFavorites() {
+  try {
+    const raw = localStorage.getItem('pag_guest_favorites_v1');
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveGuestFavorites(favs) {
+  try {
+    localStorage.setItem('pag_guest_favorites_v1', JSON.stringify(favs));
+  } catch {}
+}
+
 function isFavorited(itemType, itemId) {
   return state.favorites.some((f) => f.itemType === itemType && f.itemId === itemId);
 }
 
 async function toggleFavoriteItem(item) {
+  if (!state.user) {
+    const idx = state.favorites.findIndex((f) => f.itemType === item.itemType && f.itemId === item.itemId);
+    let favorited = false;
+    if (idx >= 0) {
+      state.favorites.splice(idx, 1);
+      favorited = false;
+    } else {
+      state.favorites.unshift({
+        id: `guest-fav-${Date.now()}`,
+        ...item,
+        createdAt: new Date().toISOString()
+      });
+      favorited = true;
+    }
+    saveGuestFavorites(state.favorites);
+    updateNavBadges();
+    showToast(favorited ? 'Saved to browser Favorites' : 'Removed from Favorites');
+    renderCurrentView();
+    return;
+  }
+
   try {
     const res = await api('/api/favorites/toggle', {
       method: 'POST',
@@ -182,6 +223,120 @@ function updateNavBadges() {
     mgrKbBadge.textContent = String(state.pendingKbApprovalCount || 0);
     mgrKbBadge.classList.toggle('hidden', !(state.pendingKbApprovalCount > 0));
   }
+  const admAlertBadge = document.getElementById('nav-admin-alert-badge');
+  if (admAlertBadge) {
+    admAlertBadge.textContent = String(state.adminAlertCount || 0);
+    admAlertBadge.classList.toggle('hidden', !(state.adminAlertCount > 0));
+  }
+}
+
+let kbLiveSyncInitialized = false;
+let kbEventSource = null;
+
+function isUserActivelyEditingKbForm() {
+  const modalOpen = !document.getElementById('modal-backdrop')?.classList.contains('hidden');
+  if (modalOpen) return true;
+  if (state.showAddKbForm) return true;
+  const activeTag = document.activeElement?.tagName;
+  if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') return true;
+  return false;
+}
+
+async function syncKnowledgeBaseNow({ forceRender = false, showToastOnSync = false } = {}) {
+  try {
+    const kbRes = await api('/api/kb/articles');
+    const prevSig = JSON.stringify((state.articles || []).map((a) => `${a.id}:${a.updatedAt || a.createdAt}:${a.title}`));
+    state.articles = kbRes.articles || state.articles;
+    const nextSig = JSON.stringify((state.articles || []).map((a) => `${a.id}:${a.updatedAt || a.createdAt}:${a.title}`));
+    if (kbRes.kbRevision !== undefined) state.kbRevision = kbRes.kbRevision;
+    state.lastKbSyncedAt = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+
+    if (state.user) {
+      if (kbRes.myPendingKbSubmissions) state.myPendingKbSubmissions = kbRes.myPendingKbSubmissions;
+      if (kbRes.myPendingKbEditSuggestions) state.myPendingKbEditSuggestions = kbRes.myPendingKbEditSuggestions;
+      if (kbRes.pendingKbApprovalCount !== undefined) state.pendingKbApprovalCount = kbRes.pendingKbApprovalCount;
+      if (kbRes.adminAlertCount !== undefined) state.adminAlertCount = kbRes.adminAlertCount;
+      updateNavBadges();
+    }
+
+    const changed = prevSig !== nextSig;
+    if ((forceRender || (changed && !isUserActivelyEditingKbForm())) && !document.getElementById('app-workspace')?.classList.contains('hidden')) {
+      if (state.currentView === 'ask' || state.currentView === 'culture') {
+        renderCurrentView();
+      } else if (state.currentView === 'admin' && state.user?.roleType === 'admin') {
+        state.adminOverview = await api('/api/admin/overview').catch(() => state.adminOverview);
+        if (!isUserActivelyEditingKbForm()) renderCurrentView();
+      }
+    }
+    if (showToastOnSync) {
+      showToast(`Knowledge Base synced (${state.articles.length} live entries).`);
+    }
+  } catch {
+    // Silent background sync tolerance
+  }
+}
+
+function startLiveKbSyncListeners() {
+  if (kbLiveSyncInitialized) return;
+  kbLiveSyncInitialized = true;
+
+  // 1. Live Server-Sent Events (SSE) push when connected to Node.js backend
+  if (state.apiMode === 'server' && typeof EventSource !== 'undefined') {
+    try {
+      const streamUrl = state.backendApiBase
+        ? `${state.backendApiBase}/api/kb/stream`
+        : './api/kb/stream';
+      kbEventSource = new EventSource(streamUrl);
+      kbEventSource.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data || '{}');
+          if (msg.type === 'kb_sync' && Array.isArray(msg.articles)) {
+            const prevSig = JSON.stringify((state.articles || []).map((a) => `${a.id}:${a.updatedAt || a.createdAt}:${a.title}`));
+            state.articles = msg.articles;
+            state.kbRevision = msg.kbRevision || state.kbRevision;
+            state.lastKbSyncedAt = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+            const nextSig = JSON.stringify((state.articles || []).map((a) => `${a.id}:${a.updatedAt || a.createdAt}:${a.title}`));
+            if (state.user) {
+              syncKnowledgeBaseNow({ forceRender: false });
+            } else if (prevSig !== nextSig && !isUserActivelyEditingKbForm() && state.currentView === 'ask') {
+              renderCurrentView();
+            }
+          }
+        } catch {}
+      };
+    } catch {}
+  }
+
+  // 2. Instant Multi-Tab Browser BroadcastChannel + localStorage Sync
+  if (typeof BroadcastChannel !== 'undefined') {
+    try {
+      const bc = new BroadcastChannel('pag_kb_live_sync');
+      bc.onmessage = () => syncKnowledgeBaseNow({ forceRender: false });
+    } catch {}
+  }
+  window.addEventListener('storage', (e) => {
+    if (!e.key || e.key === 'pag_gh_webapp_db_v1') {
+      syncKnowledgeBaseNow({ forceRender: false });
+    }
+  });
+  window.addEventListener('pag-kb-sync', () => {
+    syncKnowledgeBaseNow({ forceRender: false });
+  });
+
+  // 3. Automatic Sync on Tab Focus / Visibility Resume + Periodic Heartbeat
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      syncKnowledgeBaseNow({ forceRender: false });
+    }
+  });
+  window.addEventListener('focus', () => {
+    syncKnowledgeBaseNow({ forceRender: false });
+  });
+  setInterval(() => {
+    if (document.visibilityState === 'visible') {
+      syncKnowledgeBaseNow({ forceRender: false });
+    }
+  }, 10000);
 }
 
 function openModal(title, htmlContent) {
@@ -195,7 +350,7 @@ function closeModal() {
 }
 
 // =========================================================
-// AUTHENTICATION & SETUP FLOWS
+// AUTHENTICATION, SKIP LOGIN (GUEST KB) & SETUP FLOWS
 // =========================================================
 function setAuthError(msg = '') {
   const el = document.getElementById('auth-error-banner');
@@ -257,13 +412,45 @@ function show2faPrompt({ challengeId, maskedPhone, outboxVerificationCode }) {
 }
 
 async function enterAuthenticatedSession(token) {
+  state.isGuestMode = false;
+  sessionStorage.removeItem('pag_guest_mode');
   state.token = token;
   localStorage.setItem('pag_onboarding_token', token);
   await bootstrapSession();
 }
 
+async function enterGuestMode() {
+  await ensureApiModeDetected();
+  startLiveKbSyncListeners();
+  state.isGuestMode = true;
+  sessionStorage.setItem('pag_guest_mode', '1');
+  state.token = '';
+  state.user = null;
+  state.favorites = loadGuestFavorites();
+  state.myPendingKbSubmissions = [];
+  state.myPendingKbEditSuggestions = [];
+  state.pendingKbApprovalCount = 0;
+  state.adminAlertCount = 0;
+  state.currentView = 'ask';
+
+  try {
+    const kbRes = await api('/api/kb/articles');
+    state.articles = kbRes.articles || [];
+    state.lastKbSyncedAt = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+  } catch {}
+
+  showWorkspace();
+}
+
+function exitGuestModeToLogin() {
+  state.isGuestMode = false;
+  sessionStorage.removeItem('pag_guest_mode');
+  showAuthScreen();
+}
+
 async function bootstrapSession() {
   await ensureApiModeDetected();
+  startLiveKbSyncListeners();
   try {
     const meta = await api('/api/meta');
     state.meta = meta;
@@ -275,13 +462,32 @@ async function bootstrapSession() {
     adminSetupTab.classList.toggle('hidden', !state.meta?.needsAdminSetup);
   }
 
+  const params = new URLSearchParams(window.location.search);
+  const hasAuthDeepLink = Boolean(
+    params.get('adminInvite') || params.get('newEmployee') === '1' || params.get('empNo') || params.get('claim')
+  );
+
   if (!state.token) {
+    // Pre-fetch Knowledge Base even before login so Skip Login opens with 0ms latency
+    api('/api/kb/articles')
+      .then((kbRes) => {
+        state.articles = kbRes.articles || state.articles;
+        state.lastKbSyncedAt = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+      })
+      .catch(() => {});
+
+    if (!hasAuthDeepLink && (state.isGuestMode || params.get('skipLogin') === '1' || params.get('guest') === '1')) {
+      await enterGuestMode();
+      return;
+    }
     showAuthScreen();
     return;
   }
 
   try {
     const me = await api('/api/auth/me');
+    state.isGuestMode = false;
+    sessionStorage.removeItem('pag_guest_mode');
     state.user = me.user;
     state.favorites = me.favorites || [];
     state.moduleProgress = me.moduleProgress || {};
@@ -289,12 +495,17 @@ async function bootstrapSession() {
     state.coachingHistory = me.coachingHistory || [];
     state.careerPath = me.careerPath;
     state.myPendingKbSubmissions = me.myPendingKbSubmissions || [];
+    state.myPendingKbEditSuggestions = me.myPendingKbEditSuggestions || [];
     state.pendingKbApprovalCount = me.pendingKbApprovalCount || 0;
+    state.adminAlertCount = me.adminAlertCount || 0;
 
     const kbRes = await api('/api/kb/articles');
     state.articles = kbRes.articles || [];
+    state.lastKbSyncedAt = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
     if (kbRes.myPendingKbSubmissions) state.myPendingKbSubmissions = kbRes.myPendingKbSubmissions;
+    if (kbRes.myPendingKbEditSuggestions) state.myPendingKbEditSuggestions = kbRes.myPendingKbEditSuggestions;
     if (kbRes.pendingKbApprovalCount !== undefined) state.pendingKbApprovalCount = kbRes.pendingKbApprovalCount;
+    if (kbRes.adminAlertCount !== undefined) state.adminAlertCount = kbRes.adminAlertCount;
 
     if (!state.user.onboardingCompleted) {
       showSetupWizard();
@@ -372,23 +583,54 @@ function showWorkspace() {
   document.getElementById('app-workspace').classList.remove('hidden');
 
   const u = state.user;
-  const initials = u.name.split(' ').map((p) => p[0] || '').join('').slice(0, 2).toUpperCase();
-  document.getElementById('sidebar-user-initials').textContent = initials;
-  document.getElementById('sidebar-user-name').textContent = u.name;
-  document.getElementById('sidebar-user-empno').textContent = `Emp #${u.employeeNumber}`;
-  document.getElementById('sidebar-location-sub').textContent = u.location || 'Preston Auto Group';
-  document.getElementById('topbar-emp-badge').textContent = `Emp #${u.employeeNumber}`;
-  document.getElementById('topbar-loc-badge').textContent = u.location || 'Preston Automotive Group';
+  const isGuest = !u;
+  const logoutBtn = document.getElementById('btn-logout');
 
-  const isLeader = u.roleType === 'admin' || u.roleType === 'manager';
-  const isAdmin = u.roleType === 'admin';
+  if (isGuest) {
+    document.getElementById('sidebar-user-initials').textContent = 'KB';
+    document.getElementById('sidebar-user-name').textContent = 'Guest KB Search';
+    document.getElementById('sidebar-user-empno').textContent = 'Login Skipped';
+    document.getElementById('sidebar-location-sub').textContent = 'Knowledge Base Access';
+    document.getElementById('topbar-emp-badge').textContent = 'Guest Mode';
+    document.getElementById('topbar-loc-badge').textContent = 'Notifications & Milestones Off';
+    if (logoutBtn) {
+      logoutBtn.textContent = 'Sign In to Account';
+      logoutBtn.classList.remove('btn-ghost');
+      logoutBtn.classList.add('btn-primary');
+    }
+  } else {
+    const initials = u.name.split(' ').map((p) => p[0] || '').join('').slice(0, 2).toUpperCase();
+    document.getElementById('sidebar-user-initials').textContent = initials;
+    document.getElementById('sidebar-user-name').textContent = u.name;
+    document.getElementById('sidebar-user-empno').textContent = `Emp #${u.employeeNumber}`;
+    document.getElementById('sidebar-location-sub').textContent = u.location || 'Preston Auto Group';
+    document.getElementById('topbar-emp-badge').textContent = `Emp #${u.employeeNumber}`;
+    document.getElementById('topbar-loc-badge').textContent = u.location || 'Preston Automotive Group';
+    if (logoutBtn) {
+      logoutBtn.textContent = 'Sign Out';
+      logoutBtn.classList.add('btn-ghost');
+      logoutBtn.classList.remove('btn-primary');
+    }
+  }
+
+  const isLeader = Boolean(u && (u.roleType === 'admin' || u.roleType === 'manager'));
+  const isAdmin = Boolean(u && u.roleType === 'admin');
+  document.getElementById('nav-btn-sales')?.classList.toggle('hidden', isGuest);
+  document.getElementById('nav-btn-roleplay')?.classList.toggle('hidden', isGuest);
+  document.getElementById('nav-btn-account')?.classList.toggle('hidden', isGuest);
   document.getElementById('nav-leadership-divider').classList.toggle('hidden', !isLeader);
   document.getElementById('nav-btn-manager').classList.toggle('hidden', !isLeader);
   document.getElementById('nav-btn-analytics').classList.toggle('hidden', !isLeader);
   document.getElementById('nav-btn-admin').classList.toggle('hidden', !isAdmin);
 
+  if (isGuest && !['ask', 'culture', 'favorites'].includes(state.currentView)) {
+    state.currentView = 'ask';
+  }
+
   updateNavBadges();
-  resetRoleplayConversation(state.activeScenarioId);
+  if (!isGuest) {
+    resetRoleplayConversation(state.activeScenarioId);
+  }
   navigateToView(state.currentView);
 }
 
@@ -430,11 +672,16 @@ const VIEW_META = {
   },
   admin: {
     title: 'Administrator Back-End Portal',
-    subtitle: 'Register new employees, invite admins, and inspect employee search logs and AI coaching feedback.'
+    subtitle: 'Review suggested KB/SOP edits & Admin alerts, register employees, and inspect search & AI coaching logs.'
   }
 };
 
 async function navigateToView(viewKey) {
+  if (!state.user && !['ask', 'culture', 'favorites'].includes(viewKey)) {
+    exitGuestModeToLogin();
+    return;
+  }
+
   state.currentView = viewKey;
   document.querySelectorAll('#primary-nav-list .nav-item').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.view === viewKey);
@@ -443,7 +690,10 @@ async function navigateToView(viewKey) {
   document.getElementById('stage-page-title').textContent = meta.title;
   document.getElementById('stage-page-subtitle').textContent = meta.subtitle;
 
-  if (viewKey === 'culture') {
+  if (viewKey === 'ask') {
+    await syncKnowledgeBaseNow({ forceRender: false });
+  } else if (viewKey === 'culture') {
+    await syncKnowledgeBaseNow({ forceRender: false });
     state.cultureData = await api('/api/culture/hub').catch(() => state.cultureData);
   } else if (viewKey === 'manager') {
     state.managerHub = await api('/api/manager/hub').catch(() => null);
@@ -451,6 +701,10 @@ async function navigateToView(viewKey) {
     state.analytics = await api('/api/analytics/workforce').catch(() => null);
   } else if (viewKey === 'admin') {
     state.adminOverview = await api('/api/admin/overview').catch(() => null);
+    if (state.adminOverview?.adminAlertCount !== undefined) {
+      state.adminAlertCount = state.adminOverview.adminAlertCount;
+      updateNavBadges();
+    }
   }
 
   renderCurrentView();
@@ -563,6 +817,9 @@ function readSelectedCategories(container, inputName) {
 // VIEW 1: ASK PRESTON NATURAL-LANGUAGE KNOWLEDGE BASE
 // =========================================================
 function renderAskView(stage) {
+  const isGuest = !state.user;
+  const isAdmin = state.user?.roleType === 'admin';
+
   const categories = [
     'All',
     ...new Set([
@@ -578,6 +835,7 @@ function renderAskView(stage) {
       !q ||
       a.title.toLowerCase().includes(q) ||
       (a.summary || '').toLowerCase().includes(q) ||
+      (a.directAnswer || '').toLowerCase().includes(q) ||
       artCats.some((c) => c.toLowerCase().includes(q)) ||
       (a.tags || []).some((t) => t.toLowerCase().includes(q));
     return matchCat && matchText;
@@ -592,11 +850,28 @@ function renderAskView(stage) {
     'What is our Day 1 dress code and minimum commission?'
   ];
 
+  const guestBannerHtml = isGuest
+    ? `
+      <section class="surface-card" id="guest-kb-mode-banner" style="background:hsl(214, 95%, 97%); border-color:hsl(214, 78%, 78%); padding:0.95rem 1.25rem;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:1rem; flex-wrap:wrap;">
+          <div>
+            <span class="badge badge-info">Guest Knowledge Base Mode • Login Skipped</span>
+            <p style="margin:0.35rem 0 0 0; font-size:0.86rem; color:var(--text-secondary);">
+              Search all live Preston SOPs and ask questions freely without logging in. <strong>Personal notifications and onboarding milestone updates are off</strong> until you sign in.
+            </p>
+          </div>
+          <button type="button" id="btn-guest-signin-cta" class="btn btn-primary btn-sm">Sign In for Notifications &amp; Milestones</button>
+        </div>
+      </section>
+    `
+    : '';
+
   const qaHtml = state.lastQaResult
     ? (() => {
         const qaId = `qa-${state.lastQaResult.query.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 48)}`;
         const fav = isFavorited('qa', qaId);
-        const primaryDate = getArticleDateLabel(state.lastQaResult.primaryArticle || state.lastQaResult);
+        const primaryArt = state.lastQaResult.primaryArticle;
+        const primaryDate = getArticleDateLabel(primaryArt || state.lastQaResult);
         return `
           <article class="answer-result-box" id="nl-answer-card">
             <div class="card-header-row">
@@ -604,13 +879,16 @@ function renderAskView(stage) {
                 <div class="badge-row">
                   <span class="badge badge-info">Grounded Answer</span>
                   <span class="badge badge-ok">Uploaded / Updated: ${escapeHtml(primaryDate)}</span>
-                  ${getArticleCategories(state.lastQaResult.primaryArticle).map((c) => `<span class="badge badge-neutral">${escapeHtml(c)}</span>`).join('')}
+                  ${getArticleCategories(primaryArt).map((c) => `<span class="badge badge-neutral">${escapeHtml(c)}</span>`).join('')}
                 </div>
                 <h3 style="margin-top:0.45rem;">${escapeHtml(state.lastQaResult.query)}</h3>
               </div>
-              <button type="button" id="btn-fav-qa" class="fav-star-btn ${fav ? 'favorited' : ''}">
-                ${fav ? '★ Favorited' : '☆ Favorite Answer'}
-              </button>
+              <div style="display:flex; gap:0.45rem; flex-wrap:wrap; align-items:center;">
+                ${primaryArt?.id ? `<button type="button" class="btn btn-secondary btn-sm btn-suggest-edit" data-id="${escapeHtml(primaryArt.id)}">✎ Suggest Edit</button>` : ''}
+                <button type="button" id="btn-fav-qa" class="fav-star-btn ${fav ? 'favorited' : ''}">
+                  ${fav ? '★ Favorited' : '☆ Favorite Answer'}
+                </button>
+              </div>
             </div>
             <div class="formatted-md">${formatSimpleMarkdown(state.lastQaResult.answer)}</div>
             <div style="margin-top:0.9rem; padding-top:0.75rem; border-top:1px solid var(--border-subtle); display:flex; flex-wrap:wrap; gap:0.45rem; align-items:center;">
@@ -626,27 +904,31 @@ function renderAskView(stage) {
       })()
     : '';
 
-  const isAdmin = state.user?.roleType === 'admin';
-
   const addKbFormHtml = state.showAddKbForm
     ? `
       <section class="surface-card" id="add-kb-composer-card" style="border-color:hsl(215, 70%, 74%);">
         <div class="card-header-row">
           <div>
             <span class="badge ${isAdmin ? 'badge-ok' : 'badge-warn'}">
-              ${isAdmin ? 'Admin Direct Publish — Visible to All Users Immediately' : 'Team Submission — Sent to All Admins for Approval'}
+              ${isAdmin ? 'Admin Direct Publish — Syncs to All Users Immediately' : 'Team Submission — Sent to All Admins for Approval'}
             </span>
             <h2 style="margin-top:0.45rem;">Add Information to Knowledge Base</h2>
             <p class="stage-subtitle">
               ${isAdmin
-                ? 'Entries you save as an Administrator become searchable and visible across Preston immediately.'
-                : 'Your submission notifies all Administrators and appears at the top of the Manager page for approval.'}
+                ? 'Entries you save as an Administrator sync immediately across the Knowledge Base.'
+                : 'Your submission notifies all Administrators and appears in the Manager & Admin Alert queues for approval.'}
             </p>
           </div>
           <button type="button" id="btn-close-add-kb" class="btn btn-secondary btn-sm">Cancel</button>
         </div>
 
         <form id="form-submit-kb">
+          ${isGuest ? `
+            <div class="form-group">
+              <label for="kb-sub-guest-name">Your Name (Optional)</label>
+              <input type="text" id="kb-sub-guest-name" placeholder="e.g. Jordan Brooks (Boulevard Lincoln)" />
+            </div>
+          ` : ''}
           <div class="form-row-2">
             <div class="form-group">
               <label for="kb-sub-title">Topic or SOP Title *</label>
@@ -675,7 +957,7 @@ function renderAskView(stage) {
 
           <div style="display:flex; justify-content:flex-end; gap:0.65rem;">
             <button type="submit" id="btn-save-kb-entry" class="btn btn-primary">
-              ${isAdmin ? 'Publish Immediately to All Users' : 'Submit for Admin Approval'}
+              ${isAdmin ? 'Publish &amp; Sync Immediately' : 'Submit for Admin Approval'}
             </button>
           </div>
         </form>
@@ -683,24 +965,40 @@ function renderAskView(stage) {
     `
     : '';
 
-  const myPendingHtml = !isAdmin && state.myPendingKbSubmissions.length > 0
+  const myPendingSubs = !isAdmin ? (state.myPendingKbSubmissions || []) : [];
+  const myPendingEdits = state.myPendingKbEditSuggestions || [];
+  const totalMyPending = myPendingSubs.length + myPendingEdits.length;
+
+  const myPendingHtml = totalMyPending > 0
     ? `
       <section class="surface-card" style="background:var(--status-warn-bg); border-color:hsl(38, 78%, 76%);">
         <div class="card-header-row" style="margin-bottom:0.5rem;">
           <div>
-            <span class="badge badge-warn">Awaiting Admin Approval (${state.myPendingKbSubmissions.length})</span>
-            <h3 style="margin-top:0.35rem; margin-bottom:0;">Your Pending Knowledge Base Submissions</h3>
+            <span class="badge badge-warn">Awaiting Admin Review (${totalMyPending})</span>
+            <h3 style="margin-top:0.35rem; margin-bottom:0;">Your Pending Knowledge Base Submissions &amp; Edit Suggestions</h3>
           </div>
         </div>
         <div style="display:flex; flex-direction:column; gap:0.5rem;">
-          ${state.myPendingKbSubmissions.map((sub) => `
+          ${myPendingSubs.map((sub) => `
             <div style="background:#ffffff; padding:0.7rem 0.9rem; border-radius:8px; border:1px solid var(--border-subtle); font-size:0.85rem;">
               <div style="display:flex; flex-wrap:wrap; gap:0.45rem; align-items:center;">
+                <span class="badge badge-warn">New Entry</span>
                 <strong>${escapeHtml(sub.title)}</strong>
                 ${renderCategoryBadges(sub, 'badge-neutral')}
                 <span class="badge badge-info">Uploaded ${escapeHtml(getArticleDateLabel(sub))}</span>
               </div>
               <div style="color:var(--text-secondary); margin-top:0.25rem;">${escapeHtml(sub.directAnswer)}</div>
+            </div>
+          `).join('')}
+          ${myPendingEdits.map((ed) => `
+            <div style="background:#ffffff; padding:0.7rem 0.9rem; border-radius:8px; border:1px solid var(--border-subtle); font-size:0.85rem;">
+              <div style="display:flex; flex-wrap:wrap; gap:0.45rem; align-items:center;">
+                <span class="badge badge-info">Suggested Edit</span>
+                <strong>${escapeHtml(ed.proposedTitle || ed.originalTitle)}</strong>
+                <span class="badge badge-neutral">Suggested ${escapeHtml(getArticleDateLabel(ed))}</span>
+              </div>
+              ${ed.reason ? `<div style="font-size:0.81rem; color:var(--text-primary); margin-top:0.2rem;"><strong>Reason:</strong> ${escapeHtml(ed.reason)}</div>` : ''}
+              <div style="color:var(--text-secondary); margin-top:0.2rem;">${escapeHtml(ed.proposedDirectAnswer)}</div>
             </div>
           `).join('')}
         </div>
@@ -709,15 +1007,22 @@ function renderAskView(stage) {
     : '';
 
   stage.innerHTML = `
+    ${guestBannerHtml}
+
     <section class="surface-card">
       <div class="card-header-row">
         <div>
           <h2>Ask Any Question in Natural Language</h2>
-          <p class="stage-subtitle">Your question is parsed automatically to retrieve exact Preston Automotive Group procedures, scripts, and policies with upload/update dates.</p>
+          <p class="stage-subtitle">Your question is parsed automatically against live-synced Preston Automotive Group procedures, scripts, and policies with upload/update dates.</p>
         </div>
-        <button type="button" id="btn-toggle-add-kb" class="btn ${state.showAddKbForm ? 'btn-secondary' : 'btn-primary'} btn-sm">
-          ${state.showAddKbForm ? 'Close Editor' : '+ Add to Knowledge Base'}
-        </button>
+        <div style="display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center;">
+          <button type="button" id="btn-sync-kb-now" class="btn btn-secondary btn-sm" title="Refresh Knowledge Base now">
+            ↻ Live Synced${state.lastKbSyncedAt ? ` (${escapeHtml(state.lastKbSyncedAt)})` : ''}
+          </button>
+          <button type="button" id="btn-toggle-add-kb" class="btn ${state.showAddKbForm ? 'btn-secondary' : 'btn-primary'} btn-sm">
+            ${state.showAddKbForm ? 'Close Editor' : '+ Add to Knowledge Base'}
+          </button>
+        </div>
       </div>
 
       <form id="form-nl-ask" class="nl-ask-bar">
@@ -739,7 +1044,7 @@ function renderAskView(stage) {
       <div class="card-header-row">
         <div>
           <h2>Knowledge Base &amp; SOP Library</h2>
-          <p class="stage-subtitle">Sourced from Preston Drive Knowledge Base, CDK &amp; VinSolutions SOPs, 12 Steps to the Sale, and Employee Handbook — showing when each entry was uploaded or last updated.</p>
+          <p class="stage-subtitle">Sourced from Preston Drive Knowledge Base, CDK &amp; VinSolutions SOPs, 12 Steps to the Sale, and Employee Handbook — showing upload/update dates and 1-click <strong>Suggest Edit</strong> on every entry.</p>
         </div>
         <div style="min-width:240px;">
           <input type="text" id="input-kb-filter" placeholder="Filter guides by keyword..." value="${escapeHtml(state.kbSearchFilter)}" />
@@ -771,9 +1076,12 @@ function renderAskView(stage) {
               </div>
               <h3>${escapeHtml(art.title)}</h3>
               <p style="font-size:0.88rem; color:var(--text-secondary);">${escapeHtml(art.summary || art.directAnswer.slice(0, 150))}</p>
-              <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; margin-top:0.85rem;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap; margin-top:0.85rem;">
                 <span style="font-size:0.76rem; color:var(--text-muted);">${escapeHtml(art.source)} • Uploaded / Updated: <strong>${escapeHtml(dateLabel)}</strong></span>
-                <button type="button" class="btn btn-secondary btn-sm btn-read-article" data-id="${escapeHtml(art.id)}">Read Full Guide</button>
+                <div style="display:flex; gap:0.4rem; align-items:center;">
+                  <button type="button" class="btn btn-secondary btn-sm btn-suggest-edit" data-id="${escapeHtml(art.id)}">✎ Suggest Edit</button>
+                  <button type="button" class="btn btn-secondary btn-sm btn-read-article" data-id="${escapeHtml(art.id)}">Read Full Guide</button>
+                </div>
               </div>
             </article>
           `;
@@ -781,6 +1089,16 @@ function renderAskView(stage) {
       </div>
     </section>
   `;
+
+  const guestSignInCta = document.getElementById('btn-guest-signin-cta');
+  if (guestSignInCta) {
+    guestSignInCta.onclick = () => exitGuestModeToLogin();
+  }
+
+  const syncNowBtn = document.getElementById('btn-sync-kb-now');
+  if (syncNowBtn) {
+    syncNowBtn.onclick = () => syncKnowledgeBaseNow({ forceRender: true, showToastOnSync: true });
+  }
 
   document.getElementById('btn-toggle-add-kb').onclick = () => {
     state.showAddKbForm = !state.showAddKbForm;
@@ -811,6 +1129,7 @@ function renderAskView(stage) {
         const res = await api('/api/kb/submit', {
           method: 'POST',
           body: JSON.stringify({
+            guestName: document.getElementById('kb-sub-guest-name')?.value || '',
             title: document.getElementById('kb-sub-title').value,
             categories: selectedCategories,
             category: selectedCategories.join(' • '),
@@ -820,15 +1139,19 @@ function renderAskView(stage) {
           })
         });
         state.articles = res.articles || state.articles;
+        state.lastKbSyncedAt = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
         state.myPendingKbSubmissions = res.myPendingKbSubmissions || [];
         if (res.pendingKbApprovalCount !== undefined) {
           state.pendingKbApprovalCount = res.pendingKbApprovalCount;
-          updateNavBadges();
         }
+        if (res.adminAlertCount !== undefined) {
+          state.adminAlertCount = res.adminAlertCount;
+        }
+        updateNavBadges();
         state.showAddKbForm = false;
         showToast(
           res.publishedImmediately
-            ? 'Published to Knowledge Base! Visible to all users immediately.'
+            ? 'Published & synced to Knowledge Base immediately!'
             : `Submitted for approval! Notification sent to ${res.notifiedAdminCount || 'all'} Admin(s).`
         );
         renderAskView(stage);
@@ -847,6 +1170,7 @@ function renderAskView(stage) {
     btn.disabled = true;
     btn.textContent = 'Parsing...';
     try {
+      await syncKnowledgeBaseNow({ forceRender: false });
       state.lastQaResult = await api('/api/kb/ask', {
         method: 'POST',
         body: JSON.stringify({ query: q })
@@ -911,22 +1235,125 @@ function renderAskView(stage) {
     };
   });
 
+  const openSuggestEditModal = (artId) => {
+    const art = state.articles.find((a) => a.id === artId);
+    if (!art) return;
+    const currentCats = getArticleCategories(art);
+    const currentTags = Array.isArray(art.tags) ? art.tags.join(', ') : String(art.tags || '');
+    openModal(`Suggest Edit: ${art.title}`, `
+      <div style="margin-bottom:0.9rem; padding:0.75rem 0.95rem; background:var(--bg-surface-subtle); border:1px solid var(--border-subtle); border-radius:8px; font-size:0.84rem;">
+        <div><strong>Target Entry:</strong> ${escapeHtml(art.title)} • <span class="badge badge-info">Currently Updated ${escapeHtml(getArticleDateLabel(art))}</span></div>
+        <div style="color:var(--text-secondary); margin-top:0.25rem;">Your suggested changes will appear in the <strong>Admin Alerts &amp; Action Center</strong> so Administrators can review and apply them across Preston.</div>
+      </div>
+      <form id="form-suggest-kb-edit">
+        ${isGuest ? `
+          <div class="form-group">
+            <label for="sug-guest-name">Your Name (Optional)</label>
+            <input type="text" id="sug-guest-name" placeholder="e.g. Jordan Brooks (Boulevard Lincoln)" />
+          </div>
+        ` : ''}
+        <div class="form-group">
+          <label for="sug-reason">What Changed / Reason for Suggested Edit *</label>
+          <input type="text" id="sug-reason" required placeholder="e.g. Added new Lincoln Loaner stock #lm26105 and updated insurance verification rule" />
+        </div>
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="sug-title">Proposed Title *</label>
+            <input type="text" id="sug-title" required value="${escapeHtml(art.title)}" />
+          </div>
+          <div class="form-group">
+            <label for="sug-tags">Search Keywords / Tags (comma-separated)</label>
+            <input type="text" id="sug-tags" value="${escapeHtml(currentTags)}" />
+          </div>
+        </div>
+        <div class="form-group">
+          <label>Categories * <span style="font-weight:400; color:var(--text-secondary);">(Choose one or more)</span></label>
+          ${renderMultiCategoryPickerHtml('sug-categories', currentCats)}
+        </div>
+        <div class="form-group">
+          <label for="sug-direct">Proposed Quick Direct Answer / Takeaway *</label>
+          <textarea id="sug-direct" rows="3" required>${escapeHtml(art.directAnswer || '')}</textarea>
+        </div>
+        <div class="form-group">
+          <label for="sug-content">Proposed Full Step-by-Step Guide / Details</label>
+          <textarea id="sug-content" rows="5">${escapeHtml(art.content || '')}</textarea>
+        </div>
+        <div style="display:flex; justify-content:flex-end; gap:0.6rem;">
+          <button type="button" id="btn-cancel-sug-edit" class="btn btn-secondary">Cancel</button>
+          <button type="submit" id="btn-submit-sug-edit" class="btn btn-primary">Send Suggested Edit to Admins</button>
+        </div>
+      </form>
+    `);
+
+    const sugForm = document.getElementById('form-suggest-kb-edit');
+    wireMultiCategoryPicker(sugForm, 'sug-categories');
+    document.getElementById('btn-cancel-sug-edit').onclick = () => closeModal();
+    sugForm.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const chosenCats = readSelectedCategories(sugForm, 'sug-categories');
+      if (chosenCats.length === 0) {
+        showToast('Please select at least one category.');
+        return;
+      }
+      const subBtn = document.getElementById('btn-submit-sug-edit');
+      subBtn.disabled = true;
+      try {
+        const res = await api(`/api/kb/articles/${encodeURIComponent(art.id)}/suggest-edit`, {
+          method: 'POST',
+          body: JSON.stringify({
+            guestName: document.getElementById('sug-guest-name')?.value || '',
+            reason: document.getElementById('sug-reason').value,
+            proposedTitle: document.getElementById('sug-title').value,
+            proposedTags: document.getElementById('sug-tags').value,
+            proposedCategories: chosenCats,
+            proposedCategory: chosenCats.join(' • '),
+            proposedDirectAnswer: document.getElementById('sug-direct').value,
+            proposedContent: document.getElementById('sug-content').value
+          })
+        });
+        if (res.myPendingKbEditSuggestions) {
+          state.myPendingKbEditSuggestions = res.myPendingKbEditSuggestions;
+        }
+        if (res.adminAlertCount !== undefined) {
+          state.adminAlertCount = res.adminAlertCount;
+          updateNavBadges();
+        }
+        closeModal();
+        showToast(`Suggested edit for "${art.title}" sent to Admin Alerts!`);
+        renderAskView(stage);
+      } catch (err) {
+        subBtn.disabled = false;
+        showToast(err.message);
+      }
+    };
+  };
+
   const openArticleModal = (artId) => {
     const art = state.articles.find((a) => a.id === artId);
     if (!art) return;
     openModal(art.title, `
-      <div style="margin-bottom:0.85rem; display:flex; flex-wrap:wrap; align-items:center; gap:0.5rem;">
-        ${renderCategoryBadges(art, 'badge-info')}
-        <span class="badge badge-ok">Uploaded / Updated: ${escapeHtml(getArticleDateLabel(art))}</span>
-        <span style="font-size:0.8rem; color:var(--text-muted);">Source: ${escapeHtml(art.source)}</span>
+      <div style="margin-bottom:0.85rem; display:flex; justify-content:space-between; flex-wrap:wrap; align-items:center; gap:0.5rem;">
+        <div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.5rem;">
+          ${renderCategoryBadges(art, 'badge-info')}
+          <span class="badge badge-ok">Uploaded / Updated: ${escapeHtml(getArticleDateLabel(art))}</span>
+          <span style="font-size:0.8rem; color:var(--text-muted);">Source: ${escapeHtml(art.source)}</span>
+        </div>
+        <button type="button" id="btn-modal-suggest-edit" class="btn btn-secondary btn-sm">✎ Suggest Edit to This Guide</button>
       </div>
       <div class="matched-emp-box" style="color:var(--text-primary); background:var(--brand-cobalt-soft);">
         <strong>Quick Takeaway:</strong> ${escapeHtml(art.directAnswer)}
       </div>
       <div class="formatted-md">${formatSimpleMarkdown(art.content)}</div>
     `);
+    const modalSugBtn = document.getElementById('btn-modal-suggest-edit');
+    if (modalSugBtn) {
+      modalSugBtn.onclick = () => openSuggestEditModal(art.id);
+    }
   };
 
+  stage.querySelectorAll('.btn-suggest-edit').forEach((btn) => {
+    btn.onclick = () => openSuggestEditModal(btn.dataset.id);
+  });
   stage.querySelectorAll('.btn-read-article').forEach((btn) => {
     btn.onclick = () => openArticleModal(btn.dataset.id);
   });
@@ -939,7 +1366,7 @@ function renderAskView(stage) {
 // VIEW 2: CULTURE & COMPLIANCE HUB
 // =========================================================
 function renderCultureView(stage) {
-  const isLeader = state.user.roleType === 'admin' || state.user.roleType === 'manager';
+  const isLeader = state.user?.roleType === 'admin' || state.user?.roleType === 'manager';
   const handbook = state.articles.find((a) => a.id === 'kb-employee-handbook') || state.cultureData.cultureArticles[0];
   const conduct = state.articles.find((a) => a.id === 'kb-code-of-conduct');
   const mentoring = state.articles.find((a) => a.id === 'kb-mentoring-pag1500');
@@ -2436,7 +2863,7 @@ function renderAdminView(stage) {
             </div>
             <div class="form-group"><label>Direct Natural-Language Answer *</label><textarea id="akb-direct" rows="3" required></textarea></div>
             <div class="form-group"><label>Full Markdown Guide</label><textarea id="akb-content" rows="4"></textarea></div>
-            <button type="submit" class="btn btn-primary btn-sm">Publish to Knowledge Base</button>
+            <button type="submit" class="btn btn-primary btn-sm">Publish &amp; Sync Immediately</button>
           </form>
         </section>
 
@@ -2444,9 +2871,12 @@ function renderAdminView(stage) {
           <h2>Confidential Concern Reports Queue</h2>
           ${adm.concernReports.length === 0 ? '<p style="color:var(--text-muted);">No confidential concern reports filed.</p>' : adm.concernReports.map((c) => `
             <div style="padding:0.9rem; border:1px solid var(--border-subtle); border-radius:8px; margin-bottom:0.75rem;">
-              <div style="display:flex; justify-content:space-between;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem;">
                 <strong class="mono-text">${escapeHtml(c.ticketCode)} — ${escapeHtml(c.category)}</strong>
-                <span class="badge ${c.status === 'resolved' ? 'badge-ok' : 'badge-warn'}">${escapeHtml(c.status)}</span>
+                <div style="display:flex; gap:0.4rem; align-items:center;">
+                  <span class="badge ${c.status === 'resolved' ? 'badge-ok' : 'badge-warn'}">${escapeHtml(c.status)}</span>
+                  ${c.status !== 'resolved' ? `<button type="button" class="btn btn-secondary btn-sm btn-resolve-concern" data-id="${escapeHtml(c.id)}">Mark Resolved</button>` : ''}
+                </div>
               </div>
               <div style="font-size:0.8rem; color:var(--text-muted); margin:0.2rem 0;">Reporter: ${escapeHtml(c.reporterName)} • ${escapeHtml(c.location)} • ${escapeHtml(c.severity)}</div>
               <p style="font-size:0.86rem; margin:0.4rem 0;">${escapeHtml(c.description)}</p>
@@ -2515,7 +2945,156 @@ function renderAdminView(stage) {
     `;
   }
 
+  const alertsObj = adm.adminAlerts || {};
+  const kbEditSuggestions = adm.kbEditSuggestions || alertsObj.pendingKbEditSuggestions || [];
+  const pendingNewKb = adm.pendingKbApprovals || alertsObj.pendingKbSubmissions || [];
+  const openConcerns = alertsObj.openConcernReports || (adm.concernReports || []).filter((c) => c.status !== 'resolved');
+  const gmEscalations = alertsObj.gmCheckpointEscalations || [];
+  const totalAdminAlerts =
+    kbEditSuggestions.length + pendingNewKb.length + openConcerns.length + gmEscalations.length;
+  state.adminAlertCount = totalAdminAlerts;
+  updateNavBadges();
+
+  const adminAlertsCenterHtml = `
+    <section class="surface-card" id="admin-alerts-center" style="${totalAdminAlerts > 0 ? 'background:hsl(38, 95%, 97%); border-color:hsl(36, 85%, 70%);' : ''}">
+      <div class="card-header-row">
+        <div>
+          <span class="badge ${totalAdminAlerts > 0 ? 'badge-crit' : 'badge-ok'}">
+            ${totalAdminAlerts > 0 ? `${totalAdminAlerts} Active Admin Alert${totalAdminAlerts === 1 ? '' : 's'}` : 'All Clear • 0 Active Admin Alerts'}
+          </span>
+          <h2 style="margin-top:0.45rem;">Admin Alerts &amp; Suggested Knowledge Base / SOP Edits</h2>
+          <p class="stage-subtitle">Unified alert center consolidating team-suggested KB/SOP edits, pending new KB entries, open confidential concerns, and overdue GM check-in escalations.</p>
+        </div>
+        <div style="display:flex; gap:0.45rem; flex-wrap:wrap;">
+          <span class="badge ${kbEditSuggestions.length > 0 ? 'badge-info' : 'badge-neutral'}">Suggested Edits: ${kbEditSuggestions.length}</span>
+          <span class="badge ${pendingNewKb.length > 0 ? 'badge-warn' : 'badge-neutral'}">New KB Approvals: ${pendingNewKb.length}</span>
+          <span class="badge ${openConcerns.length > 0 ? 'badge-crit' : 'badge-neutral'}">Open Concerns: ${openConcerns.length}</span>
+          <span class="badge ${gmEscalations.length > 0 ? 'badge-crit' : 'badge-neutral'}">GM Escalations: ${gmEscalations.length}</span>
+        </div>
+      </div>
+
+      ${kbEditSuggestions.length > 0 ? `
+        <div style="margin-top:0.75rem;">
+          <h3 style="margin-bottom:0.55rem;">Suggested Edits to Knowledge Entries &amp; SOPs (${kbEditSuggestions.length})</h3>
+          <div style="display:flex; flex-direction:column; gap:0.75rem;">
+            ${kbEditSuggestions.map((sug) => `
+              <article style="background:#ffffff; border:1px solid var(--border-subtle); border-radius:10px; padding:1rem 1.15rem;">
+                <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:1rem; flex-wrap:wrap;">
+                  <div>
+                    <div style="display:flex; flex-wrap:wrap; gap:0.4rem; align-items:center;">
+                      <span class="badge badge-info">Suggested SOP / KB Edit</span>
+                      ${(sug.proposedCategories || []).map((c) => `<span class="badge badge-neutral">${escapeHtml(c)}</span>`).join('')}
+                      <span class="badge badge-neutral">Suggested ${escapeHtml(getArticleDateLabel(sug))}</span>
+                      <span style="font-size:0.8rem; color:var(--text-muted);">
+                        By <strong>${escapeHtml(sug.submittedByName)}</strong> (${escapeHtml(sug.submittedByRole)} • ${escapeHtml(sug.submittedByLocation)})
+                      </span>
+                    </div>
+                    <h4 style="margin:0.4rem 0 0.2rem 0; font-size:1rem;">
+                      Target: ${escapeHtml(sug.originalTitle)}
+                      ${sug.proposedTitle && sug.proposedTitle !== sug.originalTitle ? ` &rarr; <span style="color:var(--brand-cobalt);">Proposed Title: ${escapeHtml(sug.proposedTitle)}</span>` : ''}
+                    </h4>
+                  </div>
+                  <div style="display:flex; gap:0.5rem; align-items:center;">
+                    <button type="button" class="btn btn-secondary btn-sm btn-review-kb-edit" data-id="${escapeHtml(sug.id)}" data-action="reject">Decline</button>
+                    <button type="button" class="btn btn-primary btn-sm btn-review-kb-edit" data-id="${escapeHtml(sug.id)}" data-action="approve">Approve &amp; Apply Edit</button>
+                  </div>
+                </div>
+                ${sug.reason ? `
+                  <div style="margin-top:0.45rem; padding:0.5rem 0.75rem; background:hsl(214, 95%, 96%); border-radius:6px; font-size:0.84rem;">
+                    <strong>Reason / What Changed:</strong> ${escapeHtml(sug.reason)}
+                  </div>
+                ` : ''}
+                <div class="grid-2" style="margin-top:0.65rem; gap:0.65rem;">
+                  <div style="padding:0.65rem 0.8rem; background:var(--bg-surface-subtle); border-radius:8px; font-size:0.83rem;">
+                    <strong style="display:block; margin-bottom:0.25rem; color:var(--text-muted);">Current Quick Answer:</strong>
+                    ${escapeHtml(sug.currentDirectAnswer || '—')}
+                  </div>
+                  <div style="padding:0.65rem 0.8rem; background:hsl(142, 72%, 96%); border:1px solid hsl(142, 55%, 78%); border-radius:8px; font-size:0.83rem;">
+                    <strong style="display:block; margin-bottom:0.25rem; color:var(--status-ok);">Proposed Quick Answer:</strong>
+                    ${escapeHtml(sug.proposedDirectAnswer)}
+                  </div>
+                </div>
+                ${sug.proposedContent && sug.proposedContent !== sug.currentContent ? `
+                  <details style="margin-top:0.55rem; font-size:0.83rem;">
+                    <summary style="cursor:pointer; font-weight:600; color:var(--brand-cobalt);">View Proposed Full Step-by-Step Guide Content</summary>
+                    <div class="formatted-md" style="margin-top:0.45rem; padding:0.65rem 0.85rem; background:var(--bg-surface-subtle); border-radius:8px;">
+                      ${formatSimpleMarkdown(sug.proposedContent)}
+                    </div>
+                  </details>
+                ` : ''}
+              </article>
+            `).join('')}
+          </div>
+        </div>
+      ` : `
+        <p style="font-size:0.85rem; color:var(--text-secondary); margin:0.35rem 0 0 0;">
+          <strong>Suggested KB / SOP Edits:</strong> No pending edit suggestions right now. When any user clicks <em>Suggest Edit</em> on a Knowledge Base entry or SOP, it appears here immediately.
+        </p>
+      `}
+
+      ${pendingNewKb.length > 0 ? `
+        <div style="margin-top:1rem; padding-top:0.85rem; border-top:1px solid var(--border-subtle);">
+          <h3 style="margin-bottom:0.55rem;">Pending New Knowledge Base Entries (${pendingNewKb.length})</h3>
+          <div style="display:flex; flex-direction:column; gap:0.65rem;">
+            ${pendingNewKb.map((req) => `
+              <div style="background:#ffffff; border:1px solid var(--border-subtle); border-radius:8px; padding:0.85rem 1rem; display:flex; justify-content:space-between; align-items:flex-start; gap:1rem; flex-wrap:wrap;">
+                <div style="flex:1; min-width:240px;">
+                  <div style="display:flex; flex-wrap:wrap; gap:0.35rem; align-items:center;">
+                    ${renderCategoryBadges(req, 'badge-warn')}
+                    <span class="badge badge-neutral">Uploaded ${escapeHtml(getArticleDateLabel(req))}</span>
+                    <span style="font-size:0.79rem; color:var(--text-muted);">Submitted by <strong>${escapeHtml(req.submittedByName)}</strong></span>
+                  </div>
+                  <strong style="display:block; margin-top:0.3rem;">${escapeHtml(req.title)}</strong>
+                  <p style="font-size:0.84rem; color:var(--text-secondary); margin:0.25rem 0 0 0;">${escapeHtml(req.directAnswer)}</p>
+                </div>
+                <div style="display:flex; gap:0.45rem;">
+                  <button type="button" class="btn btn-secondary btn-sm btn-admin-review-new-kb" data-id="${escapeHtml(req.id)}" data-action="reject">Decline</button>
+                  <button type="button" class="btn btn-primary btn-sm btn-admin-review-new-kb" data-id="${escapeHtml(req.id)}" data-action="approve">Approve &amp; Publish</button>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      ` : ''}
+
+      ${openConcerns.length > 0 ? `
+        <div style="margin-top:1rem; padding-top:0.85rem; border-top:1px solid var(--border-subtle);">
+          <h3 style="margin-bottom:0.55rem;">Open Confidential Concern Alerts (${openConcerns.length})</h3>
+          <div style="display:flex; flex-direction:column; gap:0.55rem;">
+            ${openConcerns.map((c) => `
+              <div style="background:#ffffff; border:1px solid hsl(348,65%,84%); border-radius:8px; padding:0.8rem 1rem; display:flex; justify-content:space-between; align-items:center; gap:0.75rem; flex-wrap:wrap;">
+                <div>
+                  <strong class="mono-text">${escapeHtml(c.ticketCode)} — ${escapeHtml(c.category)}</strong>
+                  <span class="badge badge-crit" style="margin-left:0.4rem;">${escapeHtml(c.severity || 'Open')}</span>
+                  <div style="font-size:0.82rem; color:var(--text-secondary); margin-top:0.2rem;">${escapeHtml(c.description)} (${escapeHtml(c.reporterName)} • ${escapeHtml(c.location)})</div>
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm btn-resolve-concern" data-id="${escapeHtml(c.id)}">Mark Resolved</button>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      ` : ''}
+
+      ${gmEscalations.length > 0 ? `
+        <div style="margin-top:1rem; padding-top:0.85rem; border-top:1px solid var(--border-subtle);">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem; margin-bottom:0.5rem;">
+            <h3 style="margin:0;">Overdue 30/60-Day GM Check-In Escalations (${gmEscalations.length})</h3>
+            <button type="button" id="btn-jump-analytics-alerts" class="btn btn-secondary btn-sm">Open Workforce Analytics</button>
+          </div>
+          <div style="display:flex; flex-direction:column; gap:0.5rem;">
+            ${gmEscalations.map((e) => `
+              <div style="background:var(--status-crit-bg); border:1px solid hsl(348,65%,84%); border-radius:8px; padding:0.7rem 0.95rem; font-size:0.83rem;">
+                <strong>${escapeHtml(e.employeeName)} (#${escapeHtml(e.employeeNumber)})</strong> — ${escapeHtml(e.location)} • Missing: <strong>${escapeHtml(e.missingMilestones.join(', '))}</strong> (Escalated to GM ${escapeHtml(e.generalManager)})
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      ` : ''}
+    </section>
+  `;
+
   stage.innerHTML = `
+    ${adminAlertsCenterHtml}
     <div class="sub-tabs">
       <button type="button" class="sub-tab adm-tab ${state.adminSubTab === 'users' ? 'active' : ''}" data-tab="users">Users, Mentors, Searches &amp; Admin Invites</button>
       <button type="button" class="sub-tab adm-tab ${state.adminSubTab === 'kb_concerns' ? 'active' : ''}" data-tab="kb_concerns">Knowledge Base Editor &amp; Confidential Concerns</button>
@@ -2528,6 +3107,88 @@ function renderAdminView(stage) {
     btn.onclick = () => {
       state.adminSubTab = btn.dataset.tab;
       renderAdminView(stage);
+    };
+  });
+
+  const jumpAnalyticsBtn = document.getElementById('btn-jump-analytics-alerts');
+  if (jumpAnalyticsBtn) {
+    jumpAnalyticsBtn.onclick = () => navigateToView('analytics');
+  }
+
+  stage.querySelectorAll('.btn-review-kb-edit').forEach((btn) => {
+    btn.onclick = async () => {
+      btn.disabled = true;
+      try {
+        const action = btn.dataset.action;
+        const res = await api(`/api/kb/edit-suggestions/${encodeURIComponent(btn.dataset.id)}/review`, {
+          method: 'POST',
+          body: JSON.stringify({ action })
+        });
+        if (res.articles) state.articles = res.articles;
+        state.lastKbSyncedAt = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+        if (res.myPendingKbEditSuggestions) state.myPendingKbEditSuggestions = res.myPendingKbEditSuggestions;
+        state.adminOverview = await api('/api/admin/overview');
+        state.adminAlertCount = state.adminOverview.adminAlertCount || 0;
+        updateNavBadges();
+        showToast(
+          action === 'approve'
+            ? 'Approved & applied suggested edit! Updated entry synced immediately.'
+            : 'Declined suggested edit.'
+        );
+        renderAdminView(stage);
+      } catch (err) {
+        btn.disabled = false;
+        showToast(err.message);
+      }
+    };
+  });
+
+  stage.querySelectorAll('.btn-admin-review-new-kb').forEach((btn) => {
+    btn.onclick = async () => {
+      btn.disabled = true;
+      try {
+        const action = btn.dataset.action;
+        const res = await api(`/api/kb/submissions/${encodeURIComponent(btn.dataset.id)}/review`, {
+          method: 'POST',
+          body: JSON.stringify({ action })
+        });
+        if (res.articles) state.articles = res.articles;
+        state.lastKbSyncedAt = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+        if (res.hub) state.managerHub = res.hub;
+        if (res.pendingKbApprovalCount !== undefined) state.pendingKbApprovalCount = res.pendingKbApprovalCount;
+        state.adminOverview = await api('/api/admin/overview');
+        state.adminAlertCount = state.adminOverview.adminAlertCount || 0;
+        updateNavBadges();
+        showToast(
+          action === 'approve'
+            ? 'Approved & published to Knowledge Base immediately!'
+            : 'Declined Knowledge Base submission.'
+        );
+        renderAdminView(stage);
+      } catch (err) {
+        btn.disabled = false;
+        showToast(err.message);
+      }
+    };
+  });
+
+  stage.querySelectorAll('.btn-resolve-concern').forEach((btn) => {
+    btn.onclick = async () => {
+      btn.disabled = true;
+      try {
+        await api(`/api/admin/concerns/${encodeURIComponent(btn.dataset.id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ status: 'resolved', adminNotes: `Resolved by ${state.user?.name || 'Admin'}` })
+        });
+        state.adminOverview = await api('/api/admin/overview');
+        state.adminAlertCount = state.adminOverview.adminAlertCount || 0;
+        updateNavBadges();
+        showToast('Confidential concern marked resolved.');
+        renderAdminView(stage);
+      } catch (err) {
+        btn.disabled = false;
+        showToast(err.message);
+      }
     };
   });
 
@@ -3230,16 +3891,31 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   };
 
+  // Skip Login -> Search Knowledge Base Immediately
+  const skipLoginBtn = document.getElementById('btn-skip-login');
+  if (skipLoginBtn) {
+    skipLoginBtn.onclick = async () => {
+      await enterGuestMode();
+      showToast('Browsing Knowledge Base without login (notifications & milestone updates paused).');
+    };
+  }
+
   // Sidebar Navigation
   document.querySelectorAll('#primary-nav-list .nav-item').forEach((btn) => {
     btn.onclick = () => navigateToView(btn.dataset.view);
   });
 
-  // Logout
+  // Logout (or Sign In when in Guest Mode)
   document.getElementById('btn-logout').onclick = async () => {
+    if (!state.user) {
+      exitGuestModeToLogin();
+      return;
+    }
     await api('/api/auth/logout', { method: 'POST' }).catch(() => {});
     state.token = '';
     state.user = null;
+    state.isGuestMode = false;
+    sessionStorage.removeItem('pag_guest_mode');
     localStorage.removeItem('pag_onboarding_token');
     showAuthScreen();
   };

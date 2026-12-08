@@ -346,6 +346,32 @@ class _AuthScreenState extends State<AuthScreen> {
                     if (_mode == 'new_emp') _buildNewEmployeeForm(),
                     if (_mode == 'admin_invite') _buildAdminInviteForm(),
                     if (_mode == 'otp') _buildOtpForm(),
+                    const SizedBox(height: 16),
+                    const Divider(),
+                    const SizedBox(height: 10),
+                    OutlinedButton.icon(
+                      onPressed: _busy
+                          ? null
+                          : () => _svc.skipLoginToKnowledgeBase(),
+                      icon: const Icon(Icons.search_outlined, size: 19),
+                      label: const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 11),
+                        child: Text(
+                          'Skip Login — Search Knowledge Base',
+                          style: TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'No login required to search SOPs & ask questions. If you skip login, you won\'t receive personal notifications or onboarding milestone updates.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: Colors.black54,
+                        height: 1.4,
+                      ),
+                    ),
                   ],
                 ),
               ),

@@ -321,6 +321,67 @@ if (handbookCit) {
   assert.equal(handbookCit.uploadedDateLabel, 'Jan 15, 2026', 'Older Employee Handbook citation displays Jan 15, 2026 for date comparison');
 }
 
+// 15. Verify Suggest Edits to Knowledge Entries & SOPs + Unified Admin Alerts + Immediate Combined KB Sync
+const customEditSuggestion = testDb.createKbEditSuggestion({
+  articleId: lincolnArticle.id,
+  proposedTitle: 'Lincoln Loaners (Updated Fleet)',
+  proposedCategories: ['Product & Lot Operations', 'Sales Process'],
+  proposedTags: ['lincoln', 'loaner', 'loaners', 'lm26210'],
+  proposedDirectAnswer: 'Active Lincoln Loaners units are s196, s415, lm26032, lm26105, and new unit lm26210. Verify DL, insurance, and signed Lincoln loaner agreement.',
+  reason: 'Added newly arrived loaner unit lm26210 to active fleet.',
+  submittedByUser: null,
+  guestName: 'Showroom Floor Guest'
+});
+assert.equal(customEditSuggestion.status, 'pending');
+assert.equal(customEditSuggestion.articleId, lincolnArticle.id);
+
+const sopEditSuggestion = testDb.createKbEditSuggestion({
+  articleId: 'kb-cdk-crm-basics',
+  proposedTitle: 'CDK & VinSolutions CRM Quick-Start SOP (2026 Update)',
+  proposedCategories: ['CRM & Systems', 'Sales Process'],
+  proposedTags: ['cdk', 'crm', 'vinsolutions', 'up', 'lead'],
+  proposedDirectAnswer: 'Log every showroom, phone, and internet up in VinSolutions within 10 minutes of greeting and verify mobile opt-in before sending texts.',
+  reason: 'Updated SLA from 15 minutes to 10 minutes per Q4 sales desk policy.',
+  submittedByUser: {
+    id: chosenMentor.id,
+    name: chosenMentor.name,
+    email: chosenMentor.email,
+    roleType: 'employee',
+    jobRole: chosenMentor.jobRole,
+    location: chosenMentor.location
+  }
+});
+assert.equal(sopEditSuggestion.status, 'pending');
+
+const alertsBefore = testDb.getAdminAlertsSummary();
+assert.ok(alertsBefore.counts.pendingKbEditSuggestions >= 2, 'Admin Alerts includes pending KB/SOP edit suggestions');
+assert.ok(
+  alertsBefore.totalAlertCount ===
+    alertsBefore.counts.pendingKbEditSuggestions +
+    alertsBefore.counts.pendingKbSubmissions +
+    alertsBefore.counts.openConcernReports +
+    alertsBefore.counts.gmCheckpointEscalations,
+  'totalAlertCount sums all Admin alert categories'
+);
+
+// Approve both the custom KB edit and the built-in SOP edit
+const approvedCustomEdit = testDb.reviewKbEditSuggestion(customEditSuggestion.id, 'approve', obi.id);
+assert.equal(approvedCustomEdit.status, 'approved');
+const approvedSopEdit = testDb.reviewKbEditSuggestion(sopEditSuggestion.id, 'approve', obi.id);
+assert.equal(approvedSopEdit.status, 'approved');
+
+const syncedCombined = testDb.getCombinedKbArticles();
+const cdkMatches = syncedCombined.filter((a) => a.id === 'kb-cdk-crm-basics');
+assert.equal(cdkMatches.length, 1, 'Built-in SOP edit overrides in place without creating duplicate IDs');
+assert.equal(cdkMatches[0].title, 'CDK & VinSolutions CRM Quick-Start SOP (2026 Update)');
+assert.equal(cdkMatches[0].uploadedDateLabel, expectedTodayLabel, 'Overridden built-in SOP refreshes uploadedDateLabel to today');
+
+const updatedLincolnQa = await kbMod.parseAndAnswerQuestion('Which units are in Lincoln loaners?', syncedCombined);
+assert.ok(updatedLincolnQa.answer.includes('lm26210'), 'Approved KB edit immediately reflects in Q&A responses');
+
+const alertsAfter = testDb.getAdminAlertsSummary();
+assert.equal(alertsAfter.counts.pendingKbEditSuggestions, 0, 'Pending KB edit alerts clear once reviewed');
+
 console.log('ALL BACKEND TESTS PASSED SUCCESSFULLY!');
 try { fs.unlinkSync(tmpDbPath); } catch {}
 

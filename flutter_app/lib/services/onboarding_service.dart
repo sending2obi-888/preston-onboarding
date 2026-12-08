@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 import 'package:flutter/foundation.dart';
@@ -46,11 +47,17 @@ class OnboardingService extends ChangeNotifier {
   String _token = '';
   bool isInitialized = false;
   bool isOnlineBackend = false;
+  bool isGuestMode = false;
+  String lastKbSyncedAt = '';
+  Timer? _kbSyncTimer;
+  bool _syncingKb = false;
 
   Map<String, dynamic>? currentUser;
   List<Map<String, dynamic>> articles = [];
   List<Map<String, dynamic>> myPendingKbSubmissions = [];
+  List<Map<String, dynamic>> myPendingKbEditSuggestions = [];
   int pendingKbApprovalCount = 0;
+  int adminAlertCount = 0;
   List<Map<String, dynamic>> favorites = [];
   Map<String, dynamic> moduleProgress = {};
   List<Map<String, dynamic>> checkIns = [];
@@ -65,6 +72,8 @@ class OnboardingService extends ChangeNotifier {
   List<Map<String, dynamic>> _localUsers = [];
   List<Map<String, dynamic>> _localApprovedCustomKb = [];
   List<Map<String, dynamic>> _localPendingKb = [];
+  List<Map<String, dynamic>> _localKbEditSuggestions = [];
+  List<Map<String, dynamic>> _cachedServerKb = [];
   final List<Map<String, dynamic>> _localSearches = [];
   final List<Map<String, dynamic>> _localCoaching = [];
   final List<Map<String, dynamic>> _localInvites = [];
@@ -136,6 +145,46 @@ class OnboardingService extends ChangeNotifier {
     }
     final local = parsed.toLocal();
     return '${_kbMonths[local.month - 1]} ${local.day}, ${local.year}';
+  }
+
+  static String _formatClockNow() {
+    final now = DateTime.now();
+    final hh = now.hour.toString().padLeft(2, '0');
+    final mm = now.minute.toString().padLeft(2, '0');
+    final ss = now.second.toString().padLeft(2, '0');
+    return '$hh:$mm:$ss';
+  }
+
+  static List<Map<String, dynamic>> mergeKbArticles(
+    List<Map<String, dynamic>> customArticles,
+    List<Map<String, dynamic>> baseArticles,
+  ) {
+    final baseIds = baseArticles
+        .map((b) => (b['id'] ?? '').toString())
+        .where((id) => id.isNotEmpty)
+        .toSet();
+    final overridesById = <String, Map<String, dynamic>>{};
+    final brandNewCustom = <Map<String, dynamic>>[];
+
+    for (final raw in customArticles) {
+      final c = Map<String, dynamic>.from(raw);
+      final id = (c['id'] ?? '').toString();
+      if (id.isEmpty) continue;
+      if (baseIds.contains(id)) {
+        overridesById.putIfAbsent(id, () => c);
+      } else if (!overridesById.containsKey(id) &&
+          !brandNewCustom.any((x) => x['id'].toString() == id)) {
+        brandNewCustom.add(c);
+      }
+    }
+
+    final mergedBase = baseArticles.map((raw) {
+      final b = Map<String, dynamic>.from(raw);
+      final id = (b['id'] ?? '').toString();
+      return overridesById[id] ?? b;
+    }).toList();
+
+    return [...brandNewCustom, ...mergedBase];
   }
 
   static const List<Map<String, dynamic>> embeddedArticles = [
@@ -406,15 +455,26 @@ class OnboardingService extends ChangeNotifier {
     await checkBackendReachability();
     if (_token.isNotEmpty) {
       await refreshSession();
+    } else {
+      await syncKnowledgeBaseNow(silent: true);
     }
+    _startLiveKbSyncTimer();
     isInitialized = true;
     notifyListeners();
+  }
+
+  void _startLiveKbSyncTimer() {
+    _kbSyncTimer?.cancel();
+    _kbSyncTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+      syncKnowledgeBaseNow(silent: true);
+    });
   }
 
   Future<void> setCustomServerUrl(String url) async {
     _customServerUrl = url.trim();
     await _prefs?.setString('pag_server_url', _customServerUrl);
     await checkBackendReachability();
+    await syncKnowledgeBaseNow(silent: true);
     notifyListeners();
   }
 
@@ -577,6 +637,26 @@ class OnboardingService extends ChangeNotifier {
       _localPendingKb =
           List<Map<String, dynamic>>.from(jsonDecode(savedPendingKb));
     }
+    final savedKbEdits = _prefs?.getString('pag_local_kb_edit_suggestions_v1');
+    if (savedKbEdits != null) {
+      _localKbEditSuggestions =
+          List<Map<String, dynamic>>.from(jsonDecode(savedKbEdits));
+    }
+    final savedCachedServerKb = _prefs?.getString('pag_cached_server_kb_v1');
+    if (savedCachedServerKb != null) {
+      _cachedServerKb =
+          List<Map<String, dynamic>>.from(jsonDecode(savedCachedServerKb));
+    }
+    final savedConcerns = _prefs?.getString('pag_local_concerns_v1');
+    if (savedConcerns != null) {
+      _localConcerns
+        ..clear()
+        ..addAll(List<Map<String, dynamic>>.from(jsonDecode(savedConcerns)));
+    }
+    final savedGuestFavs = _prefs?.getString('pag_guest_favorites_v1');
+    if (savedGuestFavs != null && _token.isEmpty) {
+      favorites = List<Map<String, dynamic>>.from(jsonDecode(savedGuestFavs));
+    }
     final savedOutbox = _prefs?.getString('pag_local_outbox_v1');
     if (savedOutbox != null) {
       _localOutbox
@@ -584,10 +664,10 @@ class OnboardingService extends ChangeNotifier {
         ..addAll(List<Map<String, dynamic>>.from(jsonDecode(savedOutbox)));
     }
 
-    articles = [
-      ..._localApprovedCustomKb,
-      ...embeddedArticles,
-    ];
+    articles = _cachedServerKb.isNotEmpty
+        ? mergeKbArticles(_localApprovedCustomKb, _cachedServerKb)
+        : mergeKbArticles(_localApprovedCustomKb, embeddedArticles);
+    lastKbSyncedAt = _formatClockNow();
     announcements = [
       {
         'id': 'ann-1',
@@ -616,6 +696,9 @@ class OnboardingService extends ChangeNotifier {
         'pag_local_approved_kb_v1', jsonEncode(_localApprovedCustomKb));
     _prefs?.setString(
         'pag_local_pending_kb_v1', jsonEncode(_localPendingKb));
+    _prefs?.setString('pag_local_kb_edit_suggestions_v1',
+        jsonEncode(_localKbEditSuggestions));
+    _prefs?.setString('pag_local_concerns_v1', jsonEncode(_localConcerns));
     _prefs?.setString('pag_local_outbox_v1', jsonEncode(_localOutbox));
   }
 
@@ -906,9 +989,32 @@ class OnboardingService extends ChangeNotifier {
   }
 
   Future<void> _setSessionToken(String token) async {
+    isGuestMode = false;
     _token = token;
     await _prefs?.setString('pag_auth_token', token);
     await refreshSession();
+  }
+
+  Future<void> skipLoginToKnowledgeBase() async {
+    isGuestMode = true;
+    _token = '';
+    currentUser = null;
+    checkIns = [];
+    moduleProgress = {};
+    coachingHistory = [];
+    myPendingKbSubmissions = [];
+    myPendingKbEditSuggestions = [];
+    final savedGuestFavs = _prefs?.getString('pag_guest_favorites_v1');
+    favorites = savedGuestFavs != null
+        ? List<Map<String, dynamic>>.from(jsonDecode(savedGuestFavs))
+        : [];
+    await syncKnowledgeBaseNow(silent: true);
+    notifyListeners();
+  }
+
+  void exitGuestMode() {
+    isGuestMode = false;
+    notifyListeners();
   }
 
   Future<void> logout() async {
@@ -917,10 +1023,76 @@ class OnboardingService extends ChangeNotifier {
         await _apiCall('/api/auth/logout', method: 'POST');
       } catch (_) {}
     }
+    isGuestMode = false;
     _token = '';
     currentUser = null;
+    adminAlertCount = 0;
+    pendingKbApprovalCount = 0;
     await _prefs?.remove('pag_auth_token');
     notifyListeners();
+  }
+
+  Future<void> syncKnowledgeBaseNow({bool silent = false}) async {
+    if (_syncingKb) return;
+    _syncingKb = true;
+    try {
+      final online = await checkBackendReachability();
+      if (online && !_token.startsWith('local-session:')) {
+        final kb = await _apiCall('/api/kb/articles');
+        final fetched = List<Map<String, dynamic>>.from(kb['articles'] ?? []);
+        if (fetched.isNotEmpty) {
+          articles = fetched;
+          _cachedServerKb = fetched;
+          await _prefs?.setString(
+              'pag_cached_server_kb_v1', jsonEncode(_cachedServerKb));
+        }
+        if (_token.isNotEmpty) {
+          myPendingKbSubmissions = List<Map<String, dynamic>>.from(
+              kb['myPendingKbSubmissions'] ??
+                  kb['myPendingSubmissions'] ??
+                  myPendingKbSubmissions);
+          myPendingKbEditSuggestions = List<Map<String, dynamic>>.from(
+              kb['myPendingKbEditSuggestions'] ?? myPendingKbEditSuggestions);
+          if (kb['pendingKbApprovalCount'] is int) {
+            pendingKbApprovalCount = kb['pendingKbApprovalCount'] as int;
+          }
+          if (kb['adminAlertCount'] is int) {
+            adminAlertCount = kb['adminAlertCount'] as int;
+          }
+        }
+        try {
+          final cult = await _apiCall('/api/culture/hub');
+          if (cult['announcements'] is List) {
+            announcements =
+                List<Map<String, dynamic>>.from(cult['announcements'] as List);
+          }
+        } catch (_) {}
+      } else {
+        articles = _cachedServerKb.isNotEmpty
+            ? mergeKbArticles(_localApprovedCustomKb, _cachedServerKb)
+            : mergeKbArticles(_localApprovedCustomKb, embeddedArticles);
+        if (_token.startsWith('local-session:') && currentUser != null) {
+          final uid = currentUser!['id']?.toString() ?? '';
+          myPendingKbSubmissions = _localPendingKb
+              .where((p) => p['submittedByUserId'] == uid)
+              .toList();
+          myPendingKbEditSuggestions = _localKbEditSuggestions
+              .where(
+                  (s) => s['submittedByUserId'] == uid && s['status'] == 'pending')
+              .toList();
+          if (currentUser!['roleType'] == 'admin' ||
+              currentUser!['roleType'] == 'manager') {
+            _buildLocalLeadershipViews();
+          }
+        }
+      }
+      lastKbSyncedAt = _formatClockNow();
+      notifyListeners();
+    } catch (_) {
+      if (!silent) rethrow;
+    } finally {
+      _syncingKb = false;
+    }
   }
 
   Future<void> refreshSession() async {
@@ -930,6 +1102,7 @@ class OnboardingService extends ChangeNotifier {
       try {
         final me = await _apiCall('/api/auth/me');
         currentUser = Map<String, dynamic>.from(me['user'] as Map);
+        isGuestMode = false;
         favorites = List<Map<String, dynamic>>.from(me['favorites'] ?? []);
         moduleProgress =
             Map<String, dynamic>.from(me['moduleProgress'] ?? {});
@@ -942,15 +1115,27 @@ class OnboardingService extends ChangeNotifier {
 
         final kb = await _apiCall('/api/kb/articles');
         articles = List<Map<String, dynamic>>.from(kb['articles'] ?? []);
+        if (articles.isNotEmpty) {
+          _cachedServerKb = articles;
+          await _prefs?.setString(
+              'pag_cached_server_kb_v1', jsonEncode(_cachedServerKb));
+        }
+        lastKbSyncedAt = _formatClockNow();
         myPendingKbSubmissions = List<Map<String, dynamic>>.from(
             kb['myPendingKbSubmissions'] ??
                 kb['myPendingSubmissions'] ??
                 me['myPendingKbSubmissions'] ??
                 []);
+        myPendingKbEditSuggestions = List<Map<String, dynamic>>.from(
+            kb['myPendingKbEditSuggestions'] ??
+                me['myPendingKbEditSuggestions'] ??
+                []);
         pendingKbApprovalCount =
             ((kb['pendingKbApprovalCount'] ?? me['pendingKbApprovalCount']) ??
                     0)
                 as int;
+        adminAlertCount =
+            ((kb['adminAlertCount'] ?? me['adminAlertCount']) ?? 0) as int;
 
         final cult = await _apiCall('/api/culture/hub');
         announcements =
@@ -967,6 +1152,13 @@ class OnboardingService extends ChangeNotifier {
         }
         if (roleType == 'admin') {
           adminOverview = await _apiCall('/api/admin/overview');
+          if (adminOverview?['adminAlertCount'] is int) {
+            adminAlertCount = adminOverview!['adminAlertCount'] as int;
+          } else if (adminOverview?['adminAlerts'] is Map) {
+            adminAlertCount =
+                ((adminOverview!['adminAlerts'] as Map)['totalAlertCount'] ?? 0)
+                    as int;
+          }
         }
         notifyListeners();
         return;
@@ -980,12 +1172,17 @@ class OnboardingService extends ChangeNotifier {
       final match = _localUsers.where((u) => u['id'] == uid);
       if (match.isNotEmpty) {
         currentUser = Map<String, dynamic>.from(match.first);
-        articles = [
-          ..._localApprovedCustomKb,
-          ...embeddedArticles,
-        ];
+        isGuestMode = false;
+        articles = _cachedServerKb.isNotEmpty
+            ? mergeKbArticles(_localApprovedCustomKb, _cachedServerKb)
+            : mergeKbArticles(_localApprovedCustomKb, embeddedArticles);
+        lastKbSyncedAt = _formatClockNow();
         myPendingKbSubmissions = _localPendingKb
             .where((p) => p['submittedByUserId'] == uid)
+            .toList();
+        myPendingKbEditSuggestions = _localKbEditSuggestions
+            .where(
+                (s) => s['submittedByUserId'] == uid && s['status'] == 'pending')
             .toList();
         pendingKbApprovalCount =
             currentUser!['roleType'] == 'admin' ? _localPendingKb.length : 0;
@@ -1045,7 +1242,7 @@ class OnboardingService extends ChangeNotifier {
   }
 
   // =========================================================
-  // NATURAL LANGUAGE KB Q&A, KB SUBMISSIONS, FAVORITES, MODULES & ROLEPLAY
+  // NATURAL LANGUAGE KB Q&A, KB SUBMISSIONS, EDIT SUGGESTIONS, FAVORITES, MODULES & ROLEPLAY
   // =========================================================
   Future<Map<String, dynamic>> submitKbEntry({
     required String title,
@@ -1054,6 +1251,7 @@ class OnboardingService extends ChangeNotifier {
     required String tags,
     required String directAnswer,
     required String content,
+    String guestName = '',
   }) async {
     final parsedTags = tags
         .split(',')
@@ -1067,7 +1265,7 @@ class OnboardingService extends ChangeNotifier {
             : <String>['CRM & Systems']);
     final categoryLabel = effectiveCategories.join(' • ');
 
-    if (isOnlineBackend && !_token.startsWith('local-session:')) {
+    if (await checkBackendReachability() && !_token.startsWith('local-session:')) {
       final res = await _apiCall('/api/kb/submit', method: 'POST', body: {
         'title': title,
         'categories': effectiveCategories,
@@ -1075,10 +1273,17 @@ class OnboardingService extends ChangeNotifier {
         'tags': parsedTags,
         'directAnswer': directAnswer,
         'content': content,
+        if (guestName.trim().isNotEmpty) 'guestName': guestName.trim(),
       });
       if (res['articles'] is List) {
         articles = List<Map<String, dynamic>>.from(res['articles'] as List);
+        _cachedServerKb = articles;
+        await _prefs?.setString(
+            'pag_cached_server_kb_v1', jsonEncode(_cachedServerKb));
+      } else {
+        await syncKnowledgeBaseNow(silent: true);
       }
+      lastKbSyncedAt = _formatClockNow();
       final pendingList =
           res['myPendingKbSubmissions'] ?? res['myPendingSubmissions'];
       if (pendingList is List) {
@@ -1087,9 +1292,15 @@ class OnboardingService extends ChangeNotifier {
       if (res['pendingKbApprovalCount'] != null) {
         pendingKbApprovalCount = res['pendingKbApprovalCount'] as int;
       }
+      if (res['adminAlertCount'] is int) {
+        adminAlertCount = res['adminAlertCount'] as int;
+      }
       final roleType = currentUser?['roleType'];
       if (roleType == 'admin' || roleType == 'manager') {
         managerHub = await _apiCall('/api/manager/hub');
+      }
+      if (roleType == 'admin') {
+        adminOverview = await _apiCall('/api/admin/overview');
       }
       notifyListeners();
       return res;
@@ -1097,6 +1308,9 @@ class OnboardingService extends ChangeNotifier {
 
     final user = currentUser ?? {};
     final isAdmin = user['roleType'] == 'admin';
+    final submitterName = (user['name'] ?? guestName.trim()).toString().trim().isNotEmpty
+        ? (user['name'] ?? guestName.trim()).toString().trim()
+        : 'Team Member (Guest)';
     final nowIso = DateTime.now().toIso8601String();
     final entry = <String, dynamic>{
       'id': 'kb-custom-${DateTime.now().millisecondsSinceEpoch}',
@@ -1110,16 +1324,16 @@ class OnboardingService extends ChangeNotifier {
           ? 'culture'
           : 'sales',
       'source': isAdmin
-          ? 'PAG Admin Official Update (${user['name'] ?? 'Admin'})'
-          : 'Team Contribution (${user['name'] ?? 'Employee'} • ${user['location'] ?? 'PAG'})',
+          ? 'PAG Admin Official Update ($submitterName)'
+          : 'Team Contribution ($submitterName • ${user['location'] ?? 'PAG'})',
       'tags': parsedTags,
       'directAnswer': directAnswer,
       'content': content,
       'status': isAdmin ? 'approved' : 'pending_approval',
-      'submittedByUserId': user['id'],
-      'submittedByName': user['name'] ?? 'Team Member',
+      'submittedByUserId': user['id'] ?? '',
+      'submittedByName': submitterName,
       'submittedByEmail': user['email'] ?? '',
-      'submittedByRole': user['jobRole'] ?? 'Team Member',
+      'submittedByRole': user['jobRole'] ?? (currentUser == null ? 'Guest (Skipped Login)' : 'Team Member'),
       'submittedByLocation': user['location'] ?? 'Preston Automotive Group',
       'createdAt': nowIso,
       'uploadedAt': nowIso,
@@ -1129,7 +1343,10 @@ class OnboardingService extends ChangeNotifier {
 
     if (isAdmin) {
       _localApprovedCustomKb.insert(0, entry);
-      articles = [..._localApprovedCustomKb, ...embeddedArticles];
+      articles = _cachedServerKb.isNotEmpty
+          ? mergeKbArticles(_localApprovedCustomKb, _cachedServerKb)
+          : mergeKbArticles(_localApprovedCustomKb, embeddedArticles);
+      lastKbSyncedAt = _formatClockNow();
       _saveLocalState();
       _buildLocalLeadershipViews();
       notifyListeners();
@@ -1152,12 +1369,14 @@ class OnboardingService extends ChangeNotifier {
         'category': 'kb_approval_request',
         'subject': '[Action Required] Approve New KB Entry: $title',
         'body':
-            '${user['name']} submitted "$title" on the Ask KB page. Review & approve at the top of the Manager page.',
+            '$submitterName submitted "$title" on the Ask KB page. Review & approve in Admin Alerts or the Manager page.',
       });
     }
-    myPendingKbSubmissions = _localPendingKb
-        .where((p) => p['submittedByUserId'] == user['id'])
-        .toList();
+    if (user['id'] != null) {
+      myPendingKbSubmissions = _localPendingKb
+          .where((p) => p['submittedByUserId'] == user['id'])
+          .toList();
+    }
     _saveLocalState();
     _buildLocalLeadershipViews();
     notifyListeners();
@@ -1181,8 +1400,18 @@ class OnboardingService extends ChangeNotifier {
       }
       if (res['articles'] is List) {
         articles = List<Map<String, dynamic>>.from(res['articles'] as List);
+        _cachedServerKb = articles;
+        await _prefs?.setString(
+            'pag_cached_server_kb_v1', jsonEncode(_cachedServerKb));
       }
+      lastKbSyncedAt = _formatClockNow();
       pendingKbApprovalCount = (res['pendingKbApprovalCount'] ?? 0) as int;
+      if (currentUser?['roleType'] == 'admin') {
+        adminOverview = await _apiCall('/api/admin/overview');
+        if (adminOverview?['adminAlertCount'] is int) {
+          adminAlertCount = adminOverview!['adminAlertCount'] as int;
+        }
+      }
       notifyListeners();
       return;
     }
@@ -1197,9 +1426,13 @@ class OnboardingService extends ChangeNotifier {
         entry['reviewedAt'] = nowIso;
         entry['updatedAt'] = nowIso;
         entry['uploadedDateLabel'] = formatIsoDate(nowIso);
+        _localApprovedCustomKb.removeWhere((a) => a['id'] == entry['id']);
         _localApprovedCustomKb.insert(0, entry);
       }
-      articles = [..._localApprovedCustomKb, ...embeddedArticles];
+      articles = _cachedServerKb.isNotEmpty
+          ? mergeKbArticles(_localApprovedCustomKb, _cachedServerKb)
+          : mergeKbArticles(_localApprovedCustomKb, embeddedArticles);
+      lastKbSyncedAt = _formatClockNow();
       pendingKbApprovalCount =
           currentUser?['roleType'] == 'admin' ? _localPendingKb.length : 0;
       _saveLocalState();
@@ -1208,7 +1441,204 @@ class OnboardingService extends ChangeNotifier {
     }
   }
 
+  Future<Map<String, dynamic>> suggestKbEdit({
+    required String articleId,
+    required String proposedTitle,
+    required List<String> proposedCategories,
+    required String proposedTags,
+    required String proposedDirectAnswer,
+    required String proposedContent,
+    required String reason,
+    String guestName = '',
+  }) async {
+    final parsedTags = proposedTags
+        .split(',')
+        .map((t) => t.trim())
+        .where((t) => t.isNotEmpty)
+        .toList();
+    final cleanCats = proposedCategories
+        .map((c) => c.trim())
+        .where((c) => c.isNotEmpty)
+        .toSet()
+        .toList();
+    final effectiveCats = cleanCats.isNotEmpty ? cleanCats : ['CRM & Systems'];
+
+    if (await checkBackendReachability() && !_token.startsWith('local-session:')) {
+      final res = await _apiCall(
+        '/api/kb/articles/${Uri.encodeComponent(articleId)}/suggest-edit',
+        method: 'POST',
+        body: {
+          'proposedTitle': proposedTitle.trim(),
+          'proposedCategories': effectiveCats,
+          'proposedTags': parsedTags,
+          'proposedDirectAnswer': proposedDirectAnswer.trim(),
+          'proposedContent': proposedContent.trim().isEmpty
+              ? proposedDirectAnswer.trim()
+              : proposedContent.trim(),
+          'reason': reason.trim(),
+          if (guestName.trim().isNotEmpty) 'guestName': guestName.trim(),
+        },
+      );
+      if (res['myPendingKbEditSuggestions'] is List) {
+        myPendingKbEditSuggestions = List<Map<String, dynamic>>.from(
+            res['myPendingKbEditSuggestions'] as List);
+      }
+      if (res['adminAlertCount'] is int) {
+        adminAlertCount = res['adminAlertCount'] as int;
+      }
+      if (currentUser?['roleType'] == 'admin') {
+        adminOverview = await _apiCall('/api/admin/overview');
+      }
+      notifyListeners();
+      return res;
+    }
+
+    final target = articles.firstWhere(
+      (a) => a['id'].toString() == articleId,
+      orElse: () => throw Exception('Target Knowledge Base entry not found.'),
+    );
+    final user = currentUser ?? {};
+    final submitterName = (user['name'] ?? guestName.trim()).toString().trim().isNotEmpty
+        ? (user['name'] ?? guestName.trim()).toString().trim()
+        : 'Team Member (Guest)';
+    final nowIso = DateTime.now().toIso8601String();
+    final suggestion = <String, dynamic>{
+      'id': 'kb-edit-${DateTime.now().millisecondsSinceEpoch}',
+      'articleId': articleId,
+      'originalTitle': target['title'],
+      'currentTitle': target['title'],
+      'currentDirectAnswer': target['directAnswer'] ?? '',
+      'currentContent': target['content'] ?? '',
+      'currentUpdatedDateLabel': formatKbDate(target),
+      'proposedTitle': proposedTitle.trim(),
+      'proposedCategories': effectiveCats,
+      'proposedCategory': effectiveCats.join(' • '),
+      'proposedTags': parsedTags,
+      'proposedDirectAnswer': proposedDirectAnswer.trim(),
+      'proposedContent': proposedContent.trim().isEmpty
+          ? proposedDirectAnswer.trim()
+          : proposedContent.trim(),
+      'reason': reason.trim(),
+      'status': 'pending',
+      'submittedByUserId': user['id'] ?? '',
+      'submittedByName': submitterName,
+      'submittedByEmail': user['email'] ?? '',
+      'submittedByRole': user['jobRole'] ??
+          (currentUser == null ? 'Guest (Skipped Login)' : 'Employee'),
+      'submittedByLocation': user['location'] ?? 'Preston Automotive Group',
+      'createdAt': nowIso,
+      'uploadedDateLabel': formatIsoDate(nowIso),
+    };
+    _localKbEditSuggestions.insert(0, suggestion);
+
+    final admins = _localUsers
+        .where((u) => u['roleType'] == 'admin' && u['status'] == 'active')
+        .toList();
+    for (final adm in admins) {
+      _localOutbox.insert(0, {
+        'channel': 'email',
+        'recipient': adm['email'],
+        'category': 'kb_edit_suggestion',
+        'subject': '[Admin Alert] Suggested KB/SOP Edit: ${target['title']}',
+        'body':
+            '$submitterName suggested an update to "${target['title']}". Reason: ${reason.trim()}',
+        'createdAt': nowIso,
+      });
+    }
+    if (user['id'] != null) {
+      myPendingKbEditSuggestions = _localKbEditSuggestions
+          .where((s) =>
+              s['submittedByUserId'] == user['id'] && s['status'] == 'pending')
+          .toList();
+    }
+    _saveLocalState();
+    _buildLocalLeadershipViews();
+    notifyListeners();
+    return {
+      'ok': true,
+      'suggestion': suggestion,
+      'notifiedAdminCount': admins.length,
+    };
+  }
+
+  Future<void> reviewKbEditSuggestion(String suggestionId, String action) async {
+    if (isOnlineBackend && !_token.startsWith('local-session:')) {
+      final res = await _apiCall(
+        '/api/kb/edit-suggestions/${Uri.encodeComponent(suggestionId)}/review',
+        method: 'POST',
+        body: {'action': action},
+      );
+      if (res['articles'] is List) {
+        articles = List<Map<String, dynamic>>.from(res['articles'] as List);
+        _cachedServerKb = articles;
+        await _prefs?.setString(
+            'pag_cached_server_kb_v1', jsonEncode(_cachedServerKb));
+      } else {
+        await syncKnowledgeBaseNow(silent: true);
+      }
+      lastKbSyncedAt = _formatClockNow();
+      adminOverview = await _apiCall('/api/admin/overview');
+      if (adminOverview?['adminAlertCount'] is int) {
+        adminAlertCount = adminOverview!['adminAlertCount'] as int;
+      } else if (res['adminAlertCount'] is int) {
+        adminAlertCount = res['adminAlertCount'] as int;
+      }
+      notifyListeners();
+      return;
+    }
+
+    final idx =
+        _localKbEditSuggestions.indexWhere((s) => s['id'] == suggestionId);
+    if (idx < 0) return;
+    final sug = Map<String, dynamic>.from(_localKbEditSuggestions[idx]);
+    final nowIso = DateTime.now().toIso8601String();
+    sug['status'] = action == 'approve' ? 'approved' : 'rejected';
+    sug['reviewedByName'] = currentUser?['name'] ?? 'Administrator';
+    sug['reviewedAt'] = nowIso;
+    _localKbEditSuggestions[idx] = sug;
+
+    if (action == 'approve') {
+      final targetId = sug['articleId'].toString();
+      final existingTarget = articles.firstWhere(
+        (a) => a['id'].toString() == targetId,
+        orElse: () => <String, dynamic>{},
+      );
+      final cats = List<String>.from(sug['proposedCategories'] ?? ['CRM & Systems']);
+      final baseSource = (existingTarget['source'] ?? 'Preston Knowledge Base')
+          .toString()
+          .replaceAll(RegExp(r'\s*•\s*Updated.*$'), '');
+      final updatedEntry = <String, dynamic>{
+        ...existingTarget,
+        'id': targetId,
+        'title': sug['proposedTitle'],
+        'categories': cats,
+        'category': cats.join(' • '),
+        'tags': List<String>.from(sug['proposedTags'] ?? []),
+        'directAnswer': sug['proposedDirectAnswer'],
+        'content': sug['proposedContent'] ?? sug['proposedDirectAnswer'],
+        'source': '$baseSource • Updated by ${sug['submittedByName']}',
+        'status': 'approved',
+        'uploadedAt': existingTarget['uploadedAt'] ?? existingTarget['createdAt'] ?? nowIso,
+        'createdAt': existingTarget['createdAt'] ?? existingTarget['uploadedAt'] ?? nowIso,
+        'reviewedAt': nowIso,
+        'updatedAt': nowIso,
+        'uploadedDateLabel': formatIsoDate(nowIso),
+      };
+      _localApprovedCustomKb.removeWhere((a) => a['id'].toString() == targetId);
+      _localApprovedCustomKb.insert(0, updatedEntry);
+    }
+
+    articles = _cachedServerKb.isNotEmpty
+        ? mergeKbArticles(_localApprovedCustomKb, _cachedServerKb)
+        : mergeKbArticles(_localApprovedCustomKb, embeddedArticles);
+    lastKbSyncedAt = _formatClockNow();
+    _saveLocalState();
+    _buildLocalLeadershipViews();
+    notifyListeners();
+  }
+
   Future<Map<String, dynamic>> askQuestion(String query) async {
+    await syncKnowledgeBaseNow(silent: true);
     if (isOnlineBackend && !_token.startsWith('local-session:')) {
       return await _apiCall('/api/kb/ask', method: 'POST', body: {'query': query});
     }
@@ -1348,7 +1778,9 @@ class OnboardingService extends ChangeNotifier {
     required String category,
     required String summary,
   }) async {
-    if (isOnlineBackend && !_token.startsWith('local-session:')) {
+    if (isOnlineBackend &&
+        _token.isNotEmpty &&
+        !_token.startsWith('local-session:')) {
       final res = await _apiCall('/api/favorites/toggle', method: 'POST', body: {
         'itemType': itemType,
         'itemId': itemId,
@@ -1374,6 +1806,9 @@ class OnboardingService extends ChangeNotifier {
         'category': category,
         'summary': summary,
       });
+    }
+    if (_token.isEmpty) {
+      await _prefs?.setString('pag_guest_favorites_v1', jsonEncode(favorites));
     }
     notifyListeners();
   }
@@ -1470,23 +1905,66 @@ class OnboardingService extends ChangeNotifier {
     required String category,
     required String description,
   }) async {
-    if (isOnlineBackend && !_token.startsWith('local-session:')) {
+    if (isOnlineBackend &&
+        _token.isNotEmpty &&
+        !_token.startsWith('local-session:')) {
       final res =
           await _apiCall('/api/culture/concerns', method: 'POST', body: {
         'isAnonymous': isAnonymous,
         'category': category,
         'description': description,
       });
+      if (currentUser?['roleType'] == 'admin') {
+        adminOverview = await _apiCall('/api/admin/overview');
+        if (adminOverview?['adminAlertCount'] is int) {
+          adminAlertCount = adminOverview!['adminAlertCount'] as int;
+        }
+      }
+      notifyListeners();
       return (res['report'] as Map)['ticketCode'] as String;
     }
     final code = 'PAG-ETH-${10000 + Random().nextInt(89999)}';
     _localConcerns.insert(0, {
+      'id': 'concern-${DateTime.now().millisecondsSinceEpoch}',
       'ticketCode': code,
       'category': category,
+      'severity': 'Standard',
       'description': description,
-      'reporterName': isAnonymous ? 'Anonymous' : currentUser?['name'],
+      'status': 'open',
+      'location': currentUser?['location'] ?? 'Preston Automotive Group',
+      'reporterName': isAnonymous
+          ? 'Anonymous Team Member'
+          : (currentUser?['name'] ?? 'Team Member (Guest)'),
+      'createdAt': DateTime.now().toIso8601String(),
     });
+    _saveLocalState();
+    _buildLocalLeadershipViews();
+    notifyListeners();
     return code;
+  }
+
+  Future<void> adminResolveConcern(String concernId) async {
+    if (isOnlineBackend && !_token.startsWith('local-session:')) {
+      await _apiCall(
+        '/api/admin/concerns/${Uri.encodeComponent(concernId)}',
+        method: 'PATCH',
+        body: {'status': 'resolved', 'adminNotes': 'Reviewed and resolved.'},
+      );
+      adminOverview = await _apiCall('/api/admin/overview');
+      if (adminOverview?['adminAlertCount'] is int) {
+        adminAlertCount = adminOverview!['adminAlertCount'] as int;
+      }
+      notifyListeners();
+      return;
+    }
+    final idx = _localConcerns.indexWhere(
+        (c) => c['id'].toString() == concernId || c['ticketCode'] == concernId);
+    if (idx >= 0) {
+      _localConcerns[idx]['status'] = 'resolved';
+      _saveLocalState();
+      _buildLocalLeadershipViews();
+      notifyListeners();
+    }
   }
 
   // =========================================================
@@ -2071,6 +2549,20 @@ class OnboardingService extends ChangeNotifier {
       'managerRollups': rollups,
     };
 
+    final pendingEdits = _localKbEditSuggestions
+        .where((s) => (s['status'] ?? 'pending') == 'pending')
+        .toList();
+    final openConcerns =
+        _localConcerns.where((c) => c['status'] != 'resolved').toList();
+    final totalAlerts = pendingEdits.length +
+        filteredPendingKb.length +
+        openConcerns.length +
+        checkpointEscalations.length;
+    if (currentUser?['roleType'] == 'admin') {
+      adminAlertCount = totalAlerts;
+      pendingKbApprovalCount = filteredPendingKb.length;
+    }
+
     adminOverview = {
       'users': _localUsers
           .map((u) => {
@@ -2088,6 +2580,21 @@ class OnboardingService extends ChangeNotifier {
           .toList(),
       'invites': _localInvites,
       'concernReports': _localConcerns,
+      'kbEditSuggestions': pendingEdits,
+      'adminAlertCount': totalAlerts,
+      'adminAlerts': {
+        'pendingKbEditSuggestions': pendingEdits,
+        'pendingKbSubmissions': filteredPendingKb,
+        'openConcernReports': openConcerns,
+        'gmCheckpointEscalations': checkpointEscalations,
+        'counts': {
+          'pendingKbEditSuggestions': pendingEdits.length,
+          'pendingKbSubmissions': filteredPendingKb.length,
+          'openConcernReports': openConcerns.length,
+          'gmCheckpointEscalations': checkpointEscalations.length,
+        },
+        'totalAlertCount': totalAlerts,
+      },
       'outbox': _localOutbox,
     };
   }

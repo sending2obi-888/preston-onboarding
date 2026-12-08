@@ -34,6 +34,12 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
     'Sales Consultants',
   ];
 
+  @override
+  void initState() {
+    super.initState();
+    _svc.syncKnowledgeBaseNow(silent: true);
+  }
+
   Future<void> _submitQuestion([String? preset]) async {
     final q = (preset ?? _askCtrl.text).trim();
     if (q.isEmpty) return;
@@ -97,8 +103,8 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
           SnackBar(
             content: Text(
               published
-                  ? 'Published to Knowledge Base and visible to all users immediately!'
-                  : 'Submitted! Approval request sent to $adminCount Admin(s) on the Manager page.',
+                  ? 'Published to Knowledge Base and synced to all users immediately!'
+                  : 'Submitted! Approval alert sent to $adminCount Admin(s) in Admin Alerts & Manager Hub.',
             ),
           ),
         );
@@ -127,12 +133,42 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
     return ListenableBuilder(
       listenable: _svc,
       builder: (context, _) {
-        final isAdmin = _svc.currentUser?['roleType'] == 'admin';
+        final isGuest = _svc.isGuestMode && _svc.currentUser == null;
+        final isAdmin = !isGuest && _svc.currentUser?['roleType'] == 'admin';
         final myPending = _svc.myPendingKbSubmissions;
+        final myPendingEdits = _svc.myPendingKbEditSuggestions;
 
         return ListView(
           padding: const EdgeInsets.all(18),
           children: [
+            if (isGuest) ...[
+              Card(
+                color: const Color(0xFFEFF6FF),
+                margin: const EdgeInsets.only(bottom: 14),
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.info_outline,
+                          color: Color(0xFF1D4ED8), size: 22),
+                      const SizedBox(width: 12),
+                      const Expanded(
+                        child: Text(
+                          'Guest Knowledge Base Mode (Login Skipped): Search all SOPs, view upload dates, and suggest edits immediately. Personal notifications and onboarding milestone updates are paused until you sign in.',
+                          style: TextStyle(fontSize: 12.5, height: 1.4),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      FilledButton.tonalIcon(
+                        onPressed: _svc.exitGuestMode,
+                        icon: const Icon(Icons.login, size: 16),
+                        label: const Text('Sign In'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
             Card(
               child: Padding(
                 padding: const EdgeInsets.all(18),
@@ -140,7 +176,7 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Wrap(
-                      spacing: 12,
+                      spacing: 10,
                       runSpacing: 10,
                       alignment: WrapAlignment.spaceBetween,
                       crossAxisAlignment: WrapCrossAlignment.center,
@@ -161,15 +197,49 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                             ),
                           ],
                         ),
-                        FilledButton.tonalIcon(
-                          onPressed: () =>
-                              setState(() => _showAddForm = !_showAddForm),
-                          icon: Icon(_showAddForm
-                              ? Icons.close
-                              : Icons.post_add_outlined),
-                          label: Text(_showAddForm
-                              ? 'Close Editor'
-                              : '+ Add to Knowledge Base'),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            ActionChip(
+                              avatar: const Icon(Icons.sync,
+                                  size: 16, color: Color(0xFF166534)),
+                              label: Text(
+                                _svc.lastKbSyncedAt.isNotEmpty
+                                    ? 'Live Synced (${_svc.lastKbSyncedAt})'
+                                    : 'Live Synced',
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: Color(0xFF166534),
+                                ),
+                              ),
+                              backgroundColor: const Color(0xFFDCFCE7),
+                              onPressed: () async {
+                                await _svc.syncKnowledgeBaseNow();
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      content: Text(
+                                          'Knowledge Base & SOP Library synced with latest updates.'),
+                                      duration: Duration(seconds: 2),
+                                    ),
+                                  );
+                                }
+                              },
+                            ),
+                            FilledButton.tonalIcon(
+                              onPressed: () =>
+                                  setState(() => _showAddForm = !_showAddForm),
+                              icon: Icon(_showAddForm
+                                  ? Icons.close
+                                  : Icons.post_add_outlined),
+                              label: Text(_showAddForm
+                                  ? 'Close Editor'
+                                  : '+ Add to Knowledge Base'),
+                            ),
+                          ],
                         ),
                       ],
                     ),
@@ -187,7 +257,7 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                           children: [
                             Text(
                               isAdmin
-                                  ? 'Add Official Knowledge Base Entry (Immediate Visibility)'
+                                  ? 'Add Official Knowledge Base Entry (Immediate Sync)'
                                   : 'Contribute Knowledge Base Entry (Admin Approval Required)',
                               style: const TextStyle(
                                   fontSize: 15, fontWeight: FontWeight.w800),
@@ -203,8 +273,8 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                               ),
                               child: Text(
                                 isAdmin
-                                    ? 'Admin Direct Publish: Because you are signed in as an Admin, this entry will be visible and searchable to all users immediately.'
-                                    : 'Approval Notification: Submitting sends an approval notification to all Admins and places your entry at the top of the Manager page (above Weekly Coaching Digests) for review.',
+                                    ? 'Admin Direct Publish: Because you are signed in as an Admin, this entry syncs immediately across all devices and Guest searches.'
+                                    : 'Approval Notification: Submitting sends an alert to all Admins in the Admin Alerts section and Manager Hub for immediate review.',
                                 style: const TextStyle(
                                     fontSize: 12.5, height: 1.4),
                               ),
@@ -288,7 +358,7 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                               label: Text(_submittingKb
                                   ? 'Saving...'
                                   : isAdmin
-                                      ? 'Publish Immediately to All Users'
+                                      ? 'Publish & Sync Immediately to All Users'
                                       : 'Submit & Notify Admins for Approval'),
                             ),
                           ],
@@ -343,6 +413,23 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                                   fontWeight: FontWeight.w700, fontSize: 15),
                             ),
                           ),
+                          if (_qaResult!['primaryArticle'] is Map)
+                            TextButton.icon(
+                              onPressed: () {
+                                final pa = Map<String, dynamic>.from(
+                                    _qaResult!['primaryArticle'] as Map);
+                                final fullArt = _svc.articles.firstWhere(
+                                  (a) =>
+                                      a['id'].toString() ==
+                                      pa['id'].toString(),
+                                  orElse: () => pa,
+                                );
+                                _showSuggestEditDialog(context, fullArt);
+                              },
+                              icon: const Icon(Icons.edit_note_outlined,
+                                  size: 18),
+                              label: const Text('Suggest Edit'),
+                            ),
                           IconButton(
                             tooltip: 'Favorite Answer',
                             icon: Icon(
@@ -472,7 +559,8 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                 ),
               ),
             ),
-            if (!isAdmin && myPending.isNotEmpty) ...[
+            if (!isAdmin &&
+                (myPending.isNotEmpty || myPendingEdits.isNotEmpty)) ...[
               const SizedBox(height: 12),
               Card(
                 color: const Color(0xFFFFFBEB),
@@ -482,7 +570,7 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Your Knowledge Base Submissions Awaiting Admin Approval (${myPending.length})',
+                        'Your Knowledge Base Contributions & Suggested Edits Awaiting Admin Review (${myPending.length + myPendingEdits.length})',
                         style: const TextStyle(
                             fontWeight: FontWeight.w800, fontSize: 14),
                       ),
@@ -490,7 +578,14 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                       ...myPending.map((p) => Padding(
                             padding: const EdgeInsets.only(bottom: 6),
                             child: Text(
-                              '• ${p['title']} (${p['category']}) • Uploaded ${OnboardingService.formatKbDate(p)} — Sent to Admins for approval',
+                              '• [New Entry] ${p['title']} (${p['category']}) • Uploaded ${OnboardingService.formatKbDate(p)} — Sent to Admins',
+                              style: const TextStyle(fontSize: 13),
+                            ),
+                          )),
+                      ...myPendingEdits.map((s) => Padding(
+                            padding: const EdgeInsets.only(bottom: 6),
+                            child: Text(
+                              '• [Suggested Edit] ${s['proposedTitle'] ?? s['originalTitle']} • Submitted ${OnboardingService.formatKbDate(s)} — In Admin Alerts queue',
                               style: const TextStyle(fontSize: 13),
                             ),
                           )),
@@ -536,6 +631,25 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                           maxLines: 3,
                           overflow: TextOverflow.ellipsis,
                         ),
+                        const SizedBox(height: 6),
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: TextButton.icon(
+                            style: TextButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 8, vertical: 2),
+                              minimumSize: const Size(0, 28),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            onPressed: () =>
+                                _showSuggestEditDialog(context, art),
+                            icon: const Icon(Icons.edit_note_outlined, size: 16),
+                            label: const Text(
+                              'Suggest Edit',
+                              style: TextStyle(fontSize: 12.5),
+                            ),
+                          ),
+                        ),
                       ],
                     ),
                   ),
@@ -569,7 +683,7 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
     final dateLabel = OnboardingService.formatKbDate(art);
     showDialog(
       context: context,
-      builder: (_) => AlertDialog(
+      builder: (dialogCtx) => AlertDialog(
         title: Text(art['title'].toString()),
         content: SingleChildScrollView(
           child: Column(
@@ -624,11 +738,219 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
           ),
         ),
         actions: [
+          TextButton.icon(
+            onPressed: () {
+              Navigator.pop(dialogCtx);
+              _showSuggestEditDialog(context, art);
+            },
+            icon: const Icon(Icons.edit_note_outlined, size: 18),
+            label: const Text('Suggest Edit'),
+          ),
           TextButton(
-            onPressed: () => Navigator.pop(context),
+            onPressed: () => Navigator.pop(dialogCtx),
             child: const Text('Close'),
           ),
         ],
+      ),
+    );
+  }
+
+  void _showSuggestEditDialog(BuildContext context, Map<String, dynamic> art) {
+    final titleCtrl =
+        TextEditingController(text: (art['title'] ?? '').toString());
+    final rawTags = art['tags'];
+    final tagsText = rawTags is List
+        ? rawTags.map((t) => t.toString()).join(', ')
+        : (rawTags ?? '').toString();
+    final tagsCtrl = TextEditingController(text: tagsText);
+    final directCtrl =
+        TextEditingController(text: (art['directAnswer'] ?? '').toString());
+    final contentCtrl =
+        TextEditingController(text: (art['content'] ?? '').toString());
+    final reasonCtrl = TextEditingController();
+    final guestNameCtrl = TextEditingController();
+
+    final initialCats = <String>{};
+    if (art['categories'] is List) {
+      for (final c in (art['categories'] as List)) {
+        final s = c.toString().trim();
+        if (s.isNotEmpty) initialCats.add(s);
+      }
+    }
+    if (initialCats.isEmpty && (art['category'] ?? '').toString().isNotEmpty) {
+      for (final c in art['category'].toString().split('•')) {
+        final s = c.trim();
+        if (s.isNotEmpty) initialCats.add(s);
+      }
+    }
+    if (initialCats.isEmpty) initialCats.add('CRM & Systems');
+    final isGuest = _svc.isGuestMode && _svc.currentUser == null;
+    bool saving = false;
+
+    showDialog(
+      context: context,
+      builder: (dialogCtx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: Text('Suggest Edit: ${art['title']}'),
+          content: SizedBox(
+            width: 560,
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFEF3C7),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: const Text(
+                      'Suggested edits are routed directly to Admin Alerts in the Admin section. Once approved by an Admin, the updated entry syncs immediately for all users.',
+                      style: TextStyle(fontSize: 12.5, height: 1.4),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  if (isGuest) ...[
+                    TextField(
+                      controller: guestNameCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Your Name / Store (Optional)',
+                        hintText: 'e.g., Jordan • Service Lane',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                  TextField(
+                    controller: reasonCtrl,
+                    maxLines: 2,
+                    decoration: const InputDecoration(
+                      labelText: 'What Changed / Reason for Edit *',
+                      hintText:
+                          'e.g., Added new Lincoln loaner unit #LM26210 or updated CRM SLA',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: titleCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Proposed Title *',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  const Text(
+                    'Categories (Choose one or more)',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: _kbCategories.map((c) {
+                      final selected = initialCats.contains(c);
+                      return FilterChip(
+                        label: Text(c),
+                        selected: selected,
+                        onSelected: (v) {
+                          setDialogState(() {
+                            if (v) {
+                              initialCats.add(c);
+                            } else if (initialCats.length > 1) {
+                              initialCats.remove(c);
+                            }
+                          });
+                        },
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: tagsCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Search Keywords (comma-separated)',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: directCtrl,
+                    maxLines: 3,
+                    decoration: const InputDecoration(
+                      labelText: 'Proposed Quick Direct Answer *',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: contentCtrl,
+                    maxLines: 4,
+                    decoration: const InputDecoration(
+                      labelText: 'Proposed Full Step-by-Step SOP / Details',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: saving ? null : () => Navigator.pop(dialogCtx),
+              child: const Text('Cancel'),
+            ),
+            FilledButton.icon(
+              onPressed: saving
+                  ? null
+                  : () async {
+                      if (reasonCtrl.text.trim().isEmpty ||
+                          titleCtrl.text.trim().isEmpty ||
+                          directCtrl.text.trim().isEmpty) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text(
+                                'Please provide a Reason, Proposed Title, and Quick Direct Answer.'),
+                          ),
+                        );
+                        return;
+                      }
+                      setDialogState(() => saving = true);
+                      try {
+                        await _svc.suggestKbEdit(
+                          articleId: art['id'].toString(),
+                          proposedTitle: titleCtrl.text.trim(),
+                          proposedCategories: initialCats.toList(),
+                          proposedTags: tagsCtrl.text.trim(),
+                          proposedDirectAnswer: directCtrl.text.trim(),
+                          proposedContent: contentCtrl.text.trim(),
+                          reason: reasonCtrl.text.trim(),
+                          guestName: guestNameCtrl.text.trim(),
+                        );
+                        if (dialogCtx.mounted) Navigator.pop(dialogCtx);
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                  'Suggested edit for "${art['title']}" sent to Admin Alerts for review!'),
+                            ),
+                          );
+                        }
+                      } catch (e) {
+                        setDialogState(() => saving = false);
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text(e.toString())),
+                          );
+                        }
+                      }
+                    },
+              icon: const Icon(Icons.send_outlined, size: 17),
+              label: Text(saving ? 'Sending...' : 'Submit Suggested Edit'),
+            ),
+          ],
+        ),
       ),
     );
   }

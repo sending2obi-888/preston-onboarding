@@ -87,6 +87,34 @@ function getAuthToken(req) {
   return '';
 }
 
+function getOptionalAuthUser(req) {
+  const token = getAuthToken(req);
+  if (!token) return null;
+  const rawUser = db.getUserBySessionToken(token);
+  return rawUser ? db.sanitizeUser(rawUser) : null;
+}
+
+const kbStreamClients = new Set();
+let kbRevisionCounter = 1;
+
+function broadcastKbSync(reason = 'kb_updated') {
+  kbRevisionCounter += 1;
+  const payload = JSON.stringify({
+    type: 'kb_sync',
+    reason,
+    kbRevision: kbRevisionCounter,
+    updatedAt: new Date().toISOString(),
+    articles: db.getCombinedKbArticles()
+  });
+  for (const clientRes of kbStreamClients) {
+    try {
+      clientRes.write(`data: ${payload}\n\n`);
+    } catch {
+      kbStreamClients.delete(clientRes);
+    }
+  }
+}
+
 function requireAuth(req, res) {
   const token = getAuthToken(req);
   const rawUser = db.getUserBySessionToken(token);
@@ -410,6 +438,7 @@ export const server = http.createServer(async (req, res) => {
       const user = requireAuth(req, res);
       if (!user) return;
       const isLeader = user.roleType === 'admin' || user.roleType === 'manager';
+      const isAdmin = user.roleType === 'admin';
       return sendJson(res, 200, {
         user,
         favorites: db.listFavorites(user.id),
@@ -418,7 +447,9 @@ export const server = http.createServer(async (req, res) => {
         coachingHistory: db.getUserCoachingSessions(user.id),
         careerPath: CAREER_PATHS[user.jobRole] || CAREER_PATHS['Sales Consultant'],
         myPendingKbSubmissions: db.listUserPendingKbSubmissions(user.id),
-        pendingKbApprovalCount: isLeader ? db.listPendingKbSubmissions().length : 0
+        myPendingKbEditSuggestions: db.listUserPendingKbEditSuggestions(user.id),
+        pendingKbApprovalCount: isLeader ? db.listPendingKbSubmissions().length : 0,
+        adminAlertCount: isAdmin ? db.getAdminAlertsSummary().totalAlertCount : 0
       });
     }
 
@@ -497,27 +528,191 @@ export const server = http.createServer(async (req, res) => {
     }
 
     // ---------------------------------------------------------
-    // NATURAL LANGUAGE KNOWLEDGE BASE Q&A & ARTICLES
+    // NATURAL LANGUAGE KNOWLEDGE BASE Q&A, ARTICLES, LIVE SYNC & EDIT SUGGESTIONS
     // ---------------------------------------------------------
+    if (pathname === '/api/kb/stream' && req.method === 'GET') {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
+        Connection: 'keep-alive',
+        'Access-Control-Allow-Origin': '*'
+      });
+      const initialPayload = JSON.stringify({
+        type: 'kb_sync',
+        reason: 'initial',
+        kbRevision: kbRevisionCounter,
+        updatedAt: new Date().toISOString(),
+        articles: db.getCombinedKbArticles()
+      });
+      res.write(`data: ${initialPayload}\n\n`);
+      kbStreamClients.add(res);
+      const heartbeat = setInterval(() => {
+        try {
+          res.write(': keepalive\n\n');
+        } catch {
+          clearInterval(heartbeat);
+          kbStreamClients.delete(res);
+        }
+      }, 20000);
+      req.on('close', () => {
+        clearInterval(heartbeat);
+        kbStreamClients.delete(res);
+      });
+      return;
+    }
+
     if (pathname === '/api/kb/articles' && req.method === 'GET') {
-      const user = requireAuth(req, res);
-      if (!user) return;
-      const articles = [...db.listCustomKbArticles(), ...KNOWLEDGE_BASE_ARTICLES];
-      const isLeader = user.roleType === 'admin' || user.roleType === 'manager';
+      const user = getOptionalAuthUser(req);
+      const articles = db.getCombinedKbArticles();
+      const isLeader = Boolean(user && (user.roleType === 'admin' || user.roleType === 'manager'));
+      const isAdmin = Boolean(user && user.roleType === 'admin');
       return sendJson(res, 200, {
         articles,
-        myPendingKbSubmissions: db.listUserPendingKbSubmissions(user.id),
-        pendingKbApprovalCount: isLeader ? db.listPendingKbSubmissions().length : 0
+        kbRevision: kbRevisionCounter,
+        isGuest: !user,
+        myPendingKbSubmissions: user ? db.listUserPendingKbSubmissions(user.id) : [],
+        myPendingKbEditSuggestions: user ? db.listUserPendingKbEditSuggestions(user.id) : [],
+        pendingKbApprovalCount: isLeader ? db.listPendingKbSubmissions().length : 0,
+        adminAlertCount: isAdmin ? db.getAdminAlertsSummary().totalAlertCount : 0
+      });
+    }
+
+    if (
+      ((pathname.startsWith('/api/kb/articles/') && pathname.endsWith('/suggest-edit')) ||
+        pathname === '/api/kb/edit-suggestions') &&
+      req.method === 'POST'
+    ) {
+      const user = getOptionalAuthUser(req);
+      const body = await readJsonBody(req);
+      const articleId =
+        pathname.startsWith('/api/kb/articles/') && pathname.endsWith('/suggest-edit')
+          ? decodeURIComponent(pathname.slice('/api/kb/articles/'.length, -'/suggest-edit'.length))
+          : String(body.articleId || '').trim();
+
+      const actor = user || {
+        id: '',
+        name: String(body.guestName || 'Team Member (Guest)').trim() || 'Team Member (Guest)',
+        email: '',
+        employeeNumber: 'Guest',
+        roleType: 'guest',
+        jobRole: 'Guest (Skipped Login)',
+        location: 'Preston Automotive Group'
+      };
+
+      const suggestion = db.createKbEditSuggestion({
+        articleId,
+        proposedTitle: body.proposedTitle ?? body.title,
+        proposedCategories: body.proposedCategories ?? body.categories,
+        proposedCategory: body.proposedCategory ?? body.category,
+        proposedTags: body.proposedTags ?? body.tags,
+        proposedDirectAnswer: body.proposedDirectAnswer ?? body.directAnswer,
+        proposedContent: body.proposedContent ?? body.content,
+        reason: body.reason ?? body.editSummary ?? '',
+        submittedByUser: actor
+      });
+
+      const activeAdmins = db.listActiveAdmins();
+      for (const adm of activeAdmins) {
+        await dispatchEmail(db, {
+          toEmail: adm.email,
+          subject: `[Admin Alert] Suggested Edit to KB / SOP: "${suggestion.originalTitle}"`,
+          body:
+            `Hello ${adm.name},\n\n` +
+            `${actor.name} (${actor.jobRole} • ${actor.location}) suggested an edit to a Knowledge Base / SOP entry:\n\n` +
+            `• Target Entry: ${suggestion.originalTitle}\n` +
+            `• Proposed Title: ${suggestion.proposedTitle}\n` +
+            `• Categories: ${suggestion.proposedCategories.join(', ')}\n` +
+            (suggestion.reason ? `• What Changed / Reason: ${suggestion.reason}\n` : '') +
+            `• Proposed Direct Answer: ${suggestion.proposedDirectAnswer}\n\n` +
+            `Open the Admin Back-End Portal (Admin Alerts & Action Center) to review and apply or decline this edit.\n\n` +
+            `— Preston Automotive Onboarding`,
+          category: 'kb_edit_suggestion',
+          metadata: {
+            suggestionId: suggestion.id,
+            articleId: suggestion.articleId,
+            submittedByUserId: actor.id,
+            submittedByName: actor.name
+          }
+        });
+      }
+
+      broadcastKbSync('kb_edit_suggested');
+      const isAdmin = Boolean(user && user.roleType === 'admin');
+      return sendJson(res, 201, {
+        ok: true,
+        suggestion,
+        notifiedAdminCount: activeAdmins.length,
+        myPendingKbEditSuggestions: user ? db.listUserPendingKbEditSuggestions(user.id) : [suggestion],
+        adminAlerts: isAdmin ? db.getAdminAlertsSummary() : undefined,
+        adminAlertCount: isAdmin ? db.getAdminAlertsSummary().totalAlertCount : 0
+      });
+    }
+
+    if (pathname.startsWith('/api/kb/edit-suggestions/') && pathname.endsWith('/review') && req.method === 'POST') {
+      const user = requireAdmin(req, res);
+      if (!user) return;
+      const sugId = decodeURIComponent(
+        pathname.slice('/api/kb/edit-suggestions/'.length, -'/review'.length)
+      );
+      const body = await readJsonBody(req);
+      const action = body.action === 'reject' ? 'reject' : 'approve';
+      const { suggestion, updatedArticle } = db.reviewKbEditSuggestion(sugId, {
+        action,
+        adminUser: user
+      });
+
+      if (action === 'approve') {
+        broadcastKbSync('kb_edit_approved');
+      }
+
+      if (action === 'approve' && suggestion.submittedByEmail) {
+        await dispatchEmail(db, {
+          toEmail: suggestion.submittedByEmail,
+          subject: `Approved & Applied: Your Suggested Edit to "${suggestion.proposedTitle}"`,
+          body:
+            `Hi ${suggestion.submittedByName || 'Team Member'},\n\n` +
+            `${user.name} approved and applied your suggested edit to "${suggestion.proposedTitle}" (${suggestion.proposedCategory}). The updated entry and new Updated Date are now live across Preston Automotive Group!\n\n` +
+            `— Preston Automotive Onboarding`,
+          category: 'kb_edit_suggestion_decision',
+          metadata: {
+            suggestionId: suggestion.id,
+            articleId: suggestion.articleId,
+            action: 'approve',
+            reviewedBy: user.name
+          }
+        });
+      }
+
+      const adminAlerts = db.getAdminAlertsSummary();
+      return sendJson(res, 200, {
+        ok: true,
+        suggestion,
+        updatedArticle,
+        articles: db.getCombinedKbArticles(),
+        kbRevision: kbRevisionCounter,
+        myPendingKbEditSuggestions: db.listUserPendingKbEditSuggestions(user.id),
+        adminAlerts,
+        kbEditSuggestions: adminAlerts.pendingKbEditSuggestions,
+        adminAlertCount: adminAlerts.totalAlertCount
       });
     }
 
     if (pathname === '/api/kb/submit' && req.method === 'POST') {
-      const user = requireAuth(req, res);
-      if (!user) return;
+      const user = getOptionalAuthUser(req);
       const body = await readJsonBody(req);
       if (!body.title || !String(body.title).trim() || !body.directAnswer || !String(body.directAnswer).trim()) {
         return sendJson(res, 400, { error: 'Title and Quick Answer / Summary are required.' });
       }
+
+      const actor = user || {
+        id: '',
+        name: String(body.guestName || 'Team Member (Guest)').trim() || 'Team Member (Guest)',
+        email: '',
+        employeeNumber: 'Guest',
+        roleType: 'guest',
+        jobRole: 'Guest (Skipped Login)',
+        location: 'Preston Automotive Group'
+      };
 
       const tagsList = Array.isArray(body.tags)
         ? body.tags.map((t) => String(t).trim()).filter(Boolean)
@@ -534,40 +729,46 @@ export const server = http.createServer(async (req, res) => {
         tags: tagsList,
         directAnswer: body.directAnswer,
         content: body.content || body.directAnswer,
-        submittedByUser: user
+        submittedByUser: actor
       });
 
       const publishedImmediately = created.status === 'approved';
       let notifiedAdminCount = 0;
 
-      if (!publishedImmediately) {
+      if (publishedImmediately) {
+        broadcastKbSync('kb_added');
+      } else {
         const activeAdmins = db.listActiveAdmins();
         notifiedAdminCount = activeAdmins.length;
         for (const adm of activeAdmins) {
           await dispatchEmail(db, {
             toEmail: adm.email,
-            subject: `KB Approval Requested: "${created.title}" submitted by ${user.name}`,
-            body: `Hello ${adm.name},\n\n${user.name} (${user.jobRole} • ${user.location}, Emp #${user.employeeNumber}) submitted a new Knowledge Base entry awaiting Administrator approval:\n\n• Title: ${created.title}\n• Categories: ${created.categories.join(', ')}\n• Summary / Direct Answer: ${created.directAnswer}\n\nOpen the Manager Automation page in the Preston Onboarding App (at the top, above Weekly Coaching Digests) to approve or decline this entry.\n\n— Preston Automotive Onboarding`,
+            subject: `KB Approval Requested: "${created.title}" submitted by ${actor.name}`,
+            body: `Hello ${adm.name},\n\n${actor.name} (${actor.jobRole} • ${actor.location}) submitted a new Knowledge Base entry awaiting Administrator approval:\n\n• Title: ${created.title}\n• Categories: ${created.categories.join(', ')}\n• Summary / Direct Answer: ${created.directAnswer}\n\nOpen the Manager Automation page or Admin Back-End Alerts to approve or decline this entry.\n\n— Preston Automotive Onboarding`,
             category: 'kb_approval_request',
             metadata: {
               articleId: created.id,
-              submittedByUserId: user.id,
-              submittedByName: user.name
+              submittedByUserId: actor.id,
+              submittedByName: actor.name
             }
           });
         }
+        broadcastKbSync('kb_pending_submitted');
       }
 
-      const isLeader = user.roleType === 'admin' || user.roleType === 'manager';
+      const isLeader = Boolean(user && (user.roleType === 'admin' || user.roleType === 'manager'));
+      const isAdmin = Boolean(user && user.roleType === 'admin');
       return sendJson(res, 201, {
         ok: true,
         article: created,
         status: created.status,
         publishedImmediately,
         notifiedAdminCount,
-        articles: [...db.listCustomKbArticles(), ...KNOWLEDGE_BASE_ARTICLES],
-        myPendingKbSubmissions: db.listUserPendingKbSubmissions(user.id),
-        pendingKbApprovalCount: isLeader ? db.listPendingKbSubmissions().length : 0
+        articles: db.getCombinedKbArticles(),
+        kbRevision: kbRevisionCounter,
+        myPendingKbSubmissions: user ? db.listUserPendingKbSubmissions(user.id) : [created],
+        pendingKbApprovalCount: isLeader ? db.listPendingKbSubmissions().length : 0,
+        adminAlertCount: isAdmin ? db.getAdminAlertsSummary().totalAlertCount : 0
       });
     }
 
@@ -581,6 +782,10 @@ export const server = http.createServer(async (req, res) => {
       const action = body.action === 'reject' ? 'reject' : 'approve';
       const reviewed = db.reviewKbSubmission(subId, { action, adminUser: user });
 
+      if (action === 'approve') {
+        broadcastKbSync('kb_approved');
+      }
+
       if (action === 'approve' && reviewed.submittedByEmail) {
         await dispatchEmail(db, {
           toEmail: reviewed.submittedByEmail,
@@ -591,18 +796,21 @@ export const server = http.createServer(async (req, res) => {
         });
       }
 
+      const adminAlerts = db.getAdminAlertsSummary();
       return sendJson(res, 200, {
         ok: true,
         reviewed,
         hub: db.getManagerWorkflowHub(),
-        articles: [...db.listCustomKbArticles(), ...KNOWLEDGE_BASE_ARTICLES],
-        pendingKbApprovalCount: db.listPendingKbSubmissions().length
+        articles: db.getCombinedKbArticles(),
+        kbRevision: kbRevisionCounter,
+        pendingKbApprovalCount: db.listPendingKbSubmissions().length,
+        adminAlerts,
+        adminAlertCount: adminAlerts.totalAlertCount
       });
     }
 
     if (pathname === '/api/kb/ask' && req.method === 'POST') {
-      const user = requireAuth(req, res);
-      if (!user) return;
+      const user = getOptionalAuthUser(req);
       const body = await readJsonBody(req);
       if (!body.query || !String(body.query).trim()) {
         return sendJson(res, 400, { error: 'Please enter a question.' });
@@ -611,14 +819,16 @@ export const server = http.createServer(async (req, res) => {
       const geminiKey = db.getSetting('gemini_api_key');
       const result = await parseAndAnswerQuestion(body.query, customArticles, geminiKey);
 
-      db.logSearch({
-        user,
-        query: result.query,
-        intent: result.intent,
-        matchedArticleId: result.primaryArticle.id,
-        matchedTitle: result.primaryArticle.title,
-        answerPreview: result.answer
-      });
+      if (user) {
+        db.logSearch({
+          user,
+          query: result.query,
+          intent: result.intent,
+          matchedArticleId: result.primaryArticle.id,
+          matchedTitle: result.primaryArticle.title,
+          answerPreview: result.answer
+        });
+      }
 
       return sendJson(res, 200, result);
     }
@@ -644,9 +854,8 @@ export const server = http.createServer(async (req, res) => {
     // CULTURE & COMPLIANCE HUB + SALES TRAINING + AI ROLE-PLAY
     // ---------------------------------------------------------
     if (pathname === '/api/culture/hub' && req.method === 'GET') {
-      const user = requireAuth(req, res);
-      if (!user) return;
-      const allArticles = [...db.listCustomKbArticles(), ...KNOWLEDGE_BASE_ARTICLES];
+      getOptionalAuthUser(req);
+      const allArticles = db.getCombinedKbArticles();
       return sendJson(res, 200, {
         announcements: db.listAnnouncements(),
         cultureArticles: allArticles.filter((a) => {
@@ -854,11 +1063,16 @@ export const server = http.createServer(async (req, res) => {
     if (pathname === '/api/admin/overview' && req.method === 'GET') {
       const user = requireAdmin(req, res);
       if (!user) return;
+      const adminAlerts = db.getAdminAlertsSummary();
       return sendJson(res, 200, {
         users: db.listAllUsersForAdmin(),
         mentorCandidates: db.listMentorCandidates(),
         invites: db.listAdminInvites(),
         concernReports: db.listConcernReports(),
+        kbEditSuggestions: adminAlerts.pendingKbEditSuggestions,
+        pendingKbApprovals: adminAlerts.pendingKbSubmissions,
+        adminAlerts,
+        adminAlertCount: adminAlerts.totalAlertCount,
         outbox: db.listOutboxMessages(60),
         gatewaySettings: {
           twilioConfigured: isLiveTwilioConfigured(),
@@ -1057,6 +1271,7 @@ export const server = http.createServer(async (req, res) => {
       if (!user) return;
       const targetId = decodeURIComponent(pathname.slice('/api/admin/users/'.length));
       const deletedUser = db.deleteUserByAdmin(targetId, user);
+      const adminAlerts = db.getAdminAlertsSummary();
       return sendJson(res, 200, {
         ok: true,
         deletedUser,
@@ -1064,7 +1279,10 @@ export const server = http.createServer(async (req, res) => {
         mentorCandidates: db.listMentorCandidates(),
         managerHub: db.getManagerWorkflowHub(),
         analytics: db.computeWorkforceAnalytics(),
-        pendingKbApprovalCount: db.listPendingKbSubmissions().length
+        pendingKbApprovalCount: db.listPendingKbSubmissions().length,
+        adminAlerts,
+        kbEditSuggestions: adminAlerts.pendingKbEditSuggestions,
+        adminAlertCount: adminAlerts.totalAlertCount
       });
     }
 
@@ -1116,7 +1334,8 @@ export const server = http.createServer(async (req, res) => {
         content: body.content || body.directAnswer,
         submittedByUser: user
       });
-      return sendJson(res, 201, { id: created.id, article: created, articles: [...db.listCustomKbArticles(), ...KNOWLEDGE_BASE_ARTICLES] });
+      broadcastKbSync('kb_admin_added');
+      return sendJson(res, 201, { id: created.id, article: created, articles: db.getCombinedKbArticles(), kbRevision: kbRevisionCounter });
     }
 
     if (pathname.startsWith('/api/admin/concerns/') && req.method === 'PATCH') {
@@ -1125,7 +1344,12 @@ export const server = http.createServer(async (req, res) => {
       const reportId = decodeURIComponent(pathname.slice('/api/admin/concerns/'.length));
       const body = await readJsonBody(req);
       db.updateConcernReport(reportId, body);
-      return sendJson(res, 200, { concernReports: db.listConcernReports() });
+      const adminAlerts = db.getAdminAlertsSummary();
+      return sendJson(res, 200, {
+        concernReports: db.listConcernReports(),
+        adminAlerts,
+        adminAlertCount: adminAlerts.totalAlertCount
+      });
     }
 
     if (pathname === '/api/admin/settings' && req.method === 'POST') {

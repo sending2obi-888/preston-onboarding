@@ -378,6 +378,24 @@ export const KNOWLEDGE_BASE_ARTICLES = RAW_KNOWLEDGE_BASE_ARTICLES.map((art) => 
   uploadedDateLabel: formatKbDateLabel(art)
 }));
 
+export function mergeKbArticles(customArticles = [], baseArticles = KNOWLEDGE_BASE_ARTICLES) {
+  const customById = new Map();
+  const brandNewCustom = [];
+  const baseIdSet = new Set(baseArticles.map((b) => b.id));
+
+  for (const raw of customArticles) {
+    if (!raw || !raw.id) continue;
+    if (customById.has(raw.id)) continue;
+    customById.set(raw.id, raw);
+    if (!baseIdSet.has(raw.id)) {
+      brandNewCustom.push(raw);
+    }
+  }
+
+  const mergedBase = baseArticles.map((b) => customById.get(b.id) || b);
+  return [...brandNewCustom, ...mergedBase];
+}
+
 export const SALES_TRAINING_MODULES = [
   {
     id: 'mod-crm-training',
@@ -698,7 +716,7 @@ function detectIntent(query) {
 
 export async function parseAndAnswerQuestion(query, customArticles = [], geminiApiKey = '') {
   const cleanQuery = String(query || '').trim();
-  const allArticles = [...customArticles, ...KNOWLEDGE_BASE_ARTICLES];
+  const allArticles = mergeKbArticles(customArticles, KNOWLEDGE_BASE_ARTICLES);
   const rawTokens = tokenize(cleanQuery);
   const stopWords = new Set(['the', 'is', 'at', 'which', 'on', 'in', 'for', 'to', 'of', 'and', 'or', 'what', 'how', 'when', 'where', 'who', 'why', 'do', 'does', 'can', 'my', 'our', 'we', 'are', 'be', 'if', 'an', 'as', 'preston', 'regarding', 'about', 'tell', 'me']);
   const meaningfulTokens = rawTokens.filter((t) => !stopWords.has(t));

@@ -247,6 +247,16 @@
               <button type="submit" id="btn-otp-verify" class="btn btn-primary">Verify &amp; Sign In</button>
             </div>
           </form>
+
+          <!-- SKIP LOGIN / PUBLIC KNOWLEDGE BASE SEARCH OPTION -->
+          <div id="skip-login-box" style="margin-top:1.15rem; padding-top:1rem; border-top:1px solid var(--border-subtle); text-align:center;">
+            <button type="button" id="btn-skip-login" class="btn btn-secondary btn-block" style="font-weight:700;">
+              Skip Login — Search Knowledge Base
+            </button>
+            <p style="font-size:0.78rem; color:var(--text-muted); margin:0.45rem 0 0 0; line-height:1.45;">
+              No login needed to search Preston SOPs or ask questions. If you skip login, you won't receive personal notifications or onboarding milestone updates.
+            </p>
+          </div>
         </div>
       </div>
     </div>
@@ -366,6 +376,7 @@
         </button>
         <button type="button" class="nav-item hidden" data-view="admin" id="nav-btn-admin">
           <span class="nav-label">Admin Back-End</span>
+          <span id="nav-admin-alert-badge" class="nav-count-badge hidden" style="background:hsl(348, 80%, 48%);">0</span>
         </button>
       </nav>
 

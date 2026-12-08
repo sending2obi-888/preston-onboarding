@@ -1,0 +1,17 @@
+{
+  "name": "Preston Automotive Onboarding",
+  "short_name": "Preston Onboard",
+  "description": "Preston Automotive Group AI Knowledge Base, Sales Onboarding, Role-Play Coaching, Manager Automation & Workforce Analytics",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F5F7FA",
+  "theme_color": "#121E2F",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

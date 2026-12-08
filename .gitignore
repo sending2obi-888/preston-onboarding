@@ -1,0 +1,27 @@
+node_modules/
+backend/data/*.sqlite*
+.DS_Store
+*.log
+
+# Environment & secrets (never commit real credentials or API keys)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.jks
+*.keystore
+flutter_app/android/key.properties
+flutter_app/dart_defines.env
+
+# Compiled mobile binaries (synced directly to private Google Drive)
+releases/*.apk
+*.apk
+*.aab
+
+# Flutter & Gradle build outputs
+flutter_app/.dart_tool/
+flutter_app/build/
+flutter_app/android/build/
+flutter_app/.flutter-plugins
+flutter_app/.flutter-plugins-dependencies

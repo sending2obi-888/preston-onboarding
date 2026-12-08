@@ -1,0 +1,283 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import { OnboardingDatabase } from './db.mjs';
+import { seedInitialData } from './seed.mjs';
+import { parseAndAnswerQuestion } from './knowledge_base.mjs';
+import { processRoleplayTurn } from './ai_roleplay.mjs';
+
+process.env.NODE_ENV = 'test';
+process.env.INITIAL_ADMIN_NAME = 'Platform Test Admin';
+process.env.INITIAL_ADMIN_EMAIL = 'admin.test@prestonmotor.com';
+process.env.INITIAL_ADMIN_EMPLOYEE_NUMBER = '1000';
+process.env.INITIAL_ADMIN_PASSWORD = crypto.randomBytes(12).toString('hex');
+
+const tmpDbPath = '/tmp/test_preston_onboarding.sqlite';
+try { fs.unlinkSync(tmpDbPath); } catch {}
+
+const testDb = new OnboardingDatabase(tmpDbPath);
+seedInitialData(testDb);
+
+// 1. Verify Bootstrap Admin via Environment Variables
+const obi = testDb.getUserByEmail('admin.test@prestonmotor.com');
+assert.ok(obi, 'Bootstrap admin should exist from INITIAL_ADMIN_* env');
+assert.equal(obi.name, 'Platform Test Admin');
+assert.equal(obi.employee_number, '1000');
+assert.equal(obi.role_type, 'admin');
+
+// 2. Verify New Employee Activation + 2FA OTP + 6-Question Setup Wizard
+const preReg = testDb.createPreRegisteredEmployee({
+  name: 'Jordan TestHire',
+  email: 'jordan.testhire@prestonmotor.com',
+  employeeNumber: '9950',
+  assignedMentorName: 'Marcus Dorsey',
+  location: 'Preston Hyundai of Millsboro',
+  jobRole: 'Sales Consultant',
+  supervisorName: 'Theresa Whalen'
+});
+assert.equal(preReg.status, 'pending_claim');
+
+const activated = testDb.activateNewEmployeePassword({
+  email: 'jordan.testhire@prestonmotor.com',
+  employeeNumber: '9950',
+  password: 'NewPassword9950!',
+  phone: '(302) 555-9950',
+  twoFactorEnabled: true
+});
+assert.equal(activated.status, 'active');
+
+const otp = testDb.createOtpChallenge(activated.id, activated.phone, 'claim_verify', false);
+const otpCheck = testDb.verifyOtpChallenge(otp.challengeId, otp.code);
+assert.equal(otpCheck.ok, true);
+
+const onboarded = testDb.completeOnboardingSetup(activated.id, {
+  location: 'Boulevard Lincoln',
+  startDate: '2026-12-03',
+  soldCarsBefore: true,
+  soldWhere: 'Preston Ford',
+  soldAtPrestonBefore: true,
+  jobRole: 'Luxury Specialist',
+  supervisorName: 'Marcus Vance'
+});
+assert.equal(onboarded.onboardingCompleted, true);
+assert.equal(onboarded.location, 'Boulevard Lincoln');
+assert.equal(onboarded.soldAtPrestonBefore, true);
+assert.equal(onboarded.systemAccess.crm.status, 'Provisioned');
+assert.ok(testDb.getUserCheckIns(activated.id).length >= 6, 'Milestones Week 1..Day 365 scheduled');
+
+// 3. Verify Natural Language KB Q&A + Search Logging
+const qa = await parseAndAnswerQuestion('How do I log into CDK CRM on mobile and add a customer?');
+assert.equal(qa.primaryArticle.id, 'kb-cdk-crm-basics');
+assert.match(qa.answer, /launch\.cdkunify\.com|Unify/i);
+testDb.logSearch({
+  user: onboarded,
+  query: qa.query,
+  intent: qa.intent,
+  matchedArticleId: qa.primaryArticle.id,
+  matchedTitle: qa.primaryArticle.title,
+  answerPreview: qa.answer
+});
+
+// 4. Verify AI Role-Play Simulation + Coaching Feedback Persistence
+const rp1 = await processRoleplayTurn({
+  scenarioId: 'rp-inbound-disclosure-price',
+  messages: [{ role: 'prospect', text: 'What is your lowest cash price?' }],
+  userMessage: 'Thank you for calling Boulevard Lincoln, this is Jordan speaking on a recorded line! Do you have a trade-in to include, and would 2:30 PM or 5:00 PM work for a test drive?',
+  completeNow: true
+});
+assert.equal(rp1.completed, true);
+assert.equal(rp1.evaluation.disclosurePassed, true);
+assert.ok(rp1.evaluation.overallScore >= 80);
+testDb.saveCoachingSession({
+  user: onboarded,
+  scenario: rp1.scenario,
+  evaluation: rp1.evaluation,
+  transcript: rp1.messages
+});
+
+// 5. Verify Admin Inspector sees Name, Email, Assigned Mentor, Employee #, Searches & AI Coaching
+const inspector = testDb.getUserAdminInspector(onboarded.id);
+assert.equal(inspector.user.employeeNumber, '9950');
+assert.equal(inspector.user.assignedMentorName, 'Marcus Dorsey');
+assert.equal(inspector.searches.length, 1);
+assert.equal(inspector.coachingSessions.length, 1);
+
+// 6. Verify Admin Invite Creation & Acceptance
+const inv = testDb.createAdminInvite({ email: 'newadmin@prestonmotor.com', invitedByUser: { id: obi.id, name: obi.name } });
+const newAdmin = testDb.acceptAdminInvite({
+  inviteToken: inv.inviteToken,
+  email: 'newadmin@prestonmotor.com',
+  name: 'Sarah Executive',
+  password: 'AdminPassword123!',
+  phone: '(410) 555-1200'
+});
+assert.equal(newAdmin.roleType, 'admin');
+
+// 7. Verify Manager Hub & Predictive Workforce Analytics
+const mgrHub = testDb.getManagerWorkflowHub();
+assert.ok(mgrHub.coachingDigest.length >= 1, 'Coaching digest surfaces new hires needing help');
+const analytics = testDb.computeWorkforceAnalytics();
+assert.ok(analytics.checkpointEscalations.length >= 1, 'GM missing check-in escalation detected');
+assert.ok(analytics.rampVelocityAlerts.length >= 1, 'Ramp velocity alert detected');
+assert.ok(analytics.absenceDriftAlerts.length >= 1, 'Absence & training drift detected');
+assert.ok(analytics.managerRollups.length >= 3, 'Manager-level exit & retention rollups computed');
+
+// 8. Verify Password Recovery (OTP purpose isolation + password hash update + session revocation)
+const loginOtp = testDb.createOtpChallenge(activated.id, activated.phone, 'login_2fa', false);
+const wrongPurposeCheck = testDb.verifyOtpChallenge(loginOtp.challengeId, loginOtp.code, 'password_reset');
+assert.equal(wrongPurposeCheck.ok, false, 'Login 2FA OTP cannot be used for password_reset');
+
+const resetOtp = testDb.createOtpChallenge(activated.id, activated.phone, 'password_reset', false);
+const validResetCheck = testDb.verifyOtpChallenge(resetOtp.challengeId, resetOtp.code, 'password_reset');
+assert.equal(validResetCheck.ok, true, 'Valid password_reset OTP verified');
+const resetUser = testDb.resetUserPassword(validResetCheck.userId, 'RecoveredPass9950!');
+assert.equal(resetUser.email, 'jordan.testhire@prestonmotor.com');
+
+// 9. Verify Ask KB Submissions: Admin immediate publish vs. Non-Admin pending approval -> Manager Hub queue -> Admin approval
+const adminKb = testDb.createCustomKbArticle({
+  title: 'Preston Winter Lot Snow Removal Protocol',
+  category: 'Operations & Lot Readiness',
+  tags: ['snow', 'winter', 'lot', 'keys'],
+  directAnswer: 'Pull front-line inventory back 6 feet before 6:00 PM when 2+ inches of snow is forecast.',
+  content: 'Move front-line row back 6 feet and log key fobs in KeyTrak before plow arrival.',
+  submittedByUser: {
+    id: obi.id,
+    name: obi.name,
+    email: obi.email,
+    roleType: 'admin',
+    jobRole: obi.job_role,
+    location: obi.location
+  }
+});
+assert.equal(adminKb.status, 'approved', 'Admin KB submission should be approved immediately');
+assert.ok(
+  testDb.listCustomKbArticles().some((a) => a.id === adminKb.id),
+  'Admin KB submission should immediately appear in active custom articles'
+);
+const qaAdminKb = await parseAndAnswerQuestion('What is the winter lot snow removal protocol?', testDb.listCustomKbArticles());
+assert.equal(qaAdminKb.primaryArticle.id, adminKb.id, 'Admin KB entry immediately searchable in Ask KB');
+
+const employeeKb = testDb.createCustomKbArticle({
+  title: 'Boulevard Lincoln EV Charger Bay Etiquette',
+  category: 'Sales Consultants',
+  tags: ['ev', 'charger', 'boulevard', 'delivery'],
+  directAnswer: 'Plug sold EV deliveries into Bay 2 Level-2 charger at least 3 hours prior to customer arrival.',
+  content: 'Ensure 80%+ SOC before customer delivery walkthrough at Boulevard Lincoln.',
+  submittedByUser: onboarded
+});
+assert.equal(employeeKb.status, 'pending_approval', 'Non-admin KB submission should require admin approval');
+assert.ok(
+  !testDb.listCustomKbArticles().some((a) => a.id === employeeKb.id),
+  'Pending non-admin KB submission must not be visible to all users before approval'
+);
+assert.equal(testDb.listUserPendingKbSubmissions(onboarded.id).length, 1, 'Submitter sees their pending submission');
+
+const hubWithPending = testDb.getManagerWorkflowHub();
+assert.ok(
+  hubWithPending.pendingKbApprovals.some((p) => p.id === employeeKb.id),
+  'Pending non-admin KB submission appears at top of Manager Workflow Hub'
+);
+assert.ok(testDb.listActiveAdmins().length >= 2, 'All active admins listed for notification dispatch');
+
+const reviewed = testDb.reviewKbSubmission(employeeKb.id, {
+  action: 'approve',
+  adminUser: { id: obi.id, name: obi.name, roleType: 'admin' }
+});
+assert.equal(reviewed.status, 'approved', 'Admin approval transitions status to approved');
+assert.ok(
+  testDb.listCustomKbArticles().some((a) => a.id === employeeKb.id),
+  'Approved KB entry becomes immediately visible to all users'
+);
+assert.ok(
+  !testDb.getManagerWorkflowHub().pendingKbApprovals.some((p) => p.id === employeeKb.id),
+  'Approved KB entry removed from pending Manager queue'
+);
+
+// 10. Verify Admin Delete Employee (prevents self-deletion, removes employee + check-ins/searches/coaching)
+assert.throws(
+  () => testDb.deleteUserByAdmin(obi.id, { id: obi.id }),
+  /cannot delete your own/i,
+  'Admin cannot delete their own signed-in account'
+);
+const deletedEmp = testDb.deleteUserByAdmin(onboarded.id, { id: obi.id, roleType: 'admin' });
+assert.equal(deletedEmp.email, 'jordan.testhire@prestonmotor.com');
+assert.equal(testDb.getUserById(onboarded.id), undefined, 'Deleted employee removed from users table');
+assert.equal(testDb.getUserCheckIns(onboarded.id).length, 0, 'Deleted employee check-ins removed');
+assert.equal(testDb.getUserCoachingSessions(onboarded.id).length, 0, 'Deleted employee coaching sessions removed');
+
+// 11. Verify Manager Workflow Hub ONLY shows employees present in the User Directory
+const directoryIds = new Set(testDb.listAllUsersForAdmin().map((u) => u.id));
+const hubAfterDelete = testDb.getManagerWorkflowHub();
+for (const item of hubAfterDelete.coachingDigest) {
+  assert.ok(directoryIds.has(item.userId), `Coaching digest user ${item.employeeName} must exist in User Directory`);
+}
+for (const item of hubAfterDelete.stayInterviewPrompts) {
+  assert.ok(directoryIds.has(item.userId), `Stay interview user ${item.employeeName} must exist in User Directory`);
+}
+for (const item of hubAfterDelete.anniversaryTriggers) {
+  assert.ok(directoryIds.has(item.userId), `Anniversary user ${item.employeeName} must exist in User Directory`);
+}
+for (const item of hubAfterDelete.pendingWelcomePrompts) {
+  assert.ok(directoryIds.has(item.userId), `Pending welcome user ${item.employeeName} must exist in User Directory`);
+}
+for (const item of hubAfterDelete.checkIns) {
+  assert.ok(directoryIds.has(item.userId), `Check-in user ${item.employeeName} must exist in User Directory`);
+}
+
+// 12. Verify Mentor Candidates list only includes non-exited employees in the system & assignedMentorUserId links cleanly
+const mentorCandidates = testDb.listMentorCandidates();
+assert.ok(mentorCandidates.length >= 4, 'Mentor candidates returned from existing system users');
+for (const mc of mentorCandidates) {
+  assert.ok(directoryIds.has(mc.id), `Mentor candidate ${mc.name} must exist in User Directory`);
+  assert.ok(!mc.metrics?.exited, `Exited employee ${mc.name} must not appear as a Mentor candidate`);
+}
+const chosenMentor = mentorCandidates.find((m) => m.email === 'kayla.bennett@prestonmotor.com') || mentorCandidates[0];
+const mentoredHire = testDb.createPreRegisteredEmployee({
+  name: 'Casey Mentored',
+  email: 'casey.mentored@prestonmotor.com',
+  employeeNumber: '9961',
+  assignedMentorUserId: chosenMentor.id,
+  location: 'Preston Hyundai of Millsboro',
+  jobRole: 'Sales Consultant',
+  supervisorName: 'Theresa Whalen'
+});
+assert.equal(mentoredHire.assignedMentorName, chosenMentor.name);
+assert.equal(mentoredHire.assignedMentorEmail, chosenMentor.email);
+assert.throws(
+  () => testDb.createPreRegisteredEmployee({
+    name: 'Invalid Mentor Hire',
+    email: 'invalid.mentor@prestonmotor.com',
+    employeeNumber: '9962',
+    assignedMentorUserId: 'non-existent-user-id'
+  }),
+  /existing active employee/i,
+  'Rejects assignedMentorUserId that is not an existing user in the system'
+);
+
+// 13. Verify New Employee Registration Email contains Web App Link & Employee Number
+const { buildNewEmployeeRegistrationEmail, dispatchEmail } = await import('./comms.mjs');
+const regEmail = buildNewEmployeeRegistrationEmail({
+  name: mentoredHire.name,
+  email: mentoredHire.email,
+  employeeNumber: mentoredHire.employeeNumber,
+  location: mentoredHire.location,
+  role: mentoredHire.jobRole,
+  supervisorName: mentoredHire.supervisorName,
+  mentorName: mentoredHire.assignedMentorName,
+  webAppUrl: 'https://onboarding.prestonmotor.com'
+});
+assert.match(regEmail.subject, /9961/, 'Registration email subject contains employee number');
+assert.match(regEmail.body, /https:\/\/onboarding\.prestonmotor\.com/, 'Registration email body contains Web App link');
+assert.match(regEmail.body, /newEmployee=1&email=casey\.mentored%40prestonmotor\.com&empNo=9961/, 'Registration email body contains prefilled activation link');
+assert.match(regEmail.body, /Your Employee Number: 9961/, 'Registration email body explicitly lists Employee Number');
+const loggedRegEmail = await dispatchEmail(testDb, {
+  toEmail: mentoredHire.email,
+  subject: regEmail.subject,
+  body: regEmail.body,
+  category: 'new_employee_registration'
+});
+assert.equal(loggedRegEmail.recipient, 'casey.mentored@prestonmotor.com');
+assert.equal(loggedRegEmail.category, 'new_employee_registration');
+
+console.log('ALL BACKEND TESTS PASSED SUCCESSFULLY!');
+try { fs.unlinkSync(tmpDbPath); } catch {}

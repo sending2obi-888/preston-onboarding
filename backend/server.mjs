@@ -927,6 +927,108 @@ export const server = http.createServer(async (req, res) => {
       });
     }
 
+    if (pathname.startsWith('/api/admin/users/') && pathname.endsWith('/resend-welcome') && req.method === 'POST') {
+      const adminUser = requireAdmin(req, res);
+      if (!adminUser) return;
+      const targetId = decodeURIComponent(
+        pathname.slice('/api/admin/users/'.length, -'/resend-welcome'.length)
+      );
+      const rawTarget = db.getUserById(targetId);
+      if (!rawTarget) return sendJson(res, 404, { error: 'User not found.' });
+      const target = db.sanitizeUser(rawTarget);
+      const body = await readJsonBody(req);
+
+      const configuredWebUrl = (db.getSetting('public_web_app_url') || process.env.PUBLIC_WEB_APP_URL || '')
+        .trim()
+        .replace(/\/+$/, '');
+      const reqOrigin = `${req.headers['x-forwarded-proto'] || 'http'}://${req.headers.host || `localhost:${PORT}`}`;
+      const providedWebUrl = body.webAppUrl ? String(body.webAppUrl).trim().replace(/\/+$/, '') : '';
+      const webAppUrl = configuredWebUrl || providedWebUrl || reqOrigin;
+
+      let emailSubject = '';
+      let emailBody = '';
+      let targetLink = webAppUrl;
+      let emailCategory = 'welcome_email_resend';
+
+      if (target.status === 'pending_claim' || !target.onboardingCompleted) {
+        const claimToken = Buffer.from(JSON.stringify({
+          t: 'emp',
+          name: target.name,
+          email: target.email,
+          empNo: target.employeeNumber,
+          phone: target.phone,
+          loc: target.location,
+          role: target.jobRole,
+          mentorName: target.assignedMentorName,
+          mentorEmail: target.assignedMentorEmail,
+          supName: target.supervisorName
+        }), 'utf8').toString('base64url');
+        targetLink = `${webAppUrl}/?newEmployee=1&email=${encodeURIComponent(target.email)}&empNo=${encodeURIComponent(target.employeeNumber)}&claim=${encodeURIComponent(claimToken)}`;
+        const regEmail = buildNewEmployeeRegistrationEmail({
+          name: target.name,
+          email: target.email,
+          employeeNumber: target.employeeNumber,
+          location: target.location,
+          role: target.jobRole,
+          supervisorName: target.supervisorName,
+          mentorName: target.assignedMentorName,
+          webAppUrl,
+          activationUrl: targetLink
+        });
+        emailSubject = regEmail.subject;
+        emailBody = regEmail.body;
+        emailCategory = 'new_employee_registration';
+      } else {
+        const packet = buildWelcomePacketEmail({
+          name: target.name,
+          employeeNumber: target.employeeNumber,
+          location: target.location,
+          role: target.jobRole,
+          startDate: target.startDate || new Date().toISOString().slice(0, 10),
+          supervisorName: target.supervisorName || 'Store Leadership',
+          mentorName: target.assignedMentorName || 'Assigned Culture Mentor'
+        });
+        emailSubject = packet.subject;
+        emailBody =
+          `WEB APP LOGIN & EMPLOYEE DETAILS\n` +
+          `• Onboarding Web App Link: ${webAppUrl}\n` +
+          `• Registered Email: ${target.email}\n` +
+          `• Employee Number: #${target.employeeNumber}\n\n` +
+          packet.body;
+        emailCategory = 'welcome_packet';
+      }
+
+      const emailRecord = await dispatchEmail(db, {
+        toEmail: target.email,
+        subject: emailSubject,
+        body: emailBody,
+        category: emailCategory,
+        metadata: {
+          userId: target.id,
+          employeeNumber: target.employeeNumber,
+          resentBy: adminUser.name,
+          webAppUrl,
+          activationUrl: targetLink
+        }
+      });
+
+      const mailtoUrl = `mailto:${encodeURIComponent(target.email)}?subject=${encodeURIComponent(emailSubject)}&body=${encodeURIComponent(emailBody)}`;
+
+      return sendJson(res, 200, {
+        ok: true,
+        user: target,
+        welcomeEmailResent: true,
+        emailType: emailCategory,
+        emailDeliveryStatus: emailRecord.deliveryStatus,
+        emailSubject,
+        emailBody,
+        webAppUrl,
+        activationUrl: targetLink,
+        mailtoUrl,
+        outbox: db.listOutboxMessages(60)
+      });
+    }
+
     if (pathname.startsWith('/api/admin/users/') && req.method === 'GET') {
       const user = requireAdmin(req, res);
       if (!user) return;

@@ -2233,7 +2233,8 @@ function renderAdminView(stage) {
 
       <section class="surface-card">
         <h2>Employee &amp; Admin Directory — Search History &amp; AI Coaching Inspector</h2>
-        <p class="stage-subtitle" style="margin-bottom:0.95rem;">Click <strong>Inspect</strong> on any user to view their Name, Email, Assigned Mentor, Employee Number, every Knowledge Base search query, and AI Role-Play coaching feedback.</p>
+        <p class="stage-subtitle" style="margin-bottom:0.95rem;">Click <strong>Inspect</strong> on any user to view their Name, Email, Assigned Mentor, Employee Number, every Knowledge Base search query, and AI Role-Play coaching feedback—or click <strong>Resend Welcome</strong> to resend their Welcome Email &amp; Web App link.</p>
+        <div id="directory-resend-callout" class="matched-emp-box hidden" style="margin-bottom:1rem;"></div>
         <div class="table-wrap">
           <table class="data-table">
             <thead>
@@ -2269,6 +2270,7 @@ function renderAdminView(stage) {
                   <td>
                     <div style="display:flex; gap:0.45rem; flex-wrap:wrap; align-items:center;">
                       <button type="button" class="btn btn-secondary btn-sm btn-inspect-user" data-uid="${escapeHtml(u.id)}">Inspect</button>
+                      <button type="button" class="btn btn-secondary btn-sm btn-resend-welcome" data-uid="${escapeHtml(u.id)}" data-name="${escapeHtml(u.name)}" data-email="${escapeHtml(u.email)}" data-empno="${escapeHtml(u.employeeNumber)}">Resend Welcome</button>
                       ${u.id !== state.user?.id ? `
                         <button type="button" class="btn btn-danger-outline btn-sm btn-delete-user" data-uid="${escapeHtml(u.id)}" data-name="${escapeHtml(u.name)}" data-empno="${escapeHtml(u.employeeNumber)}">Delete</button>
                       ` : ''}
@@ -2523,6 +2525,68 @@ function renderAdminView(stage) {
     };
   }
 
+  async function resendWelcomeEmailForUser({ userId, triggerBtn = null, closeInspectorFirst = false }) {
+    if (triggerBtn) triggerBtn.disabled = true;
+    try {
+      const baseWebUrl = getWebAppBaseUrl();
+      const res = await api(`/api/admin/users/${encodeURIComponent(userId)}/resend-welcome`, {
+        method: 'POST',
+        body: JSON.stringify({ webAppUrl: baseWebUrl })
+      });
+      if (res.outbox) state.adminOverview.outbox = res.outbox;
+      if (closeInspectorFirst) closeModal();
+
+      const finalLink = res.activationUrl || res.webAppUrl || baseWebUrl;
+      const mailtoLink = res.mailtoUrl || `mailto:${encodeURIComponent(res.user.email)}?subject=${encodeURIComponent(res.emailSubject || 'Welcome to Preston Automotive Group!')}&body=${encodeURIComponent(res.emailBody || '')}`;
+
+      const dirCallout = document.getElementById('directory-resend-callout');
+      if (dirCallout) {
+        dirCallout.innerHTML =
+          `<strong>Welcome Email Resent to ${escapeHtml(res.user.name)} (${escapeHtml(res.user.email)})!</strong><br/>` +
+          `Employee Number: <code class="mono-text">#${escapeHtml(res.user.employeeNumber)}</code> • Subject: <em>${escapeHtml(res.emailSubject)}</em><br/>` +
+          `Web App Link: <code class="mono-text" style="word-break:break-all;">${escapeHtml(finalLink)}</code>` +
+          `<div style="display:flex; gap:0.5rem; flex-wrap:wrap; margin-top:0.65rem;">` +
+          `<button type="button" id="btn-copy-resent-link" class="btn btn-secondary btn-sm">Copy Web App Link</button>` +
+          `<a href="${escapeHtml(mailtoLink)}" class="btn btn-primary btn-sm" style="text-decoration:none;">Send via Email App</a>` +
+          `<button type="button" id="btn-preview-resent-email" class="btn btn-secondary btn-sm">Preview Sent Email</button>` +
+          `</div>`;
+        dirCallout.classList.remove('hidden');
+
+        const copyBtn = document.getElementById('btn-copy-resent-link');
+        if (copyBtn) {
+          copyBtn.onclick = async () => {
+            await navigator.clipboard?.writeText(finalLink).catch(() => {});
+            showToast('Copied Web App link to clipboard!');
+          };
+        }
+        const previewBtn = document.getElementById('btn-preview-resent-email');
+        if (previewBtn) {
+          previewBtn.onclick = () => {
+            openModal(`Welcome Email Sent to ${res.user.name}`, `
+              <div style="font-size:0.86rem; margin-bottom:0.75rem;">
+                <div><strong>To:</strong> ${escapeHtml(res.user.email)}</div>
+                <div><strong>Subject:</strong> ${escapeHtml(res.emailSubject)}</div>
+              </div>
+              <pre style="white-space:pre-wrap; font-family:var(--font-sans); font-size:0.84rem; line-height:1.5; padding:0.9rem; background:var(--bg-surface-subtle); border:1px solid var(--border-subtle); border-radius:8px; max-height:360px; overflow-y:auto;">${escapeHtml(res.emailBody)}</pre>
+            `);
+          };
+        }
+      }
+
+      showToast(`Resent Welcome Email to ${res.user.email} (#${res.user.employeeNumber})!`);
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      if (triggerBtn) triggerBtn.disabled = false;
+    }
+  }
+
+  stage.querySelectorAll('.btn-resend-welcome').forEach((btn) => {
+    btn.onclick = () => {
+      resendWelcomeEmailForUser({ userId: btn.dataset.uid, triggerBtn: btn });
+    };
+  });
+
   stage.querySelectorAll('.btn-delete-user').forEach((btn) => {
     btn.onclick = () => {
       openDeleteUserConfirmation({
@@ -2566,6 +2630,7 @@ function renderAdminView(stage) {
             <input type="text" id="edit-add-cert" placeholder="e.g. Ford Master Certified" />
           </div>
           <button type="submit" class="btn btn-secondary btn-sm">Update Record</button>
+          <button type="button" id="btn-modal-resend-welcome" class="btn btn-secondary btn-sm">Resend Welcome Email</button>
           ${u.id !== state.user?.id ? `
             <button type="button" id="btn-modal-delete-emp" class="btn btn-danger-outline btn-sm">Delete Employee</button>
           ` : ''}
@@ -2603,6 +2668,17 @@ function renderAdminView(stage) {
           </div>
         `).join('')}
       `);
+
+      const modalResendBtn = document.getElementById('btn-modal-resend-welcome');
+      if (modalResendBtn) {
+        modalResendBtn.onclick = () => {
+          resendWelcomeEmailForUser({
+            userId: u.id,
+            triggerBtn: modalResendBtn,
+            closeInspectorFirst: true
+          });
+        };
+      }
 
       const modalDeleteBtn = document.getElementById('btn-modal-delete-emp');
       if (modalDeleteBtn) {

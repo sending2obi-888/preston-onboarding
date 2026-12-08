@@ -238,6 +238,41 @@ async function runTests() {
   assert.ok(csvText.includes('Employee Number,Name,Location'));
   assert.ok(csvText.includes('Devin Carter'));
 
+  // 9. Resend Welcome Email from User Directory (both pending_claim and active users)
+  const currentDirectory = (await standaloneApiRequest('/api/admin/overview', { method: 'GET' }, activeAdminToken)).users;
+  const alexPending = currentDirectory.find((u) => u.email === 'alex.rivera@prestonmotor.com');
+  assert.ok(alexPending);
+  const resendPending = await standaloneApiRequest(
+    `/api/admin/users/${encodeURIComponent(alexPending.id)}/resend-welcome`,
+    {
+      method: 'POST',
+      body: { webAppUrl: 'https://sending2obi-888.github.io/preston-onboarding' }
+    },
+    activeAdminToken
+  );
+  assert.equal(resendPending.ok, true);
+  assert.equal(resendPending.welcomeEmailResent, true);
+  assert.equal(resendPending.emailType, 'new_employee_registration');
+  assert.ok(resendPending.activationUrl.includes('newEmployee=1'));
+  assert.ok(resendPending.activationUrl.includes('&claim='));
+  assert.ok(resendPending.emailBody.includes(alexPending.employeeNumber));
+
+  const kaylaActive = currentDirectory.find((u) => u.email === 'kayla.bennett@prestonmotor.com');
+  assert.ok(kaylaActive);
+  const resendActive = await standaloneApiRequest(
+    `/api/admin/users/${encodeURIComponent(kaylaActive.id)}/resend-welcome`,
+    {
+      method: 'POST',
+      body: { webAppUrl: 'https://sending2obi-888.github.io/preston-onboarding' }
+    },
+    activeAdminToken
+  );
+  assert.equal(resendActive.ok, true);
+  assert.equal(resendActive.welcomeEmailResent, true);
+  assert.equal(resendActive.emailType, 'welcome_packet');
+  assert.ok(resendActive.emailBody.includes('https://sending2obi-888.github.io/preston-onboarding'));
+  assert.ok(resendActive.emailBody.includes(`#${kaylaActive.employeeNumber}`));
+
   // Delete Devin Carter and confirm removal from User Directory AND Manager Hub
   const devin = overview.users.find((u) => u.email === 'devin.carter@prestonmotor.com');
   assert.ok(devin);

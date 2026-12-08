@@ -2644,6 +2644,104 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
     };
   }
 
+  if (pathname.startsWith('/api/admin/users/') && pathname.endsWith('/resend-welcome') && method === 'POST') {
+    const adminUser = sanitizeUser(requireAdmin());
+    const targetId = decodeURIComponent(
+      pathname.slice('/api/admin/users/'.length, -'/resend-welcome'.length)
+    );
+    const rawTarget = store.users.find((u) => u.id === targetId);
+    if (!rawTarget) throw HttpError(404, 'User not found.');
+    const target = sanitizeUser(rawTarget);
+
+    const configuredUrl = String(store.settings.public_web_app_url || '').trim().replace(/\/+$/, '');
+    const providedUrl = body.webAppUrl ? String(body.webAppUrl).trim().replace(/\/+$/, '') : '';
+    const webAppUrl = providedUrl || configuredUrl || DEFAULT_PUBLIC_WEB_APP_URL;
+
+    let emailSubject = '';
+    let emailBody = '';
+    let targetLink = webAppUrl;
+    let emailCategory = 'welcome_email_resend';
+
+    if (target.status === 'pending_claim' || !target.onboardingCompleted) {
+      const claimToken = encodeClaimToken({
+        t: 'emp',
+        name: target.name,
+        email: target.email,
+        empNo: target.employeeNumber,
+        phone: target.phone,
+        loc: target.location,
+        role: target.jobRole,
+        mentorName: target.assignedMentorName,
+        mentorEmail: target.assignedMentorEmail,
+        supName: target.supervisorName
+      });
+      targetLink = `${webAppUrl}/?newEmployee=1&email=${encodeURIComponent(target.email)}&empNo=${encodeURIComponent(target.employeeNumber)}&claim=${encodeURIComponent(claimToken)}`;
+      const regEmail = buildNewEmployeeRegistrationEmail({
+        name: target.name,
+        email: target.email,
+        employeeNumber: target.employeeNumber,
+        location: target.location,
+        role: target.jobRole,
+        supervisorName: target.supervisorName,
+        mentorName: target.assignedMentorName,
+        webAppUrl,
+        activationUrl: targetLink
+      });
+      emailSubject = regEmail.subject;
+      emailBody = regEmail.body;
+      emailCategory = 'new_employee_registration';
+    } else {
+      const packet = buildWelcomePacketEmail({
+        name: target.name,
+        employeeNumber: target.employeeNumber,
+        location: target.location,
+        role: target.jobRole,
+        startDate: target.startDate || new Date().toISOString().slice(0, 10),
+        supervisorName: target.supervisorName || 'Store Leadership',
+        mentorName: target.assignedMentorName || 'Assigned Culture Mentor'
+      });
+      emailSubject = packet.subject;
+      emailBody =
+        `WEB APP LOGIN & EMPLOYEE DETAILS\n` +
+        `• Onboarding Web App Link: ${webAppUrl}\n` +
+        `• Registered Email: ${target.email}\n` +
+        `• Employee Number: #${target.employeeNumber}\n\n` +
+        packet.body;
+      emailCategory = 'welcome_packet';
+    }
+
+    const emailRecord = await dispatchStandaloneEmail(store, {
+      toEmail: target.email,
+      subject: emailSubject,
+      body: emailBody,
+      category: emailCategory,
+      metadata: {
+        userId: target.id,
+        employeeNumber: target.employeeNumber,
+        resentBy: adminUser.name,
+        webAppUrl,
+        activationUrl: targetLink
+      }
+    });
+
+    const mailtoUrl = `mailto:${encodeURIComponent(target.email)}?subject=${encodeURIComponent(emailSubject)}&body=${encodeURIComponent(emailBody)}`;
+    saveStore(store);
+
+    return {
+      ok: true,
+      user: target,
+      welcomeEmailResent: true,
+      emailType: emailCategory,
+      emailDeliveryStatus: emailRecord.deliveryStatus,
+      emailSubject,
+      emailBody,
+      webAppUrl,
+      activationUrl: targetLink,
+      mailtoUrl,
+      outbox: store.outboxMessages.slice(0, 60)
+    };
+  }
+
   if (pathname.startsWith('/api/admin/users/') && method === 'GET') {
     requireAdmin();
     const targetId = decodeURIComponent(pathname.slice('/api/admin/users/'.length));

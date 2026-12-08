@@ -1497,6 +1497,91 @@ class OnboardingService extends ChangeNotifier {
     };
   }
 
+  Future<Map<String, dynamic>> adminResendWelcomeEmail(String userId) async {
+    final webAppUrl = effectiveWebAppUrl;
+    if (isOnlineBackend && !_token.startsWith('local-session:')) {
+      final res = await _apiCall(
+        '/api/admin/users/${Uri.encodeComponent(userId)}/resend-welcome',
+        method: 'POST',
+        body: {'webAppUrl': webAppUrl},
+      );
+      adminOverview = await _apiCall('/api/admin/overview');
+      notifyListeners();
+      return res;
+    }
+
+    final u = _localUsers.firstWhere(
+      (x) => x['id'].toString() == userId,
+      orElse: () => throw Exception('User not found.'),
+    );
+    final cleanName = (u['name'] ?? '').toString();
+    final cleanEmail = (u['email'] ?? '').toString();
+    final cleanEmpNo = (u['employeeNumber'] ?? '').toString();
+    final location = (u['location'] ?? 'Preston Automotive Group').toString();
+    final jobRole = (u['jobRole'] ?? 'Sales Consultant').toString();
+    final mentorName = (u['assignedMentorName'] ?? 'Assigned Mentor').toString();
+    final mentorEmail = (u['assignedMentorEmail'] ?? '').toString();
+    final supervisorName = (u['supervisorName'] ?? 'Store Leadership').toString();
+
+    final claimPayload = base64UrlEncode(utf8.encode(jsonEncode({
+      't': 'emp',
+      'name': cleanName,
+      'email': cleanEmail,
+      'empNo': cleanEmpNo,
+      'loc': location,
+      'role': jobRole,
+      'mentorName': mentorName,
+      'mentorEmail': mentorEmail,
+      'supName': supervisorName,
+    }))).replaceAll('=', '');
+
+    final isPending = u['status'] == 'pending_claim' || u['onboardingCompleted'] != true;
+    final targetLink = isPending
+        ? '$webAppUrl/?newEmployee=1&email=${Uri.encodeComponent(cleanEmail)}&empNo=${Uri.encodeComponent(cleanEmpNo)}&claim=${Uri.encodeComponent(claimPayload)}'
+        : webAppUrl;
+
+    final emailSubject = isPending
+        ? 'Welcome to Preston Automotive Group! Your Onboarding Web App Link & Employee #$cleanEmpNo'
+        : 'Welcome to Preston Automotive Group, $cleanName! Your Day 1 Readiness Packet ($location)';
+
+    final emailBody = 'Hello $cleanName,\n\n'
+        'Welcome to Preston Automotive Group ($location — $jobRole)!\n\n'
+        '• Web App Link: $targetLink\n'
+        '• Registered Email: $cleanEmail\n'
+        '• Your Employee Number: $cleanEmpNo\n'
+        '• Assigned Culture Mentor: $mentorName\n'
+        '• Direct Supervisor: $supervisorName\n\n'
+        'Open the link above anytime to access Ask Preston Knowledge Base, AI Role-Play Coaching, and your onboarding milestones.\n\n'
+        '— Preston Automotive Group People & AI Operations';
+
+    _localOutbox.insert(0, {
+      'id': 'out-${DateTime.now().millisecondsSinceEpoch}',
+      'channel': 'email',
+      'recipient': cleanEmail,
+      'subject': emailSubject,
+      'body': emailBody,
+      'category': isPending ? 'new_employee_registration' : 'welcome_packet',
+      'deliveryStatus': 'logged_outbox',
+      'createdAt': DateTime.now().toIso8601String(),
+    });
+
+    _saveLocalState();
+    _buildLocalLeadershipViews();
+    notifyListeners();
+
+    return {
+      'ok': true,
+      'user': u,
+      'welcomeEmailResent': true,
+      'email': cleanEmail,
+      'employeeNumber': cleanEmpNo,
+      'webAppUrl': webAppUrl,
+      'activationUrl': targetLink,
+      'emailSubject': emailSubject,
+      'emailBody': emailBody,
+    };
+  }
+
   Future<Map<String, dynamic>> adminInviteNewAdmin(String email) async {
     if (isOnlineBackend && !_token.startsWith('local-session:')) {
       final res =

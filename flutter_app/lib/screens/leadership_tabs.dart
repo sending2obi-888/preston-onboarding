@@ -680,6 +680,14 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
           ),
         ),
         actions: [
+          TextButton.icon(
+            onPressed: () {
+              Navigator.pop(context);
+              _resendWelcomeEmail(u);
+            },
+            icon: const Icon(Icons.forward_to_inbox_outlined, size: 18),
+            label: const Text('Resend Welcome'),
+          ),
           if (u['id'] != _svc.currentUser?['id'])
             TextButton.icon(
               style: TextButton.styleFrom(
@@ -699,6 +707,42 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
         ],
       ),
     );
+  }
+
+  Future<void> _resendWelcomeEmail(Map<String, dynamic> u) async {
+    try {
+      final res = await _svc.adminResendWelcomeEmail(u['id'].toString());
+      final userMap = res['user'] is Map
+          ? Map<String, dynamic>.from(res['user'] as Map)
+          : u;
+      final previewInfo = <String, dynamic>{
+        'email': userMap['email'] ?? u['email'],
+        'employeeNumber': userMap['employeeNumber'] ?? u['employeeNumber'],
+        'webAppUrl': res['webAppUrl'] ?? _svc.effectiveWebAppUrl,
+        'activationUrl': res['activationUrl'] ?? res['webAppUrl'] ?? _svc.effectiveWebAppUrl,
+        'emailSubject': res['emailSubject'] ??
+            'Welcome to Preston Automotive Group! (#${u['employeeNumber']})',
+        'emailBody': res['emailBody'] ?? '',
+      };
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+                'Resent Welcome Email to ${previewInfo['email']} (#${previewInfo['employeeNumber']})!'),
+            action: SnackBarAction(
+              label: 'View Email',
+              onPressed: () => _showSentRegistrationEmailDialog(previewInfo),
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.toString())),
+        );
+      }
+    }
   }
 
   Future<void> _confirmDeleteUser(Map<String, dynamic> u) async {
@@ -961,8 +1005,13 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
                         onPressed: () => _inspectUser(u['id'].toString()),
                         child: const Text('Inspect'),
                       ),
+                      const SizedBox(width: 4),
+                      IconButton(
+                        tooltip: 'Resend Welcome Email',
+                        icon: const Icon(Icons.forward_to_inbox_outlined),
+                        onPressed: () => _resendWelcomeEmail(u),
+                      ),
                       if (!isSelf) ...[
-                        const SizedBox(width: 6),
                         IconButton(
                           tooltip: 'Delete Employee',
                           color: Colors.red.shade700,

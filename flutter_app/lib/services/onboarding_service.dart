@@ -168,6 +168,262 @@ class OnboardingService extends ChangeNotifier {
     return '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB';
   }
 
+  static const Map<String, List<Map<String, dynamic>>>
+      builtInKbFilesByArticleId = {
+    'kb-cdk-crm-basics': [
+      {
+        'id': 'kb-seed-att-cdk-training',
+        'articleId': 'kb-cdk-crm-basics',
+        'fileName': 'CDK Training.pdf',
+        'mimeType': 'application/pdf',
+        'sizeBytes': 1875470,
+        'sizeLabel': '1.79 MB',
+        'staticPath': 'kb_files/CDK-Training.pdf',
+        'assetPath': 'assets/kb_files/CDK-Training.pdf',
+        'isBuiltIn': true,
+        'uploadedByName': 'Preston Drive KB',
+        'createdAt': '2026-02-15T14:00:00Z',
+      },
+    ],
+    'kb-vinsolutions-sop': [
+      {
+        'id': 'kb-seed-att-vinsolutions-sop',
+        'articleId': 'kb-vinsolutions-sop',
+        'fileName': 'SOP - VinSolutions App vs Desktop Operations.pdf',
+        'mimeType': 'application/pdf',
+        'sizeBytes': 38189,
+        'sizeLabel': '37.3 KB',
+        'staticPath':
+            'kb_files/SOP-Vin-Solutions-App-vs-Desktop-Operations.pdf',
+        'assetPath':
+            'assets/kb_files/SOP-Vin-Solutions-App-vs-Desktop-Operations.pdf',
+        'isBuiltIn': true,
+        'uploadedByName': 'Preston Drive SOPs',
+        'createdAt': '2026-03-04T14:00:00Z',
+      },
+    ],
+    'kb-12-steps-to-sale': [
+      {
+        'id': 'kb-seed-att-steps-to-sale',
+        'articleId': 'kb-12-steps-to-sale',
+        'fileName': 'Steps To The Sale.pdf',
+        'mimeType': 'application/pdf',
+        'sizeBytes': 2487372,
+        'sizeLabel': '2.37 MB',
+        'staticPath': 'kb_files/Steps-To-The-Sale.pdf',
+        'assetPath': 'assets/kb_files/Steps-To-The-Sale.pdf',
+        'isBuiltIn': true,
+        'uploadedByName': 'Preston Drive KB & SOPs',
+        'createdAt': '2026-03-12T14:00:00Z',
+      },
+    ],
+    'kb-call-disclosures-compliance': [
+      {
+        'id': 'kb-seed-att-call-disclosures',
+        'articleId': 'kb-call-disclosures-compliance',
+        'fileName': 'PAG Call Disclosures & Compliance Playbook.pdf',
+        'mimeType': 'application/pdf',
+        'sizeBytes': 3018,
+        'sizeLabel': '2.9 KB',
+        'staticPath':
+            'kb_files/PAG-Call-Disclosures-and-Compliance-Playbook.pdf',
+        'assetPath':
+            'assets/kb_files/PAG-Call-Disclosures-and-Compliance-Playbook.pdf',
+        'isBuiltIn': true,
+        'uploadedByName': 'PAG Compliance',
+        'createdAt': '2026-03-18T14:00:00Z',
+      },
+    ],
+    'kb-no-internet-sop': [
+      {
+        'id': 'kb-seed-att-no-internet-sop',
+        'articleId': 'kb-no-internet-sop',
+        'fileName': 'SOP - No Internet at The Dealership.pdf',
+        'mimeType': 'application/pdf',
+        'sizeBytes': 33227,
+        'sizeLabel': '32.4 KB',
+        'staticPath': 'kb_files/SOP-No-Internet-at-The-Dealership.pdf',
+        'assetPath': 'assets/kb_files/SOP-No-Internet-at-The-Dealership.pdf',
+        'isBuiltIn': true,
+        'uploadedByName': 'Preston Drive SOPs',
+        'createdAt': '2026-02-20T14:00:00Z',
+      },
+    ],
+    'kb-fqr-lead-followup': [
+      {
+        'id': 'kb-seed-att-lead-gen-strategies',
+        'articleId': 'kb-fqr-lead-followup',
+        'fileName': 'Lead Generation and Sales Conversion Strategies.pdf',
+        'mimeType': 'application/pdf',
+        'sizeBytes': 186413,
+        'sizeLabel': '182.0 KB',
+        'staticPath':
+            'kb_files/Lead-Generation-and-Sales-Conversion-Strategies.pdf',
+        'assetPath':
+            'assets/kb_files/Lead-Generation-and-Sales-Conversion-Strategies.pdf',
+        'isBuiltIn': true,
+        'uploadedByName': 'Preston Drive AI Training',
+        'createdAt': '2026-03-22T14:00:00Z',
+      },
+    ],
+    'kb-fi-referrals-csi': [
+      {
+        'id': 'kb-seed-att-fi-csi-checklist',
+        'articleId': 'kb-fi-referrals-csi',
+        'fileName': 'PAG F&I Referrals & 5-Star CSI Checklist.pdf',
+        'mimeType': 'application/pdf',
+        'sizeBytes': 2678,
+        'sizeLabel': '2.6 KB',
+        'staticPath': 'kb_files/PAG-FI-Referrals-and-5-Star-CSI-Checklist.pdf',
+        'assetPath':
+            'assets/kb_files/PAG-FI-Referrals-and-5-Star-CSI-Checklist.pdf',
+        'isBuiltIn': true,
+        'uploadedByName': 'Preston Sales Playbook',
+        'createdAt': '2026-03-12T14:00:00Z',
+      },
+      {
+        'id': 'kb-seed-att-fi-steps-ref',
+        'articleId': 'kb-fi-referrals-csi',
+        'fileName': 'Steps To The Sale.pdf',
+        'mimeType': 'application/pdf',
+        'sizeBytes': 2487372,
+        'sizeLabel': '2.37 MB',
+        'staticPath': 'kb_files/Steps-To-The-Sale.pdf',
+        'assetPath': 'assets/kb_files/Steps-To-The-Sale.pdf',
+        'isBuiltIn': true,
+        'uploadedByName': 'Preston Drive KB & SOPs',
+        'createdAt': '2026-03-12T14:00:00Z',
+      },
+    ],
+    'kb-gemini-custom-emails': [
+      {
+        'id': 'kb-seed-att-gemini-emails-sop',
+        'articleId': 'kb-gemini-custom-emails',
+        'fileName': 'SOP - Creating Custom Client Emails Using Gemini.pdf',
+        'mimeType': 'application/pdf',
+        'sizeBytes': 29608,
+        'sizeLabel': '28.9 KB',
+        'staticPath':
+            'kb_files/SOP-Creating-Custom-Client-Emails-Using-Gemini.pdf',
+        'assetPath':
+            'assets/kb_files/SOP-Creating-Custom-Client-Emails-Using-Gemini.pdf',
+        'isBuiltIn': true,
+        'uploadedByName': 'Preston Drive SOPs',
+        'createdAt': '2026-03-25T14:00:00Z',
+      },
+    ],
+    'kb-employee-handbook': [
+      {
+        'id': 'kb-seed-att-employee-handbook',
+        'articleId': 'kb-employee-handbook',
+        'fileName': 'Preston Automotive Group Employee Handbook Guide.pdf',
+        'mimeType': 'application/pdf',
+        'sizeBytes': 3098,
+        'sizeLabel': '3.0 KB',
+        'staticPath':
+            'kb_files/Preston-Automotive-Group-Employee-Handbook-Guide.pdf',
+        'assetPath':
+            'assets/kb_files/Preston-Automotive-Group-Employee-Handbook-Guide.pdf',
+        'isBuiltIn': true,
+        'uploadedByName': 'PAG People Operations',
+        'createdAt': '2026-01-15T14:00:00Z',
+      },
+      {
+        'id': 'kb-seed-att-lincoln-loaners-csv',
+        'articleId': 'kb-employee-handbook',
+        'fileName': 'Lincoln Loaner Vehicles Stock Numbers.csv',
+        'mimeType': 'text/csv',
+        'sizeBytes': 88,
+        'sizeLabel': '88 B',
+        'staticPath': 'kb_files/Lincoln-Loaner-Vehicles-Stock-Numbers.csv',
+        'assetPath':
+            'assets/kb_files/Lincoln-Loaner-Vehicles-Stock-Numbers.csv',
+        'textExcerpt':
+            'Lincoln Loaner Vehicles List: s196, s415, s110, t057, lm26032, DX416, lm26057, lm26086',
+        'isBuiltIn': true,
+        'uploadedByName': 'Preston Drive KB',
+        'createdAt': '2026-01-15T14:00:00Z',
+      },
+      {
+        'id': 'kb-seed-att-auxiliary-lot-csv',
+        'articleId': 'kb-employee-handbook',
+        'fileName': 'Auxiliary Lot Cars.csv',
+        'mimeType': 'text/csv',
+        'sizeBytes': 26,
+        'sizeLabel': '26 B',
+        'staticPath': 'kb_files/Auxiliary-Lot-Cars.csv',
+        'assetPath': 'assets/kb_files/Auxiliary-Lot-Cars.csv',
+        'textExcerpt': 'Stock#,Date\ns452,12/11/25',
+        'isBuiltIn': true,
+        'uploadedByName': 'Preston Drive KB',
+        'createdAt': '2026-01-15T14:00:00Z',
+      },
+    ],
+    'kb-code-of-conduct': [
+      {
+        'id': 'kb-seed-att-code-of-conduct',
+        'articleId': 'kb-code-of-conduct',
+        'fileName': 'PAG Code of Conduct & Ethics Charter.pdf',
+        'mimeType': 'application/pdf',
+        'sizeBytes': 2549,
+        'sizeLabel': '2.5 KB',
+        'staticPath': 'kb_files/PAG-Code-of-Conduct-and-Ethics-Charter.pdf',
+        'assetPath':
+            'assets/kb_files/PAG-Code-of-Conduct-and-Ethics-Charter.pdf',
+        'isBuiltIn': true,
+        'uploadedByName': 'PAG Executive HR & Compliance',
+        'createdAt': '2026-01-15T14:00:00Z',
+      },
+    ],
+    'kb-mentoring-pag1500': [
+      {
+        'id': 'kb-seed-att-mentoring-pdf',
+        'articleId': 'kb-mentoring-pag1500',
+        'fileName': 'Mentoring.pdf',
+        'mimeType': 'application/pdf',
+        'sizeBytes': 2222315,
+        'sizeLabel': '2.12 MB',
+        'staticPath': 'kb_files/Mentoring.pdf',
+        'assetPath': 'assets/kb_files/Mentoring.pdf',
+        'isBuiltIn': true,
+        'uploadedByName': 'Preston Drive KB',
+        'createdAt': '2026-02-10T14:00:00Z',
+      },
+    ],
+    'kb-2027-lincoln-nautilus': [
+      {
+        'id': 'kb-seed-att-nautilus-guide',
+        'articleId': 'kb-2027-lincoln-nautilus',
+        'fileName': '2027 Lincoln Nautilus Product Information Guide.pdf',
+        'mimeType': 'application/pdf',
+        'sizeBytes': 2423162,
+        'sizeLabel': '2.31 MB',
+        'staticPath':
+            'kb_files/2027-Lincoln-Nautilus-Product-Information-Guide.pdf',
+        'assetPath':
+            'assets/kb_files/2027-Lincoln-Nautilus-Product-Information-Guide.pdf',
+        'isBuiltIn': true,
+        'uploadedByName': 'Preston Drive KB',
+        'createdAt': '2026-04-02T14:00:00Z',
+      },
+      {
+        'id': 'kb-seed-att-dx-locate-csv',
+        'articleId': 'kb-2027-lincoln-nautilus',
+        'fileName': 'DX Vehicle Locate Sheet Template.csv',
+        'mimeType': 'text/csv',
+        'sizeBytes': 175,
+        'sizeLabel': '175 B',
+        'staticPath': 'kb_files/DX-Vehicle-Locate-Sheet-Template.csv',
+        'assetPath': 'assets/kb_files/DX-Vehicle-Locate-Sheet-Template.csv',
+        'textExcerpt':
+            'Guest Name,Year,Make,Model,Exterior Color,Interior Color,Trim,Notes',
+        'isBuiltIn': true,
+        'uploadedByName': 'Preston Drive KB',
+        'createdAt': '2026-04-02T14:00:00Z',
+      },
+    ],
+  };
+
   static Map<String, dynamic> _enrichWithAttachments(
     Map<String, dynamic> article,
     List<Map<String, dynamic>> extraAttachments,
@@ -184,10 +440,13 @@ class OnboardingService extends ChangeNotifier {
       copy.remove('dataUrl');
       return copy;
     }).toList();
+    final seedFiles = (builtInKbFilesByArticleId[id] ?? const [])
+        .map((s) => Map<String, dynamic>.from(s))
+        .toList();
 
     final seenIds = <String>{};
     final combined = <Map<String, dynamic>>[];
-    for (final att in [...matchingExtra, ...existing]) {
+    for (final att in [...matchingExtra, ...existing, ...seedFiles]) {
       final attId = (att['id'] ?? '').toString();
       if (attId.isNotEmpty && seenIds.add(attId)) {
         combined.add(att);
@@ -200,7 +459,8 @@ class OnboardingService extends ChangeNotifier {
             article['createdAt'] ??
             '')
         .toString();
-    int maxMs = DateTime.tryParse(effectiveUpdatedIso)?.millisecondsSinceEpoch ?? 0;
+    int maxMs =
+        DateTime.tryParse(effectiveUpdatedIso)?.millisecondsSinceEpoch ?? 0;
     for (final att in combined) {
       final attIso = (att['createdAt'] ?? '').toString();
       final attMs = DateTime.tryParse(attIso)?.millisecondsSinceEpoch ?? 0;
@@ -1354,6 +1614,30 @@ class OnboardingService extends ChangeNotifier {
     if ((attMeta['dataUrl'] ?? '').toString().isNotEmpty) {
       return attMeta;
     }
+
+    String assetPath = (attMeta['assetPath'] ?? '').toString();
+    final staticPath = (attMeta['staticPath'] ?? '').toString();
+    if (assetPath.isEmpty && staticPath.startsWith('kb_files/')) {
+      assetPath = 'assets/$staticPath';
+    }
+    if (assetPath.isNotEmpty) {
+      try {
+        final byteData = await rootBundle.load(assetPath);
+        final bytes = byteData.buffer.asUint8List(
+          byteData.offsetInBytes,
+          byteData.lengthInBytes,
+        );
+        final mime =
+            (attMeta['mimeType'] ?? 'application/octet-stream').toString();
+        return {
+          ...attMeta,
+          'sizeBytes': bytes.length,
+          'sizeLabel': formatBytesLabel(bytes.length),
+          'dataUrl': 'data:$mime;base64,${base64Encode(bytes)}',
+        };
+      } catch (_) {}
+    }
+
     final attId = (attMeta['id'] ?? '').toString();
     if (attId.isEmpty) return attMeta;
 
@@ -1387,6 +1671,30 @@ class OnboardingService extends ChangeNotifier {
       'fileName': (full['fileName'] ?? 'attachment.bin').toString(),
       'mimeType': (full['mimeType'] ?? 'application/octet-stream').toString(),
       'dataUrl': dataUrl,
+    });
+    return ok == true;
+  }
+
+  Future<bool> saveKbGuideTextToDevice(Map<String, dynamic> art) async {
+    final rawTitle = (art['title'] ?? 'knowledge-guide').toString();
+    final slug = rawTitle
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
+        .replaceAll(RegExp(r'^-+|-+$'), '');
+    final fileName = '${slug.isEmpty ? 'knowledge-guide' : slug}.md';
+    final text = '# $rawTitle\n'
+        'Categories: ${art['category'] ?? ''}\n'
+        'Uploaded / Updated: ${formatKbDate(art)}\n'
+        'Source: ${art['source'] ?? 'Preston Automotive Group Knowledge Base'}\n\n'
+        '## Quick Direct Answer\n'
+        '${art['directAnswer'] ?? ''}\n\n'
+        '## Full Step-by-Step Guide\n'
+        '${art['content'] ?? art['directAnswer'] ?? ''}\n';
+    final bytes = utf8.encode(text);
+    final ok = await _filesChannel.invokeMethod('saveFile', {
+      'fileName': fileName,
+      'mimeType': 'text/markdown',
+      'dataUrl': 'data:text/markdown;base64,${base64Encode(bytes)}',
     });
     return ok == true;
   }

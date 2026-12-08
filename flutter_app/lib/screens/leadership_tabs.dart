@@ -155,14 +155,16 @@ class ManagerAutomationTab extends StatelessWidget {
                                     final sizeLbl =
                                         (att['sizeLabel'] ?? '').toString();
                                     return ActionChip(
-                                      avatar: const Icon(Icons.attach_file,
+                                      avatar: const Icon(Icons.download_rounded,
                                           size: 15, color: Color(0xFF1363C6)),
                                       backgroundColor: const Color(0xFFF0F7FF),
                                       label: Text(
                                         sizeLbl.isNotEmpty
-                                            ? '$fName ($sizeLbl)'
-                                            : fName,
-                                        style: const TextStyle(fontSize: 11.5),
+                                            ? 'Download $fName ($sizeLbl)'
+                                            : 'Download $fName',
+                                        style: const TextStyle(
+                                            fontSize: 11.5,
+                                            fontWeight: FontWeight.w600),
                                       ),
                                       onPressed: () async {
                                         try {
@@ -173,7 +175,7 @@ class ManagerAutomationTab extends StatelessWidget {
                                                 .showSnackBar(
                                               SnackBar(
                                                   content: Text(
-                                                      'Saved "$fName" to device!')),
+                                                      'Downloaded "$fName" to device!')),
                                             );
                                           }
                                         } catch (e) {
@@ -1140,14 +1142,16 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
                             final sizeLbl =
                                 (att['sizeLabel'] ?? '').toString();
                             return ActionChip(
-                              avatar: const Icon(Icons.attach_file,
+                              avatar: const Icon(Icons.download_rounded,
                                   size: 15, color: Color(0xFF1363C6)),
                               backgroundColor: const Color(0xFFF0F7FF),
                               label: Text(
                                 sizeLbl.isNotEmpty
-                                    ? '$fName ($sizeLbl)'
-                                    : fName,
-                                style: const TextStyle(fontSize: 11.5),
+                                    ? 'Download $fName ($sizeLbl)'
+                                    : 'Download $fName',
+                                style: const TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600),
                               ),
                               onPressed: () async {
                                 try {
@@ -1157,7 +1161,7 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
                                     ScaffoldMessenger.of(context).showSnackBar(
                                       SnackBar(
                                           content: Text(
-                                              'Saved "$fName" to device!')),
+                                              'Downloaded "$fName" to device!')),
                                     );
                                   }
                                 } catch (e) {

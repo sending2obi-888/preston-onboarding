@@ -11,6 +11,7 @@ import {
   formatFileSizeLabel,
   resolveKbDateIso,
   KNOWLEDGE_BASE_ARTICLES,
+  getBuiltInKbAttachmentById,
   mergeKbArticles,
   SALES_TRAINING_MODULES,
   CAREER_PATHS,
@@ -2464,15 +2465,55 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
   if (pathname.startsWith('/api/kb/attachments/') && method === 'GET') {
     const attId = decodeURIComponent(pathname.slice('/api/kb/attachments/'.length));
     const found = (store.kbAttachments || []).find((a) => a.id === attId);
-    if (!found) throw HttpError(404, 'Knowledge Base attachment not found.');
-    const dataUrl = await getStandaloneAttachmentBlob(found.id, found.inlineDataUrl || '');
-    return {
-      ok: true,
-      attachment: {
-        ...hydrateKbAttachmentMeta(found),
-        dataUrl
+    if (found) {
+      const dataUrl = await getStandaloneAttachmentBlob(found.id, found.inlineDataUrl || '');
+      return {
+        ok: true,
+        attachment: {
+          ...hydrateKbAttachmentMeta(found),
+          dataUrl
+        }
+      };
+    }
+
+    const builtIn = getBuiltInKbAttachmentById(attId);
+    if (builtIn && builtIn.staticPath) {
+      let dataUrl = memoryAttachmentBlobs.get(builtIn.id) || '';
+      if (!dataUrl) {
+        if (typeof window !== 'undefined' && typeof fetch === 'function') {
+          const resp = await fetch(`./${builtIn.staticPath}`);
+          if (!resp.ok) throw HttpError(404, `File "${builtIn.fileName}" could not be fetched.`);
+          const ab = await resp.arrayBuffer();
+          const bytes = new Uint8Array(ab);
+          let binary = '';
+          const chunkSize = 0x8000;
+          for (let i = 0; i < bytes.length; i += chunkSize) {
+            binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+          }
+          dataUrl = `data:${builtIn.mimeType || 'application/octet-stream'};base64,${btoa(binary)}`;
+        } else {
+          const [{ default: fsMod }, { default: pathMod }, { fileURLToPath: f2p }] = await Promise.all([
+            import('node:fs'),
+            import('node:path'),
+            import('node:url')
+          ]);
+          const engineDir = pathMod.dirname(f2p(import.meta.url));
+          const diskPath = pathMod.resolve(engineDir, '..', builtIn.staticPath);
+          const buf = fsMod.readFileSync(diskPath);
+          dataUrl = `data:${builtIn.mimeType || 'application/octet-stream'};base64,${buf.toString('base64')}`;
+        }
+        memoryAttachmentBlobs.set(builtIn.id, dataUrl);
       }
-    };
+      return {
+        ok: true,
+        attachment: {
+          ...builtIn,
+          dataUrl
+        }
+      };
+    }
+
+    throw HttpError(404, 'Knowledge Base attachment not found.');
   }
 
   if (pathname.startsWith('/api/kb/articles/') && pathname.endsWith('/attachments') && method === 'POST') {

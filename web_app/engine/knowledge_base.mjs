@@ -380,31 +380,282 @@ At Preston Automotive Group, sales excellence fuels local community giving:
   }
 ];
 
-export const KNOWLEDGE_BASE_ARTICLES = RAW_KNOWLEDGE_BASE_ARTICLES.map((art) => ({
-  ...art,
-  attachments: [],
-  attachmentCount: 0,
-  uploadedDateLabel: formatKbDateLabel(art)
-}));
+const BUILT_IN_KB_FILES_BY_ARTICLE_ID = {
+  'kb-cdk-crm-basics': [
+    {
+      id: 'kb-seed-att-cdk-training',
+      articleId: 'kb-cdk-crm-basics',
+      fileName: 'CDK Training.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 1875470,
+      staticPath: 'kb_files/CDK-Training.pdf',
+      assetPath: 'assets/kb_files/CDK-Training.pdf',
+      isBuiltIn: true,
+      uploadedByName: 'Preston Drive KB',
+      createdAt: '2026-02-15T14:00:00Z'
+    }
+  ],
+  'kb-vinsolutions-sop': [
+    {
+      id: 'kb-seed-att-vinsolutions-sop',
+      articleId: 'kb-vinsolutions-sop',
+      fileName: 'SOP - VinSolutions App vs Desktop Operations.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 38189,
+      staticPath: 'kb_files/SOP-Vin-Solutions-App-vs-Desktop-Operations.pdf',
+      assetPath: 'assets/kb_files/SOP-Vin-Solutions-App-vs-Desktop-Operations.pdf',
+      isBuiltIn: true,
+      uploadedByName: 'Preston Drive SOPs',
+      createdAt: '2026-03-04T14:00:00Z'
+    }
+  ],
+  'kb-12-steps-to-sale': [
+    {
+      id: 'kb-seed-att-steps-to-sale',
+      articleId: 'kb-12-steps-to-sale',
+      fileName: 'Steps To The Sale.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 2487372,
+      staticPath: 'kb_files/Steps-To-The-Sale.pdf',
+      assetPath: 'assets/kb_files/Steps-To-The-Sale.pdf',
+      isBuiltIn: true,
+      uploadedByName: 'Preston Drive KB & SOPs',
+      createdAt: '2026-03-12T14:00:00Z'
+    }
+  ],
+  'kb-call-disclosures-compliance': [
+    {
+      id: 'kb-seed-att-call-disclosures',
+      articleId: 'kb-call-disclosures-compliance',
+      fileName: 'PAG Call Disclosures & Compliance Playbook.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 3018,
+      staticPath: 'kb_files/PAG-Call-Disclosures-and-Compliance-Playbook.pdf',
+      assetPath: 'assets/kb_files/PAG-Call-Disclosures-and-Compliance-Playbook.pdf',
+      isBuiltIn: true,
+      uploadedByName: 'PAG Compliance',
+      createdAt: '2026-03-18T14:00:00Z'
+    }
+  ],
+  'kb-no-internet-sop': [
+    {
+      id: 'kb-seed-att-no-internet-sop',
+      articleId: 'kb-no-internet-sop',
+      fileName: 'SOP - No Internet at The Dealership.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 33227,
+      staticPath: 'kb_files/SOP-No-Internet-at-The-Dealership.pdf',
+      assetPath: 'assets/kb_files/SOP-No-Internet-at-The-Dealership.pdf',
+      isBuiltIn: true,
+      uploadedByName: 'Preston Drive SOPs',
+      createdAt: '2026-02-20T14:00:00Z'
+    }
+  ],
+  'kb-fqr-lead-followup': [
+    {
+      id: 'kb-seed-att-lead-gen-strategies',
+      articleId: 'kb-fqr-lead-followup',
+      fileName: 'Lead Generation and Sales Conversion Strategies.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 186413,
+      staticPath: 'kb_files/Lead-Generation-and-Sales-Conversion-Strategies.pdf',
+      assetPath: 'assets/kb_files/Lead-Generation-and-Sales-Conversion-Strategies.pdf',
+      isBuiltIn: true,
+      uploadedByName: 'Preston Drive AI Training',
+      createdAt: '2026-03-22T14:00:00Z'
+    }
+  ],
+  'kb-fi-referrals-csi': [
+    {
+      id: 'kb-seed-att-fi-csi-checklist',
+      articleId: 'kb-fi-referrals-csi',
+      fileName: 'PAG F&I Referrals & 5-Star CSI Checklist.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 2678,
+      staticPath: 'kb_files/PAG-FI-Referrals-and-5-Star-CSI-Checklist.pdf',
+      assetPath: 'assets/kb_files/PAG-FI-Referrals-and-5-Star-CSI-Checklist.pdf',
+      isBuiltIn: true,
+      uploadedByName: 'Preston Sales Playbook',
+      createdAt: '2026-03-12T14:00:00Z'
+    },
+    {
+      id: 'kb-seed-att-fi-steps-ref',
+      articleId: 'kb-fi-referrals-csi',
+      fileName: 'Steps To The Sale.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 2487372,
+      staticPath: 'kb_files/Steps-To-The-Sale.pdf',
+      assetPath: 'assets/kb_files/Steps-To-The-Sale.pdf',
+      isBuiltIn: true,
+      uploadedByName: 'Preston Drive KB & SOPs',
+      createdAt: '2026-03-12T14:00:00Z'
+    }
+  ],
+  'kb-gemini-custom-emails': [
+    {
+      id: 'kb-seed-att-gemini-emails-sop',
+      articleId: 'kb-gemini-custom-emails',
+      fileName: 'SOP - Creating Custom Client Emails Using Gemini.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 29608,
+      staticPath: 'kb_files/SOP-Creating-Custom-Client-Emails-Using-Gemini.pdf',
+      assetPath: 'assets/kb_files/SOP-Creating-Custom-Client-Emails-Using-Gemini.pdf',
+      isBuiltIn: true,
+      uploadedByName: 'Preston Drive SOPs',
+      createdAt: '2026-03-25T14:00:00Z'
+    }
+  ],
+  'kb-employee-handbook': [
+    {
+      id: 'kb-seed-att-employee-handbook',
+      articleId: 'kb-employee-handbook',
+      fileName: 'Preston Automotive Group Employee Handbook Guide.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 3098,
+      staticPath: 'kb_files/Preston-Automotive-Group-Employee-Handbook-Guide.pdf',
+      assetPath: 'assets/kb_files/Preston-Automotive-Group-Employee-Handbook-Guide.pdf',
+      isBuiltIn: true,
+      uploadedByName: 'PAG People Operations',
+      createdAt: '2026-01-15T14:00:00Z'
+    },
+    {
+      id: 'kb-seed-att-lincoln-loaners-csv',
+      articleId: 'kb-employee-handbook',
+      fileName: 'Lincoln Loaner Vehicles Stock Numbers.csv',
+      mimeType: 'text/csv',
+      sizeBytes: 88,
+      staticPath: 'kb_files/Lincoln-Loaner-Vehicles-Stock-Numbers.csv',
+      assetPath: 'assets/kb_files/Lincoln-Loaner-Vehicles-Stock-Numbers.csv',
+      textExcerpt: 'Lincoln Loaner Vehicles List: s196, s415, s110, t057, lm26032, DX416, lm26057, lm26086',
+      isBuiltIn: true,
+      uploadedByName: 'Preston Drive KB',
+      createdAt: '2026-01-15T14:00:00Z'
+    },
+    {
+      id: 'kb-seed-att-auxiliary-lot-csv',
+      articleId: 'kb-employee-handbook',
+      fileName: 'Auxiliary Lot Cars.csv',
+      mimeType: 'text/csv',
+      sizeBytes: 26,
+      staticPath: 'kb_files/Auxiliary-Lot-Cars.csv',
+      assetPath: 'assets/kb_files/Auxiliary-Lot-Cars.csv',
+      textExcerpt: 'Stock#,Date\ns452,12/11/25',
+      isBuiltIn: true,
+      uploadedByName: 'Preston Drive KB',
+      createdAt: '2026-01-15T14:00:00Z'
+    }
+  ],
+  'kb-code-of-conduct': [
+    {
+      id: 'kb-seed-att-code-of-conduct',
+      articleId: 'kb-code-of-conduct',
+      fileName: 'PAG Code of Conduct & Ethics Charter.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 2549,
+      staticPath: 'kb_files/PAG-Code-of-Conduct-and-Ethics-Charter.pdf',
+      assetPath: 'assets/kb_files/PAG-Code-of-Conduct-and-Ethics-Charter.pdf',
+      isBuiltIn: true,
+      uploadedByName: 'PAG Executive HR & Compliance',
+      createdAt: '2026-01-15T14:00:00Z'
+    }
+  ],
+  'kb-mentoring-pag1500': [
+    {
+      id: 'kb-seed-att-mentoring-pdf',
+      articleId: 'kb-mentoring-pag1500',
+      fileName: 'Mentoring.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 2222315,
+      staticPath: 'kb_files/Mentoring.pdf',
+      assetPath: 'assets/kb_files/Mentoring.pdf',
+      isBuiltIn: true,
+      uploadedByName: 'Preston Drive KB',
+      createdAt: '2026-02-10T14:00:00Z'
+    }
+  ],
+  'kb-2027-lincoln-nautilus': [
+    {
+      id: 'kb-seed-att-nautilus-guide',
+      articleId: 'kb-2027-lincoln-nautilus',
+      fileName: '2027 Lincoln Nautilus Product Information Guide.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 2423162,
+      staticPath: 'kb_files/2027-Lincoln-Nautilus-Product-Information-Guide.pdf',
+      assetPath: 'assets/kb_files/2027-Lincoln-Nautilus-Product-Information-Guide.pdf',
+      isBuiltIn: true,
+      uploadedByName: 'Preston Drive KB',
+      createdAt: '2026-04-02T14:00:00Z'
+    },
+    {
+      id: 'kb-seed-att-dx-locate-csv',
+      articleId: 'kb-2027-lincoln-nautilus',
+      fileName: 'DX Vehicle Locate Sheet Template.csv',
+      mimeType: 'text/csv',
+      sizeBytes: 175,
+      staticPath: 'kb_files/DX-Vehicle-Locate-Sheet-Template.csv',
+      assetPath: 'assets/kb_files/DX-Vehicle-Locate-Sheet-Template.csv',
+      textExcerpt: 'Guest Name,Year,Make,Model,Exterior Color,Interior Color,Trim,Notes',
+      isBuiltIn: true,
+      uploadedByName: 'Preston Drive KB',
+      createdAt: '2026-04-02T14:00:00Z'
+    }
+  ]
+};
+
+const BUILT_IN_KB_ATTACHMENTS_INDEX = new Map();
+for (const list of Object.values(BUILT_IN_KB_FILES_BY_ARTICLE_ID)) {
+  for (const item of list) {
+    const hydrated = {
+      ...item,
+      sizeLabel: formatFileSizeLabel(item.sizeBytes),
+      uploadedDateLabel: formatKbDateLabel(item.createdAt)
+    };
+    BUILT_IN_KB_ATTACHMENTS_INDEX.set(hydrated.id, hydrated);
+  }
+}
+
+export function getBuiltInKbAttachmentById(attId) {
+  return BUILT_IN_KB_ATTACHMENTS_INDEX.get(String(attId || '')) || null;
+}
+
+export function getBuiltInKbAttachmentsForArticle(articleId) {
+  const list = BUILT_IN_KB_FILES_BY_ARTICLE_ID[String(articleId || '')] || [];
+  return list.map((item) => BUILT_IN_KB_ATTACHMENTS_INDEX.get(item.id) || item);
+}
+
+export const KNOWLEDGE_BASE_ARTICLES = RAW_KNOWLEDGE_BASE_ARTICLES.map((art) => {
+  const seedAtts = getBuiltInKbAttachmentsForArticle(art.id);
+  return {
+    ...art,
+    attachments: seedAtts,
+    attachmentCount: seedAtts.length,
+    uploadedDateLabel: formatKbDateLabel(art)
+  };
+});
 
 function enrichArticleAttachments(article, attachmentsByArticleId = null) {
   const extra = attachmentsByArticleId instanceof Map ? (attachmentsByArticleId.get(article.id) || []) : [];
   const existing = Array.isArray(article.attachments) ? article.attachments : [];
+  const seedAtts = getBuiltInKbAttachmentsForArticle(article.id);
   const byId = new Map();
-  for (const att of [...extra, ...existing]) {
+  for (const att of [...extra, ...existing, ...seedAtts]) {
     if (att && att.id && !byId.has(att.id)) {
       byId.set(att.id, att);
     }
   }
-  const attachments = [...byId.values()].sort((a, b) =>
-    String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
-  );
+  const attachments = [...byId.values()].sort((a, b) => {
+    const aBuilt = a.isBuiltIn ? 1 : 0;
+    const bBuilt = b.isBuiltIn ? 1 : 0;
+    if (aBuilt !== bBuilt) return aBuilt - bBuilt;
+    return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+  });
   let updatedAt = resolveKbDateIso(article);
-  if (attachments.length > 0 && attachments[0].createdAt) {
+  for (const att of attachments) {
+    if (!att.createdAt) continue;
     const artMs = new Date(updatedAt).getTime() || 0;
-    const attMs = new Date(attachments[0].createdAt).getTime() || 0;
+    const attMs = new Date(att.createdAt).getTime() || 0;
     if (attMs > artMs) {
-      updatedAt = attachments[0].createdAt;
+      updatedAt = att.createdAt;
     }
   }
   return {

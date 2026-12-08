@@ -975,6 +975,32 @@ function dataUrlToBlob(dataUrl, fallbackMime = 'application/octet-stream') {
   return new Blob([bytes], { type: mime });
 }
 
+function findKnownAttachmentMeta(attId) {
+  const allRecords = [
+    ...(state.articles || []),
+    ...(state.myPendingKbSubmissions || []),
+    ...(state.managerHub?.pendingKbApprovals || []),
+    ...(state.adminOverview?.adminAlerts?.pendingKbSubmissions || [])
+  ];
+  for (const rec of allRecords) {
+    const match = (rec?.attachments || []).find((a) => a && a.id === attId);
+    if (match) return match;
+  }
+  return null;
+}
+
+function triggerBrowserBlobDownload(blob, fileName = 'attachment') {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName || 'attachment';
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
 async function fetchFullKbAttachment(attId) {
   const res = await api(`/api/kb/attachments/${encodeURIComponent(attId)}?format=json`);
   if (!res?.attachment?.dataUrl) {
@@ -983,69 +1009,157 @@ async function fetchFullKbAttachment(attId) {
   return res.attachment;
 }
 
+async function resolveAttachmentDownloadPayload(attId, fallbackFileName = 'attachment') {
+  const knownMeta = findKnownAttachmentMeta(attId);
+  if (knownMeta?.staticPath) {
+    const resp = await fetch(`./${knownMeta.staticPath}`);
+    if (resp.ok) {
+      const rawBlob = await resp.blob();
+      const typedBlob = knownMeta.mimeType
+        ? new Blob([rawBlob], { type: knownMeta.mimeType })
+        : rawBlob;
+      return {
+        meta: knownMeta,
+        blob: typedBlob,
+        fileName: knownMeta.fileName || fallbackFileName
+      };
+    }
+  }
+  const full = await fetchFullKbAttachment(attId);
+  const blob = dataUrlToBlob(full.dataUrl, full.mimeType);
+  return {
+    meta: full,
+    blob,
+    fileName: full.fileName || fallbackFileName
+  };
+}
+
 async function downloadKbAttachment(attId, fallbackFileName = 'attachment') {
   try {
-    const full = await fetchFullKbAttachment(attId);
-    const blob = dataUrlToBlob(full.dataUrl, full.mimeType);
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = full.fileName || fallbackFileName;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 15000);
+    const { blob, fileName } = await resolveAttachmentDownloadPayload(attId, fallbackFileName);
+    triggerBrowserBlobDownload(blob, fileName);
+    showToast(`⬇ Downloading "${fileName}"...`);
   } catch (err) {
     showToast(err.message);
   }
 }
 
+async function downloadAllKbAttachments(articleId) {
+  const art = findAnyKnownKbRecord(articleId);
+  const list = Array.isArray(art?.attachments) ? art.attachments : [];
+  if (list.length === 0) {
+    showToast('No files are currently associated with this record.');
+    return;
+  }
+  showToast(`⬇ Downloading ${list.length} associated file${list.length === 1 ? '' : 's'}...`);
+  for (let i = 0; i < list.length; i++) {
+    const att = list[i];
+    try {
+      const { blob, fileName } = await resolveAttachmentDownloadPayload(att.id, att.fileName);
+      triggerBrowserBlobDownload(blob, fileName);
+    } catch (err) {
+      showToast(err.message);
+    }
+    if (i + 1 < list.length) {
+      await new Promise((r) => setTimeout(r, 240));
+    }
+  }
+}
+
+function downloadKbGuideSummaryFile(articleId) {
+  const art = findAnyKnownKbRecord(articleId);
+  if (!art) return;
+  const slug = String(art.title || art.id || 'knowledge-guide')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60) || 'knowledge-guide';
+  const atts = Array.isArray(art.attachments) ? art.attachments : [];
+  const docLines = [
+    `# ${art.title}`,
+    `Categories: ${getArticleCategories(art).join(' • ')}`,
+    `Uploaded / Updated: ${getArticleDateLabel(art)}`,
+    `Source: ${art.source || 'Preston Automotive Group Knowledge Base'}`,
+    '',
+    '## Quick Direct Answer',
+    art.directAnswer || '',
+    '',
+    '## Full Step-by-Step Guide',
+    art.content || art.directAnswer || '',
+    ...(atts.length > 0
+      ? [
+          '',
+          `## Associated Files (${atts.length})`,
+          ...atts.map((a) => `- ${a.fileName} (${a.sizeLabel || formatBytesLabel(a.sizeBytes)})`)
+        ]
+      : [])
+  ];
+  const blob = new Blob([docLines.join('\n')], { type: 'text/markdown;charset=utf-8' });
+  triggerBrowserBlobDownload(blob, `${slug}.md`);
+  showToast(`⬇ Downloaded "${slug}.md"`);
+}
+
 async function openKbAttachmentViewer(attId) {
   try {
-    const full = await fetchFullKbAttachment(attId);
-    const mime = String(full.mimeType || '').toLowerCase();
-    const lowerName = String(full.fileName || '').toLowerCase();
-    const blob = dataUrlToBlob(full.dataUrl, full.mimeType);
+    const { meta: full, blob, fileName } = await resolveAttachmentDownloadPayload(attId);
+    const mime = String(full.mimeType || blob.type || '').toLowerCase();
+    const lowerName = String(fileName || '').toLowerCase();
     const blobUrl = URL.createObjectURL(blob);
+
+    let textContent = full.textExcerpt || '';
+    if (!textContent && (mime.startsWith('text/') || /\.(csv|txt|md|json)$/i.test(lowerName))) {
+      try {
+        textContent = (await blob.text()).slice(0, 8000);
+      } catch {
+        textContent = '';
+      }
+    }
 
     let previewHtml = '';
     if (mime.startsWith('image/') || /\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(lowerName)) {
       previewHtml = `
         <div style="text-align:center; background:var(--bg-surface-subtle); padding:0.75rem; border-radius:10px; border:1px solid var(--border-subtle);">
-          <img src="${escapeHtml(blobUrl)}" alt="${escapeHtml(full.fileName)}" style="max-width:100%; max-height:62vh; border-radius:6px; object-fit:contain;" />
+          <img src="${escapeHtml(blobUrl)}" alt="${escapeHtml(fileName)}" style="max-width:100%; max-height:62vh; border-radius:6px; object-fit:contain;" />
         </div>
       `;
     } else if (mime.includes('pdf') || /\.pdf$/i.test(lowerName)) {
       previewHtml = `
-        <iframe src="${escapeHtml(blobUrl)}" title="${escapeHtml(full.fileName)}" style="width:100%; height:64vh; border:1px solid var(--border-subtle); border-radius:8px;"></iframe>
+        <iframe src="${escapeHtml(blobUrl)}" title="${escapeHtml(fileName)}" style="width:100%; height:64vh; border:1px solid var(--border-subtle); border-radius:8px;"></iframe>
       `;
-    } else if (full.textExcerpt) {
+    } else if (textContent) {
       previewHtml = `
-        <pre style="white-space:pre-wrap; max-height:55vh; overflow:auto; padding:0.9rem; background:var(--bg-surface-subtle); border:1px solid var(--border-subtle); border-radius:8px; font-size:0.83rem;">${escapeHtml(full.textExcerpt)}</pre>
+        <pre style="white-space:pre-wrap; max-height:55vh; overflow:auto; padding:0.9rem; background:var(--bg-surface-subtle); border:1px solid var(--border-subtle); border-radius:8px; font-size:0.83rem;">${escapeHtml(textContent)}</pre>
       `;
     } else {
       previewHtml = `
         <div style="padding:1.25rem; text-align:center; background:var(--bg-surface-subtle); border:1px solid var(--border-subtle); border-radius:8px;">
-          <div style="font-size:2rem; margin-bottom:0.4rem;">${getAttachmentIcon(full.fileName, full.mimeType)}</div>
-          <strong>${escapeHtml(full.fileName)}</strong> (${escapeHtml(full.sizeLabel || formatBytesLabel(full.sizeBytes))})
-          <p style="font-size:0.84rem; color:var(--text-secondary); margin-top:0.35rem;">Click <strong>Download File</strong> below to open this document on your device.</p>
+          <div style="font-size:2rem; margin-bottom:0.4rem;">${getAttachmentIcon(fileName, mime)}</div>
+          <strong>${escapeHtml(fileName)}</strong> (${escapeHtml(full.sizeLabel || formatBytesLabel(full.sizeBytes || blob.size))})
+          <p style="font-size:0.84rem; color:var(--text-secondary); margin-top:0.35rem;">Click <strong>⬇ Download File</strong> above to save and open this file on your device.</p>
         </div>
       `;
     }
 
-    openModal(`Attached File: ${full.fileName}`, `
+    openModal(`Associated File: ${fileName}`, `
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem; margin-bottom:0.85rem;">
         <div style="font-size:0.83rem; color:var(--text-secondary);">
-          <span class="badge badge-neutral">${escapeHtml(full.sizeLabel || formatBytesLabel(full.sizeBytes))}</span>
-          <span style="margin-left:0.35rem;">Uploaded by <strong>${escapeHtml(full.uploadedByName || 'Team Member')}</strong> • ${escapeHtml(full.uploadedDateLabel || '')}</span>
+          <span class="badge badge-neutral">${escapeHtml(full.sizeLabel || formatBytesLabel(full.sizeBytes || blob.size))}</span>
+          <span style="margin-left:0.35rem;">Source: <strong>${escapeHtml(full.uploadedByName || 'Preston Knowledge Base')}</strong>${full.uploadedDateLabel ? ` • ${escapeHtml(full.uploadedDateLabel)}` : ''}</span>
         </div>
-        <div style="display:flex; gap:0.45rem;">
+        <div style="display:flex; gap:0.45rem; flex-wrap:wrap;">
           <a href="${escapeHtml(blobUrl)}" target="_blank" rel="noopener" class="btn btn-secondary btn-sm" style="text-decoration:none;">Open in New Tab</a>
-          <a href="${escapeHtml(blobUrl)}" download="${escapeHtml(full.fileName)}" class="btn btn-primary btn-sm" style="text-decoration:none;">⬇ Download File</a>
+          <button type="button" id="btn-modal-direct-download-att" class="btn btn-primary btn-sm">⬇ Download File</button>
         </div>
       </div>
       ${previewHtml}
     `);
+    const dlBtn = document.getElementById('btn-modal-direct-download-att');
+    if (dlBtn) {
+      dlBtn.onclick = () => {
+        triggerBrowserBlobDownload(blob, fileName);
+        showToast(`⬇ Downloading "${fileName}"...`);
+      };
+    }
   } catch (err) {
     showToast(err.message);
   }
@@ -1056,22 +1170,40 @@ function renderAttachmentListHtml(attachments = [], articleId = '', { compact = 
   if (list.length === 0) return '';
   if (compact) {
     return `
-      <div style="margin-top:0.6rem; display:flex; flex-wrap:wrap; gap:0.4rem; align-items:center;">
+      <div style="margin-top:0.65rem; display:flex; flex-wrap:wrap; gap:0.45rem; align-items:center;">
         <span style="font-size:0.76rem; font-weight:700; color:var(--brand-cobalt);">📎 Files (${list.length}):</span>
         ${list.map((att) => `
-          <button type="button" class="prompt-chip btn-preview-kb-att" data-att-id="${escapeHtml(att.id)}" title="Preview or download ${escapeHtml(att.fileName)}" style="font-size:0.76rem; padding:0.2rem 0.55rem;">
-            ${getAttachmentIcon(att.fileName, att.mimeType)} ${escapeHtml(att.fileName)} (${escapeHtml(att.sizeLabel || formatBytesLabel(att.sizeBytes))})
-          </button>
+          <span style="display:inline-flex; align-items:center; background:hsl(214, 95%, 97%); border:1px solid hsl(214, 65%, 82%); border-radius:999px; overflow:hidden; max-width:100%;">
+            <button type="button" class="btn-preview-kb-att" data-att-id="${escapeHtml(att.id)}" title="Preview ${escapeHtml(att.fileName)}" style="border:none; background:transparent; cursor:pointer; font-size:0.76rem; font-weight:600; color:var(--text-primary); padding:0.22rem 0.55rem; display:inline-flex; align-items:center; gap:0.3rem; max-width:260px;">
+              <span>${getAttachmentIcon(att.fileName, att.mimeType)}</span>
+              <span style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(att.fileName)}</span>
+              <span style="color:var(--text-muted); font-weight:500; white-space:nowrap;">(${escapeHtml(att.sizeLabel || formatBytesLabel(att.sizeBytes))})</span>
+            </button>
+            <button type="button" class="btn-download-kb-att" data-att-id="${escapeHtml(att.id)}" data-file-name="${escapeHtml(att.fileName)}" title="Download ${escapeHtml(att.fileName)}" style="border:none; border-left:1px solid hsl(214, 65%, 82%); background:hsl(214, 88%, 92%); color:var(--brand-cobalt); cursor:pointer; font-size:0.74rem; font-weight:700; padding:0.22rem 0.58rem; white-space:nowrap;">
+              ⬇ Download
+            </button>
+          </span>
         `).join('')}
+        ${articleId && list.length > 1 ? `
+          <button type="button" class="btn btn-secondary btn-sm btn-download-all-kb-att" data-art-id="${escapeHtml(articleId)}" style="font-size:0.74rem; padding:0.18rem 0.55rem;">
+            ⬇ Download All (${list.length})
+          </button>
+        ` : ''}
       </div>
     `;
   }
 
   const canDeleteFn = (att) =>
+    !att.isBuiltIn &&
     Boolean(state.user && (state.user.roleType === 'admin' || (att.uploadedByUserId && att.uploadedByUserId === state.user.id)));
 
   return `
     <div style="display:flex; flex-direction:column; gap:0.45rem; margin-top:0.55rem;">
+      ${articleId && list.length > 1 ? `
+        <div style="display:flex; justify-content:flex-end;">
+          <button type="button" class="btn btn-secondary btn-sm btn-download-all-kb-att" data-art-id="${escapeHtml(articleId)}">⬇ Download All Files (${list.length})</button>
+        </div>
+      ` : ''}
       ${list.map((att) => `
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem; padding:0.55rem 0.8rem; background:#ffffff; border:1px solid var(--border-subtle); border-radius:8px; font-size:0.83rem;">
           <div style="display:flex; align-items:center; gap:0.5rem; min-width:0;">
@@ -1079,13 +1211,13 @@ function renderAttachmentListHtml(attachments = [], articleId = '', { compact = 
             <div>
               <strong style="word-break:break-all;">${escapeHtml(att.fileName)}</strong>
               <div style="font-size:0.76rem; color:var(--text-muted);">
-                ${escapeHtml(att.sizeLabel || formatBytesLabel(att.sizeBytes))} • Added by ${escapeHtml(att.uploadedByName || 'Team Member')} • ${escapeHtml(att.uploadedDateLabel || '')}
+                ${escapeHtml(att.sizeLabel || formatBytesLabel(att.sizeBytes))} • ${att.isBuiltIn ? `Official Source (${escapeHtml(att.uploadedByName || 'Preston Drive KB')})` : `Added by ${escapeHtml(att.uploadedByName || 'Team Member')}`} • ${escapeHtml(att.uploadedDateLabel || '')}
               </div>
             </div>
           </div>
           <div style="display:flex; gap:0.4rem; align-items:center;">
             <button type="button" class="btn btn-secondary btn-sm btn-preview-kb-att" data-att-id="${escapeHtml(att.id)}">Preview</button>
-            <button type="button" class="btn btn-secondary btn-sm btn-download-kb-att" data-att-id="${escapeHtml(att.id)}" data-file-name="${escapeHtml(att.fileName)}">⬇ Download</button>
+            <button type="button" class="btn btn-primary btn-sm btn-download-kb-att" data-att-id="${escapeHtml(att.id)}" data-file-name="${escapeHtml(att.fileName)}">⬇ Download</button>
             ${articleId && canDeleteFn(att) ? `
               <button type="button" class="btn btn-danger-outline btn-sm btn-delete-kb-att" data-art-id="${escapeHtml(articleId)}" data-att-id="${escapeHtml(att.id)}" title="Remove attached file">✕</button>
             ` : ''}
@@ -1108,6 +1240,18 @@ function wireAttachmentActions(container, onChanged = null) {
     btn.onclick = (e) => {
       e.stopPropagation();
       downloadKbAttachment(btn.dataset.attId, btn.dataset.fileName);
+    };
+  });
+  container.querySelectorAll('.btn-download-all-kb-att').forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      downloadAllKbAttachments(btn.dataset.artId);
+    };
+  });
+  container.querySelectorAll('.btn-download-kb-guide-md').forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      downloadKbGuideSummaryFile(btn.dataset.artId);
     };
   });
   container.querySelectorAll('.btn-delete-kb-att').forEach((btn) => {
@@ -1791,6 +1935,7 @@ function renderAskView(stage) {
           <span style="font-size:0.8rem; color:var(--text-muted);">Source: ${escapeHtml(art.source)}</span>
         </div>
         <div style="display:flex; gap:0.45rem; flex-wrap:wrap;">
+          <button type="button" class="btn btn-secondary btn-sm btn-download-kb-guide-md" data-art-id="${escapeHtml(art.id)}">⬇ Download Guide (.md)</button>
           <button type="button" id="btn-modal-attach-files" class="btn btn-secondary btn-sm">📎 Add Files</button>
           <button type="button" id="btn-modal-suggest-edit" class="btn btn-secondary btn-sm">✎ Suggest Edit to This Guide</button>
         </div>
@@ -1802,11 +1947,11 @@ function renderAskView(stage) {
 
       <div style="margin-top:1.15rem; padding-top:0.95rem; border-top:1px solid var(--border-subtle);">
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
-          <strong style="font-size:0.92rem;">📎 Attached Files &amp; Reference Documents (${atts.length})</strong>
+          <strong style="font-size:0.92rem;">📎 Associated &amp; Attached Files (${atts.length})</strong>
           <button type="button" id="btn-modal-attach-files-bottom" class="btn btn-primary btn-sm">+ Add Files to This Record</button>
         </div>
         ${atts.length === 0
-          ? `<p style="font-size:0.83rem; color:var(--text-muted); margin:0.4rem 0 0 0;">No files attached yet. Click <strong>+ Add Files to This Record</strong> to upload PDFs, images, spreadsheets, or SOP documents.</p>`
+          ? `<p style="font-size:0.83rem; color:var(--text-muted); margin:0.4rem 0 0 0;">No separate files attached yet — click <strong>⬇ Download Guide (.md)</strong> above to download this record, or click <strong>+ Add Files to This Record</strong> to upload PDFs, images, spreadsheets, or SOP documents.</p>`
           : renderAttachmentListHtml(atts, art.id, { compact: false })}
       </div>
     `);
@@ -1898,6 +2043,8 @@ function renderCultureView(stage) {
     `;
   } else if (state.cultureSubTab === 'handbook') {
     const favHb = handbook && isFavorited('handbook', handbook.id);
+    const hbAtts = handbook?.attachments || [];
+    const mentAtts = mentoring?.attachments || [];
     bodyHtml = `
       <article class="surface-card">
         <div class="card-header-row">
@@ -1908,23 +2055,44 @@ function renderCultureView(stage) {
             </div>
             <h2>${escapeHtml(handbook?.title || 'Preston Employee Handbook')}</h2>
           </div>
-          ${handbook ? `<button type="button" id="btn-fav-handbook" class="fav-star-btn ${favHb ? 'favorited' : ''}">${favHb ? '★ Favorited' : '☆ Favorite Handbook'}</button>` : ''}
+          <div style="display:flex; gap:0.45rem; flex-wrap:wrap; align-items:center;">
+            ${handbook ? `<button type="button" class="btn btn-secondary btn-sm btn-culture-attach-files" data-id="${escapeHtml(handbook.id)}">📎 Add Files</button>` : ''}
+            ${handbook ? `<button type="button" id="btn-fav-handbook" class="fav-star-btn ${favHb ? 'favorited' : ''}">${favHb ? '★ Favorited' : '☆ Favorite Handbook'}</button>` : ''}
+          </div>
         </div>
         <div class="formatted-md">${formatSimpleMarkdown(handbook?.content || '')}</div>
+        ${hbAtts.length > 0 ? `
+          <div style="margin-top:1rem; padding-top:0.85rem; border-top:1px solid var(--border-subtle);">
+            <strong style="font-size:0.86rem;">📎 Associated Handbook &amp; Lot Reference Files (${hbAtts.length}):</strong>
+            ${renderAttachmentListHtml(hbAtts, handbook.id, { compact: false })}
+          </div>
+        ` : ''}
       </article>
       ${mentoring ? `
         <article class="surface-card">
-          <div class="badge-row" style="margin-bottom:0.35rem;">
-            <span class="section-eyebrow" style="margin:0;">Mentorship &amp; Community</span>
-            <span class="badge badge-info">Updated ${escapeHtml(getArticleDateLabel(mentoring))}</span>
+          <div class="card-header-row">
+            <div>
+              <div class="badge-row" style="margin-bottom:0.35rem;">
+                <span class="section-eyebrow" style="margin:0;">Mentorship &amp; Community</span>
+                <span class="badge badge-info">Updated ${escapeHtml(getArticleDateLabel(mentoring))}</span>
+              </div>
+              <h2>${escapeHtml(mentoring.title)}</h2>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm btn-culture-attach-files" data-id="${escapeHtml(mentoring.id)}">📎 Add Files</button>
           </div>
-          <h2>${escapeHtml(mentoring.title)}</h2>
           <div class="formatted-md">${formatSimpleMarkdown(mentoring.content)}</div>
+          ${mentAtts.length > 0 ? `
+            <div style="margin-top:1rem; padding-top:0.85rem; border-top:1px solid var(--border-subtle);">
+              <strong style="font-size:0.86rem;">📎 Associated Mentoring Files (${mentAtts.length}):</strong>
+              ${renderAttachmentListHtml(mentAtts, mentoring.id, { compact: false })}
+            </div>
+          ` : ''}
         </article>
       ` : ''}
     `;
   } else if (state.cultureSubTab === 'conduct') {
     const favConduct = conduct && isFavorited('handbook', conduct.id);
+    const condAtts = conduct?.attachments || [];
     bodyHtml = `
       <article class="surface-card">
         <div class="card-header-row">
@@ -1935,9 +2103,18 @@ function renderCultureView(stage) {
             </div>
             <h2>${escapeHtml(conduct?.title || 'Code of Conduct')}</h2>
           </div>
-          ${conduct ? `<button type="button" id="btn-fav-conduct" class="fav-star-btn ${favConduct ? 'favorited' : ''}">${favConduct ? '★ Favorited' : '☆ Favorite Policy'}</button>` : ''}
+          <div style="display:flex; gap:0.45rem; flex-wrap:wrap; align-items:center;">
+            ${conduct ? `<button type="button" class="btn btn-secondary btn-sm btn-culture-attach-files" data-id="${escapeHtml(conduct.id)}">📎 Add Files</button>` : ''}
+            ${conduct ? `<button type="button" id="btn-fav-conduct" class="fav-star-btn ${favConduct ? 'favorited' : ''}">${favConduct ? '★ Favorited' : '☆ Favorite Policy'}</button>` : ''}
+          </div>
         </div>
         <div class="formatted-md">${formatSimpleMarkdown(conduct?.content || '')}</div>
+        ${condAtts.length > 0 ? `
+          <div style="margin-top:1rem; padding-top:0.85rem; border-top:1px solid var(--border-subtle);">
+            <strong style="font-size:0.86rem;">📎 Associated Code of Conduct Files (${condAtts.length}):</strong>
+            ${renderAttachmentListHtml(condAtts, conduct.id, { compact: false })}
+          </div>
+        ` : ''}
       </article>
     `;
   } else {
@@ -1995,6 +2172,11 @@ function renderCultureView(stage) {
     </div>
     ${bodyHtml}
   `;
+
+  wireAttachmentActions(stage, () => renderCultureView(stage));
+  stage.querySelectorAll('.btn-culture-attach-files').forEach((btn) => {
+    btn.onclick = () => openAttachFilesModal(btn.dataset.id, { onComplete: () => renderCultureView(stage) });
+  });
 
   stage.querySelectorAll('.c-tab').forEach((btn) => {
     btn.onclick = () => {
@@ -2409,7 +2591,13 @@ function renderFavoritesView(stage) {
       <div class="grid-2">
         ${filtered.map((f) => {
           const showFavDate = f.itemType === 'qa' || f.itemType === 'kb_article' || f.itemType === 'handbook';
-          const favDateLabel = showFavDate ? getArticleDateLabel(f.payload || f) : '';
+          const linkedArtId =
+            f.itemType === 'kb_article' || f.itemType === 'handbook'
+              ? f.itemId
+              : (f.payload?.primaryArticle?.id || '');
+          const liveArt = linkedArtId ? state.articles.find((a) => a.id === linkedArtId) : null;
+          const favDateLabel = showFavDate ? getArticleDateLabel(liveArt || f.payload || f) : '';
+          const favAtts = liveArt?.attachments || f.payload?.attachments || [];
           return `
           <article class="surface-card" style="margin-bottom:0;">
             <div class="card-header-row">
@@ -2423,7 +2611,8 @@ function renderFavoritesView(stage) {
             <div class="formatted-md" style="font-size:0.88rem; color:var(--text-secondary);">
               ${formatSimpleMarkdown(f.summary || '')}
             </div>
-            ${f.payload?.content ? `
+            ${favAtts.length > 0 ? renderAttachmentListHtml(favAtts, linkedArtId, { compact: true }) : ''}
+            ${(liveArt?.content || f.payload?.content) ? `
               <button type="button" class="btn btn-secondary btn-sm btn-expand-fav" data-fav-id="${escapeHtml(f.id)}" style="margin-top:0.65rem;">View Full Details</button>
             ` : ''}
           </article>
@@ -2432,6 +2621,8 @@ function renderFavoritesView(stage) {
       </div>
     `}
   `;
+
+  wireAttachmentActions(stage, () => renderFavoritesView(stage));
 
   stage.querySelectorAll('.fav-tab').forEach((btn) => {
     btn.onclick = () => {

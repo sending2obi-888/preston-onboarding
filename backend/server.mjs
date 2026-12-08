@@ -11,6 +11,7 @@ import {
   KB_CATEGORIES,
   normalizeKbCategories,
   KNOWLEDGE_BASE_ARTICLES,
+  getBuiltInKbAttachmentById,
   SALES_TRAINING_MODULES,
   CAREER_PATHS,
   parseAndAnswerQuestion
@@ -37,11 +38,18 @@ const MIME_TYPES = {
   '.js': 'application/javascript; charset=utf-8',
   '.mjs': 'application/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.pdf': 'application/pdf',
+  '.csv': 'text/csv; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
+  '.md': 'text/markdown; charset=utf-8',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
   '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   '.woff2': 'font/woff2',
   '.ttf': 'font/ttf',
   '.otf': 'font/otf',
@@ -579,17 +587,35 @@ export const server = http.createServer(async (req, res) => {
 
     if (pathname.startsWith('/api/kb/attachments/') && req.method === 'GET') {
       const attId = decodeURIComponent(pathname.slice('/api/kb/attachments/'.length));
-      const att = db.getKbAttachmentById(attId, { includeDataUrl: true });
+      let att = db.getKbAttachmentById(attId, { includeDataUrl: true });
+      let buf = null;
+
+      if (!att) {
+        const builtIn = getBuiltInKbAttachmentById(attId);
+        if (builtIn && builtIn.staticPath) {
+          const fullFilePath = path.resolve(WEB_APP_DIR, builtIn.staticPath);
+          if (fullFilePath.startsWith(WEB_APP_DIR) && fs.existsSync(fullFilePath)) {
+            buf = fs.readFileSync(fullFilePath);
+            att = {
+              ...builtIn,
+              dataUrl: `data:${builtIn.mimeType || 'application/octet-stream'};base64,${buf.toString('base64')}`
+            };
+          }
+        }
+      }
+
       if (!att) {
         return sendJson(res, 404, { error: 'Knowledge Base attachment not found.' });
       }
       if (url.searchParams.get('format') === 'json') {
         return sendJson(res, 200, { ok: true, attachment: att });
       }
-      const rawData = String(att.dataUrl || '');
-      const commaIdx = rawData.indexOf(',');
-      const b64Part = commaIdx >= 0 ? rawData.slice(commaIdx + 1) : rawData;
-      const buf = Buffer.from(b64Part, 'base64');
+      if (!buf) {
+        const rawData = String(att.dataUrl || '');
+        const commaIdx = rawData.indexOf(',');
+        const b64Part = commaIdx >= 0 ? rawData.slice(commaIdx + 1) : rawData;
+        buf = Buffer.from(b64Part, 'base64');
+      }
       const safeName = String(att.fileName || 'attachment').replace(/["\r\n]/g, '_');
       const dispType = url.searchParams.get('download') === '1' ? 'attachment' : 'inline';
       res.writeHead(200, {

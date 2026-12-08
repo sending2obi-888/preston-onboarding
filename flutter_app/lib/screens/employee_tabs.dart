@@ -1046,6 +1046,55 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
     );
   }
 
+  Future<void> _downloadSingleAttachment(
+    BuildContext context,
+    Map<String, dynamic> att,
+  ) async {
+    final fName = (att['fileName'] ?? 'file').toString();
+    try {
+      final saved = await _svc.saveAttachmentToDevice(att);
+      if (saved && context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Downloaded "$fName" to device!')),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.toString())),
+        );
+      }
+    }
+  }
+
+  Future<void> _downloadAllAttachments(
+    BuildContext context,
+    List<Map<String, dynamic>> attachments,
+  ) async {
+    int count = 0;
+    for (final att in attachments) {
+      try {
+        final saved = await _svc.saveAttachmentToDevice(att);
+        if (saved) count++;
+      } catch (e) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(e.toString())),
+          );
+        }
+        break;
+      }
+    }
+    if (count > 0 && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+              'Downloaded $count associated file${count == 1 ? '' : 's'} to device!'),
+        ),
+      );
+    }
+  }
+
   Widget _buildAttachmentChips(
     BuildContext context,
     List<Map<String, dynamic>> attachments, {
@@ -1055,27 +1104,113 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
     return Wrap(
       spacing: 6,
       runSpacing: 6,
-      children: attachments.map((att) {
-        final fName = (att['fileName'] ?? 'file').toString();
-        final sizeLbl = (att['sizeLabel'] ?? '').toString();
-        return ActionChip(
-          avatar: Icon(
-            iconForMime((att['mimeType'] ?? '').toString(), fName),
-            size: 15,
-            color: const Color(0xFF1363C6),
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        ...attachments.map((att) {
+          final fName = (att['fileName'] ?? 'file').toString();
+          final sizeLbl = (att['sizeLabel'] ?? '').toString();
+          return Container(
+            decoration: BoxDecoration(
+              color: const Color(0xFFF0F7FF),
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: const Color(0xFFBFDBFE)),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                InkWell(
+                  borderRadius: const BorderRadius.horizontal(
+                    left: Radius.circular(999),
+                  ),
+                  onTap: () => _showAttachmentPreviewDialog(
+                    context,
+                    att,
+                    articleId: articleId ?? (att['articleId'] ?? '').toString(),
+                  ),
+                  child: Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          iconForMime((att['mimeType'] ?? '').toString(), fName),
+                          size: 15,
+                          color: const Color(0xFF1363C6),
+                        ),
+                        const SizedBox(width: 5),
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 195),
+                          child: Text(
+                            sizeLbl.isNotEmpty ? '$fName ($sizeLbl)' : fName,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                Container(
+                  width: 1,
+                  height: 22,
+                  color: const Color(0xFFBFDBFE),
+                ),
+                InkWell(
+                  borderRadius: const BorderRadius.horizontal(
+                    right: Radius.circular(999),
+                  ),
+                  onTap: () => _downloadSingleAttachment(context, att),
+                  child: const Padding(
+                    padding:
+                        EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.download_rounded,
+                          size: 14,
+                          color: Color(0xFF1363C6),
+                        ),
+                        SizedBox(width: 3),
+                        Text(
+                          'Download',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w800,
+                            color: Color(0xFF1363C6),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        }),
+        if (attachments.length > 1)
+          ActionChip(
+            avatar: const Icon(
+              Icons.download_for_offline_outlined,
+              size: 16,
+              color: Color(0xFF166534),
+            ),
+            backgroundColor: const Color(0xFFDCFCE7),
+            label: Text(
+              'Download All (${attachments.length})',
+              style: const TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w700,
+                color: Color(0xFF166534),
+              ),
+            ),
+            onPressed: () => _downloadAllAttachments(context, attachments),
           ),
-          backgroundColor: const Color(0xFFF0F7FF),
-          label: Text(
-            sizeLbl.isNotEmpty ? '$fName ($sizeLbl)' : fName,
-            style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
-          ),
-          onPressed: () => _showAttachmentPreviewDialog(
-            context,
-            att,
-            articleId: articleId ?? (att['articleId'] ?? '').toString(),
-          ),
-        );
-      }).toList(),
+      ],
     );
   }
 
@@ -1094,7 +1229,8 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
           final mime =
               (att['mimeType'] ?? 'application/octet-stream').toString();
           final sizeLbl = (att['sizeLabel'] ?? '').toString();
-          final uploader = (att['uploadedByName'] ?? 'Team Member').toString();
+          final uploader =
+              (att['uploadedByName'] ?? 'Preston Knowledge Base').toString();
           final uploadedDate = OnboardingService.formatKbDate(att);
           final dataUrl = (att['dataUrl'] ?? '').toString();
           final excerpt = (att['textExcerpt'] ?? '').toString();
@@ -1123,7 +1259,8 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
             } catch (_) {}
           }
 
-          final canDelete = (articleId ?? '').isNotEmpty &&
+          final canDelete = att['isBuiltIn'] != true &&
+              (articleId ?? '').isNotEmpty &&
               (att['id'] ?? '').toString().isNotEmpty &&
               (_svc.currentUser?['roleType'] == 'admin' ||
                   ((_svc.currentUser?['id'] ?? '').toString().isNotEmpty &&
@@ -1147,7 +1284,7 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                         border: Border.all(color: const Color(0xFFD8E1EC)),
                       ),
                       child: Text(
-                        'Type: $mime${sizeLbl.isNotEmpty ? ' • Size: $sizeLbl' : ''}\nUploaded: $uploadedDate by $uploader',
+                        'Type: $mime${sizeLbl.isNotEmpty ? ' • Size: $sizeLbl' : ''}\nSource: $uploader • $uploadedDate',
                         style: const TextStyle(fontSize: 12, height: 1.45),
                       ),
                     ),
@@ -1196,7 +1333,7 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                                 size: 42, color: const Color(0xFF1363C6)),
                             const SizedBox(height: 8),
                             Text(
-                              'Ready to save "$fName" to your device.',
+                              'Ready to download "$fName" to your device.',
                               textAlign: TextAlign.center,
                               style:
                                   const TextStyle(fontWeight: FontWeight.w600),
@@ -1238,29 +1375,13 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                   icon: const Icon(Icons.delete_outline, size: 17),
                   label: const Text('Remove'),
                 ),
-              FilledButton.tonalIcon(
+              FilledButton.icon(
                 onPressed: dataUrl.isEmpty &&
                         snap.connectionState == ConnectionState.waiting
                     ? null
-                    : () async {
-                        try {
-                          final saved = await _svc.saveAttachmentToDevice(att);
-                          if (saved && context.mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                  content: Text('Saved "$fName" to device!')),
-                            );
-                          }
-                        } catch (e) {
-                          if (context.mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(content: Text(e.toString())),
-                            );
-                          }
-                        }
-                      },
-                icon: const Icon(Icons.download_outlined, size: 17),
-                label: const Text('Save to Device'),
+                    : () => _downloadSingleAttachment(context, att),
+                icon: const Icon(Icons.download_rounded, size: 17),
+                label: const Text('Download File'),
               ),
               TextButton(
                 onPressed: () => Navigator.pop(dialogCtx),
@@ -1319,7 +1440,7 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                     if (existingAtts.isNotEmpty) ...[
                       const SizedBox(height: 12),
                       Text(
-                        'Currently Attached (${existingAtts.length}):',
+                        'Associated Files (${existingAtts.length}):',
                         style: const TextStyle(
                             fontSize: 12.5, fontWeight: FontWeight.w700),
                       ),
@@ -1529,7 +1650,7 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         Text(
-                          'Attached Files (${atts.length})',
+                          'Associated & Attached Files (${atts.length})',
                           style: const TextStyle(
                               fontSize: 13, fontWeight: FontWeight.w800),
                         ),
@@ -1543,7 +1664,7 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                     ),
                     if (atts.isEmpty)
                       const Text(
-                        'No files attached yet. Tap "Add Files" to attach PDFs, images, spreadsheets, or checklists.',
+                        'No separate files attached yet. Tap "Download Guide (.md)" below to save this guide, or tap "Add Files" to attach PDFs, images, or spreadsheets.',
                         style: TextStyle(fontSize: 12, color: Colors.black54),
                       )
                     else
@@ -1557,6 +1678,28 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
               ),
             ),
             actions: [
+              TextButton.icon(
+                onPressed: () async {
+                  try {
+                    final saved = await _svc.saveKbGuideTextToDevice(liveArt);
+                    if (saved && context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                            content: Text(
+                                'Downloaded "${liveArt['title']}" guide!')),
+                      );
+                    }
+                  } catch (e) {
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text(e.toString())),
+                      );
+                    }
+                  }
+                },
+                icon: const Icon(Icons.download_rounded, size: 18),
+                label: const Text('Download Guide (.md)'),
+              ),
               TextButton.icon(
                 onPressed: () => _showAddFilesToRecordDialog(context, liveArt),
                 icon: const Icon(Icons.attach_file, size: 18),
@@ -1912,6 +2055,50 @@ class _CultureComplianceTabState extends State<CultureComplianceTab> {
                 ),
                 const SizedBox(height: 6),
                 Text(handbook['directAnswer'].toString()),
+                if (_AskPrestonTabState.extractAttachments(handbook)
+                    .isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: _AskPrestonTabState.extractAttachments(handbook)
+                        .map((att) {
+                      final fName = (att['fileName'] ?? 'file').toString();
+                      final sizeLbl = (att['sizeLabel'] ?? '').toString();
+                      return ActionChip(
+                        avatar: const Icon(Icons.download_rounded,
+                            size: 16, color: Color(0xFF1363C6)),
+                        backgroundColor: const Color(0xFFF0F7FF),
+                        label: Text(
+                          sizeLbl.isNotEmpty
+                              ? 'Download $fName ($sizeLbl)'
+                              : 'Download $fName',
+                          style: const TextStyle(
+                              fontSize: 11.5, fontWeight: FontWeight.w600),
+                        ),
+                        onPressed: () async {
+                          try {
+                            final saved =
+                                await _svc.saveAttachmentToDevice(att);
+                            if (saved && context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                    content:
+                                        Text('Downloaded "$fName" to device!')),
+                              );
+                            }
+                          } catch (e) {
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(content: Text(e.toString())),
+                              );
+                            }
+                          }
+                        },
+                      );
+                    }).toList(),
+                  ),
+                ],
                 const Divider(height: 24),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -1930,6 +2117,50 @@ class _CultureComplianceTabState extends State<CultureComplianceTab> {
                 ),
                 const SizedBox(height: 6),
                 Text(conduct['directAnswer'].toString()),
+                if (_AskPrestonTabState.extractAttachments(conduct)
+                    .isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: _AskPrestonTabState.extractAttachments(conduct)
+                        .map((att) {
+                      final fName = (att['fileName'] ?? 'file').toString();
+                      final sizeLbl = (att['sizeLabel'] ?? '').toString();
+                      return ActionChip(
+                        avatar: const Icon(Icons.download_rounded,
+                            size: 16, color: Color(0xFF1363C6)),
+                        backgroundColor: const Color(0xFFF0F7FF),
+                        label: Text(
+                          sizeLbl.isNotEmpty
+                              ? 'Download $fName ($sizeLbl)'
+                              : 'Download $fName',
+                          style: const TextStyle(
+                              fontSize: 11.5, fontWeight: FontWeight.w600),
+                        ),
+                        onPressed: () async {
+                          try {
+                            final saved =
+                                await _svc.saveAttachmentToDevice(att);
+                            if (saved && context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                    content:
+                                        Text('Downloaded "$fName" to device!')),
+                              );
+                            }
+                          } catch (e) {
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(content: Text(e.toString())),
+                              );
+                            }
+                          }
+                        },
+                      );
+                    }).toList(),
+                  ),
+                ],
               ],
             ),
           ),
@@ -2359,13 +2590,68 @@ class FavoritesTab extends StatelessWidget {
           itemCount: svc.favorites.length,
           itemBuilder: (context, i) {
             final f = svc.favorites[i];
+            final itemId = (f['itemId'] ?? '').toString();
+            final liveArt = svc.articles.firstWhere(
+              (a) => a['id'].toString() == itemId,
+              orElse: () => <String, dynamic>{},
+            );
+            final favAtts = _AskPrestonTabState.extractAttachments(
+              liveArt.isNotEmpty ? liveArt : f,
+            );
             return Card(
               margin: const EdgeInsets.only(bottom: 10),
               child: ListTile(
                 title: Text(f['title'].toString(),
                     style: const TextStyle(fontWeight: FontWeight.w700)),
-                subtitle: Text(f['summary'].toString(),
-                    maxLines: 3, overflow: TextOverflow.ellipsis),
+                subtitle: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(f['summary'].toString(),
+                        maxLines: 3, overflow: TextOverflow.ellipsis),
+                    if (favAtts.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: favAtts.map((att) {
+                          final fName = (att['fileName'] ?? 'file').toString();
+                          final sizeLbl = (att['sizeLabel'] ?? '').toString();
+                          return ActionChip(
+                            avatar: const Icon(Icons.download_rounded,
+                                size: 15, color: Color(0xFF1363C6)),
+                            backgroundColor: const Color(0xFFF0F7FF),
+                            label: Text(
+                              sizeLbl.isNotEmpty
+                                  ? 'Download $fName ($sizeLbl)'
+                                  : 'Download $fName',
+                              style: const TextStyle(
+                                  fontSize: 11.5, fontWeight: FontWeight.w600),
+                            ),
+                            onPressed: () async {
+                              try {
+                                final saved =
+                                    await svc.saveAttachmentToDevice(att);
+                                if (saved && context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                        content: Text(
+                                            'Downloaded "$fName" to device!')),
+                                  );
+                                }
+                              } catch (e) {
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text(e.toString())),
+                                  );
+                                }
+                              }
+                            },
+                          );
+                        }).toList(),
+                      ),
+                    ],
+                  ],
+                ),
                 trailing: IconButton(
                   icon: Icon(Icons.star, color: Colors.amber.shade800),
                   onPressed: () => svc.toggleFavorite(

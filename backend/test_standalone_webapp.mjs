@@ -483,17 +483,40 @@ async function runTests() {
     },
     ''
   );
-  assert.equal(sopFileAdd.article.attachments.length, 1, 'Built-in SOP supports adding files after submission');
+  assert.equal(
+    sopFileAdd.article.attachments.length,
+    2,
+    'Built-in SOP retains official Steps To The Sale.pdf plus newly added file'
+  );
 
-  // Fetch attachment payload via GET /api/kb/attachments/:id
+  // Fetch user-uploaded attachment payload via GET /api/kb/attachments/:id
   const fetchedAtt = await standaloneApiRequest(
-    `/api/kb/attachments/${encodeURIComponent(postPublishAdd.addedAttachments[0].id)}`,
+    `/api/kb/attachments/${encodeURIComponent(postPublishAdd.addedAttachments[0].id)}?format=json`,
     { method: 'GET' },
     ''
   );
   assert.equal(fetchedAtt.ok, true);
   assert.equal(fetchedAtt.attachment.fileName, 'Weekend_Loaner_Return_Policy.pdf');
   assert.ok(fetchedAtt.attachment.dataUrl.startsWith('data:application/pdf;base64,'));
+
+  // Fetch & download official built-in files associated with Knowledge Base records (PDF & CSV)
+  const fetchedBuiltInPdf = await standaloneApiRequest(
+    '/api/kb/attachments/kb-seed-att-steps-to-sale?format=json',
+    { method: 'GET' },
+    ''
+  );
+  assert.equal(fetchedBuiltInPdf.ok, true);
+  assert.equal(fetchedBuiltInPdf.attachment.fileName, 'Steps To The Sale.pdf');
+  assert.ok(fetchedBuiltInPdf.attachment.dataUrl.startsWith('data:application/pdf;base64,'));
+
+  const fetchedLoanerCsv = await standaloneApiRequest(
+    '/api/kb/attachments/kb-seed-att-lincoln-loaners-csv?format=json',
+    { method: 'GET' },
+    ''
+  );
+  assert.equal(fetchedLoanerCsv.ok, true);
+  assert.equal(fetchedLoanerCsv.attachment.fileName, 'Lincoln Loaner Vehicles Stock Numbers.csv');
+  assert.ok(fetchedLoanerCsv.attachment.dataUrl.startsWith('data:text/csv;base64,'));
 
   // Delete Devin Carter and confirm removal from User Directory AND Manager Hub
   const devin = overview.users.find((u) => u.email === 'devin.carter@prestonmotor.com');

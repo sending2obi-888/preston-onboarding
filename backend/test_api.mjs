@@ -444,7 +444,23 @@ const baselineAttach = testDb.addKbAttachments(
   null,
   'Floor Sales Consultant'
 );
-assert.equal(baselineAttach.article.attachments.length, 1, 'Built-in baseline SOP supports adding files after submission');
+assert.equal(
+  baselineAttach.article.attachments.length,
+  2,
+  'Built-in baseline SOP retains its official downloadable PDF plus newly added files'
+);
+assert.ok(
+  baselineAttach.article.attachments.some((a) => a.fileName === 'Hotspot_USB_Tethering_QuickCard.txt') &&
+    baselineAttach.article.attachments.some((a) => a.id === 'kb-seed-att-no-internet-sop'),
+  'Both user-uploaded file and official source PDF remain associated with record'
+);
+
+// Verify every baseline KB record has downloadable associated files and built-in attachment lookup works
+const builtInCdkPdf = kbMod.getBuiltInKbAttachmentById('kb-seed-att-cdk-training');
+assert.ok(builtInCdkPdf && builtInCdkPdf.fileName === 'CDK Training.pdf');
+const cdkDiskUrl = new URL(`../web_app/${builtInCdkPdf.staticPath}`, import.meta.url);
+assert.ok(fs.existsSync(cdkDiskUrl) && fs.statSync(cdkDiskUrl).size > 1000000, 'Official CDK Training.pdf exists on disk for download');
+
 const qaWithAtt = await kbMod.parseAndAnswerQuestion(
   'Where is the EV_Delivery_Checklist_2026 or EV charging cord guide?',
   testDb.getCombinedKbArticles()

@@ -498,6 +498,31 @@ function renderCategoryBadges(art, badgeClass = 'badge-neutral') {
     .join('')}</span>`;
 }
 
+const KB_MONTH_LABELS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function getArticleDateLabel(art) {
+  if (!art) return 'Feb 15, 2026';
+  if (typeof art.uploadedDateLabel === 'string' && art.uploadedDateLabel.trim()) {
+    return art.uploadedDateLabel.trim();
+  }
+  if (typeof art.primaryArticle?.uploadedDateLabel === 'string' && art.primaryArticle.uploadedDateLabel.trim()) {
+    return art.primaryArticle.uploadedDateLabel.trim();
+  }
+  const raw =
+    art.updatedAt ||
+    art.reviewedAt ||
+    art.uploadedAt ||
+    art.createdAt ||
+    art.primaryArticle?.updatedAt ||
+    art.primaryArticle?.reviewedAt ||
+    art.primaryArticle?.uploadedAt ||
+    art.primaryArticle?.createdAt ||
+    '2026-02-15T14:00:00Z';
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return String(raw).slice(0, 10) || 'Feb 15, 2026';
+  return `${KB_MONTH_LABELS[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`;
+}
+
 function renderMultiCategoryPickerHtml(inputName, defaultSelected = ['CRM & Systems']) {
   const available = Array.isArray(state.meta?.kbCategories) && state.meta.kbCategories.length
     ? state.meta.kbCategories
@@ -571,12 +596,14 @@ function renderAskView(stage) {
     ? (() => {
         const qaId = `qa-${state.lastQaResult.query.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 48)}`;
         const fav = isFavorited('qa', qaId);
+        const primaryDate = getArticleDateLabel(state.lastQaResult.primaryArticle || state.lastQaResult);
         return `
           <article class="answer-result-box" id="nl-answer-card">
             <div class="card-header-row">
               <div>
                 <div class="badge-row">
                   <span class="badge badge-info">Grounded Answer</span>
+                  <span class="badge badge-ok">Uploaded / Updated: ${escapeHtml(primaryDate)}</span>
                   ${getArticleCategories(state.lastQaResult.primaryArticle).map((c) => `<span class="badge badge-neutral">${escapeHtml(c)}</span>`).join('')}
                 </div>
                 <h3 style="margin-top:0.45rem;">${escapeHtml(state.lastQaResult.query)}</h3>
@@ -590,7 +617,7 @@ function renderAskView(stage) {
               <span style="font-size:0.78rem; color:var(--text-secondary); font-weight:600;">Matched Sources:</span>
               ${state.lastQaResult.citations.map((c) => `
                 <button type="button" class="prompt-chip btn-open-citation" data-article-id="${escapeHtml(c.id)}">
-                  ${escapeHtml(c.title)} (${c.relevanceScore}%)
+                  ${escapeHtml(c.title)} • Updated ${escapeHtml(getArticleDateLabel(c))} (${c.relevanceScore}%)
                 </button>
               `).join('')}
             </div>
@@ -623,11 +650,11 @@ function renderAskView(stage) {
           <div class="form-row-2">
             <div class="form-group">
               <label for="kb-sub-title">Topic or SOP Title *</label>
-              <input type="text" id="kb-sub-title" required placeholder="e.g. SOP: Saturday Service-to-Sales Appraisal Handoff" />
+              <input type="text" id="kb-sub-title" required placeholder="e.g. Lincoln Loaners" />
             </div>
             <div class="form-group">
               <label for="kb-sub-tags">Search Keywords / Tags (comma-separated)</label>
-              <input type="text" id="kb-sub-tags" placeholder="e.g. appraisal, service lane, trade keys, saturday" />
+              <input type="text" id="kb-sub-tags" placeholder="e.g. lincoln, loaner, loaners, service loaner" />
             </div>
           </div>
 
@@ -671,6 +698,7 @@ function renderAskView(stage) {
               <div style="display:flex; flex-wrap:wrap; gap:0.45rem; align-items:center;">
                 <strong>${escapeHtml(sub.title)}</strong>
                 ${renderCategoryBadges(sub, 'badge-neutral')}
+                <span class="badge badge-info">Uploaded ${escapeHtml(getArticleDateLabel(sub))}</span>
               </div>
               <div style="color:var(--text-secondary); margin-top:0.25rem;">${escapeHtml(sub.directAnswer)}</div>
             </div>
@@ -685,7 +713,7 @@ function renderAskView(stage) {
       <div class="card-header-row">
         <div>
           <h2>Ask Any Question in Natural Language</h2>
-          <p class="stage-subtitle">Your question is parsed automatically to retrieve exact Preston Automotive Group procedures, scripts, and policies.</p>
+          <p class="stage-subtitle">Your question is parsed automatically to retrieve exact Preston Automotive Group procedures, scripts, and policies with upload/update dates.</p>
         </div>
         <button type="button" id="btn-toggle-add-kb" class="btn ${state.showAddKbForm ? 'btn-secondary' : 'btn-primary'} btn-sm">
           ${state.showAddKbForm ? 'Close Editor' : '+ Add to Knowledge Base'}
@@ -693,7 +721,7 @@ function renderAskView(stage) {
       </div>
 
       <form id="form-nl-ask" class="nl-ask-bar">
-        <input type="text" id="input-nl-question" placeholder="e.g., How do I verify county tax before requesting a Four Square in VinSolutions?" value="${escapeHtml(state.lastQaResult?.query || '')}" required />
+        <input type="text" id="input-nl-question" placeholder="e.g., What is the latest policy regarding Lincoln loaners?" value="${escapeHtml(state.lastQaResult?.query || '')}" required />
         <button type="submit" id="btn-nl-ask" class="btn btn-primary btn-lg">Ask Preston</button>
       </form>
 
@@ -710,8 +738,8 @@ function renderAskView(stage) {
     <section class="surface-card">
       <div class="card-header-row">
         <div>
-          <h2>Preston Knowledge Base &amp; Standard Operating Procedures</h2>
-          <p class="stage-subtitle">Sourced from Preston Drive Knowledge Base, CDK &amp; VinSolutions SOPs, 12 Steps to the Sale, and Employee Handbook.</p>
+          <h2>Knowledge Base &amp; SOP Library</h2>
+          <p class="stage-subtitle">Sourced from Preston Drive Knowledge Base, CDK &amp; VinSolutions SOPs, 12 Steps to the Sale, and Employee Handbook — showing when each entry was uploaded or last updated.</p>
         </div>
         <div style="min-width:240px;">
           <input type="text" id="input-kb-filter" placeholder="Filter guides by keyword..." value="${escapeHtml(state.kbSearchFilter)}" />
@@ -729,18 +757,22 @@ function renderAskView(stage) {
       <div class="grid-2">
         ${filteredArticles.map((art) => {
           const fav = isFavorited('kb_article', art.id);
+          const dateLabel = getArticleDateLabel(art);
           return `
             <article class="surface-card" style="margin-bottom:0;">
               <div class="card-header-row">
-                ${renderCategoryBadges(art, 'badge-neutral')}
+                <div style="display:flex; flex-wrap:wrap; gap:0.35rem; align-items:center;">
+                  ${renderCategoryBadges(art, 'badge-neutral')}
+                  <span class="badge badge-info">Updated ${escapeHtml(dateLabel)}</span>
+                </div>
                 <button type="button" class="fav-star-btn btn-fav-article ${fav ? 'favorited' : ''}" data-id="${escapeHtml(art.id)}">
                   ${fav ? '★ Saved' : '☆ Favorite'}
                 </button>
               </div>
               <h3>${escapeHtml(art.title)}</h3>
               <p style="font-size:0.88rem; color:var(--text-secondary);">${escapeHtml(art.summary || art.directAnswer.slice(0, 150))}</p>
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-top:0.85rem;">
-                <span style="font-size:0.76rem; color:var(--text-muted);">${escapeHtml(art.source)}</span>
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; margin-top:0.85rem;">
+                <span style="font-size:0.76rem; color:var(--text-muted);">${escapeHtml(art.source)} • Uploaded / Updated: <strong>${escapeHtml(dateLabel)}</strong></span>
                 <button type="button" class="btn btn-secondary btn-sm btn-read-article" data-id="${escapeHtml(art.id)}">Read Full Guide</button>
               </div>
             </article>
@@ -885,6 +917,7 @@ function renderAskView(stage) {
     openModal(art.title, `
       <div style="margin-bottom:0.85rem; display:flex; flex-wrap:wrap; align-items:center; gap:0.5rem;">
         ${renderCategoryBadges(art, 'badge-info')}
+        <span class="badge badge-ok">Uploaded / Updated: ${escapeHtml(getArticleDateLabel(art))}</span>
         <span style="font-size:0.8rem; color:var(--text-muted);">Source: ${escapeHtml(art.source)}</span>
       </div>
       <div class="matched-emp-box" style="color:var(--text-primary); background:var(--brand-cobalt-soft);">
@@ -958,7 +991,10 @@ function renderCultureView(stage) {
       <article class="surface-card">
         <div class="card-header-row">
           <div>
-            <span class="section-eyebrow">Official Employee Handbook</span>
+            <div class="badge-row" style="margin-bottom:0.35rem;">
+              <span class="section-eyebrow" style="margin:0;">Official Employee Handbook</span>
+              ${handbook ? `<span class="badge badge-info">Updated ${escapeHtml(getArticleDateLabel(handbook))}</span>` : ''}
+            </div>
             <h2>${escapeHtml(handbook?.title || 'Preston Employee Handbook')}</h2>
           </div>
           ${handbook ? `<button type="button" id="btn-fav-handbook" class="fav-star-btn ${favHb ? 'favorited' : ''}">${favHb ? '★ Favorited' : '☆ Favorite Handbook'}</button>` : ''}
@@ -967,7 +1003,10 @@ function renderCultureView(stage) {
       </article>
       ${mentoring ? `
         <article class="surface-card">
-          <span class="section-eyebrow">Mentorship &amp; Community</span>
+          <div class="badge-row" style="margin-bottom:0.35rem;">
+            <span class="section-eyebrow" style="margin:0;">Mentorship &amp; Community</span>
+            <span class="badge badge-info">Updated ${escapeHtml(getArticleDateLabel(mentoring))}</span>
+          </div>
           <h2>${escapeHtml(mentoring.title)}</h2>
           <div class="formatted-md">${formatSimpleMarkdown(mentoring.content)}</div>
         </article>
@@ -979,7 +1018,10 @@ function renderCultureView(stage) {
       <article class="surface-card">
         <div class="card-header-row">
           <div>
-            <span class="section-eyebrow">Ethics, Lead Protection &amp; Privacy</span>
+            <div class="badge-row" style="margin-bottom:0.35rem;">
+              <span class="section-eyebrow" style="margin:0;">Ethics, Lead Protection &amp; Privacy</span>
+              ${conduct ? `<span class="badge badge-info">Updated ${escapeHtml(getArticleDateLabel(conduct))}</span>` : ''}
+            </div>
             <h2>${escapeHtml(conduct?.title || 'Code of Conduct')}</h2>
           </div>
           ${conduct ? `<button type="button" id="btn-fav-conduct" class="fav-star-btn ${favConduct ? 'favorited' : ''}">${favConduct ? '★ Favorited' : '☆ Favorite Policy'}</button>` : ''}
@@ -1454,10 +1496,16 @@ function renderFavoritesView(stage) {
       </section>
     ` : `
       <div class="grid-2">
-        ${filtered.map((f) => `
+        ${filtered.map((f) => {
+          const showFavDate = f.itemType === 'qa' || f.itemType === 'kb_article' || f.itemType === 'handbook';
+          const favDateLabel = showFavDate ? getArticleDateLabel(f.payload || f) : '';
+          return `
           <article class="surface-card" style="margin-bottom:0;">
             <div class="card-header-row">
-              <span class="badge badge-info">${escapeHtml(f.category || f.itemType)}</span>
+              <div style="display:flex; flex-wrap:wrap; gap:0.35rem; align-items:center;">
+                <span class="badge badge-info">${escapeHtml(f.category || f.itemType)}</span>
+                ${showFavDate ? `<span class="badge badge-neutral">Updated ${escapeHtml(favDateLabel)}</span>` : ''}
+              </div>
               <button type="button" class="fav-star-btn favorited btn-remove-fav" data-type="${escapeHtml(f.itemType)}" data-id="${escapeHtml(f.itemId)}">★ Remove</button>
             </div>
             <h3>${escapeHtml(f.title)}</h3>
@@ -1468,7 +1516,8 @@ function renderFavoritesView(stage) {
               <button type="button" class="btn btn-secondary btn-sm btn-expand-fav" data-fav-id="${escapeHtml(f.id)}" style="margin-top:0.65rem;">View Full Details</button>
             ` : ''}
           </article>
-        `).join('')}
+        `;
+        }).join('')}
       </div>
     `}
   `;
@@ -1495,7 +1544,11 @@ function renderFavoritesView(stage) {
     btn.onclick = () => {
       const fav = state.favorites.find((x) => x.id === btn.dataset.favId);
       if (!fav) return;
-      openModal(fav.title, `<div class="formatted-md">${formatSimpleMarkdown(fav.payload?.content || fav.summary)}</div>`);
+      const showFavDate = fav.itemType === 'qa' || fav.itemType === 'kb_article' || fav.itemType === 'handbook';
+      const dateHeader = showFavDate
+        ? `<div style="margin-bottom:0.75rem;"><span class="badge badge-ok">Uploaded / Updated: ${escapeHtml(getArticleDateLabel(fav.payload || fav))}</span></div>`
+        : '';
+      openModal(fav.title, `${dateHeader}<div class="formatted-md">${formatSimpleMarkdown(fav.payload?.content || fav.summary)}</div>`);
     };
   });
 }
@@ -1702,10 +1755,13 @@ function renderManagerView(stage) {
             <article style="background:#ffffff; border:1px solid var(--border-subtle); border-radius:10px; padding:1.05rem 1.15rem;">
               <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:1rem; flex-wrap:wrap;">
                 <div>
-                  ${renderCategoryBadges(req, 'badge-info')}
-                  <span style="font-size:0.8rem; color:var(--text-muted); margin-left:0.45rem;">
-                    Submitted by <strong>${escapeHtml(req.submittedByName || 'Team Member')}</strong> (${escapeHtml(req.submittedByRole || 'Employee')} • ${escapeHtml(req.submittedByLocation || 'PAG')})
-                  </span>
+                  <div style="display:flex; flex-wrap:wrap; gap:0.4rem; align-items:center;">
+                    ${renderCategoryBadges(req, 'badge-info')}
+                    <span class="badge badge-neutral">Uploaded ${escapeHtml(getArticleDateLabel(req))}</span>
+                    <span style="font-size:0.8rem; color:var(--text-muted);">
+                      Submitted by <strong>${escapeHtml(req.submittedByName || 'Team Member')}</strong> (${escapeHtml(req.submittedByRole || 'Employee')} • ${escapeHtml(req.submittedByLocation || 'PAG')})
+                    </span>
+                  </div>
                   <h3 style="margin-top:0.4rem; margin-bottom:0.3rem;">${escapeHtml(req.title)}</h3>
                 </div>
                 <div style="display:flex; gap:0.5rem; align-items:center;">

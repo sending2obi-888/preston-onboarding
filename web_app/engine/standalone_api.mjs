@@ -7,6 +7,8 @@ import {
   PRESTON_ROLES,
   KB_CATEGORIES,
   normalizeKbCategories,
+  formatKbDateLabel,
+  resolveKbDateIso,
   KNOWLEDGE_BASE_ARTICLES,
   SALES_TRAINING_MODULES,
   CAREER_PATHS,
@@ -903,21 +905,38 @@ function listMentorCandidates(store) {
     .map(sanitizeUser);
 }
 
+function hydrateCustomKbArticle(a) {
+  const categories = normalizeKbCategories(a.categories ?? a.category);
+  const uploadedAt = a.uploadedAt || a.createdAt || new Date().toISOString();
+  const updatedAt = a.updatedAt || a.reviewedAt || uploadedAt;
+  return {
+    ...a,
+    category: categories.join(' • '),
+    categories,
+    uploadedAt,
+    updatedAt,
+    uploadedDateLabel: formatKbDateLabel(updatedAt)
+  };
+}
+
 function listApprovedCustomKb(store) {
   return [...store.customKbArticles]
     .filter((a) => (a.status || 'approved') === 'approved')
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    .map(hydrateCustomKbArticle)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
 function listPendingKb(store) {
   return [...store.customKbArticles]
     .filter((a) => a.status === 'pending_approval')
+    .map(hydrateCustomKbArticle)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
 function listUserPendingKb(store, userId) {
   return [...store.customKbArticles]
     .filter((a) => a.submittedByUserId === userId && a.status === 'pending_approval')
+    .map(hydrateCustomKbArticle)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
@@ -2160,7 +2179,10 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
       submittedByLocation: user.location || 'Preston Automotive Group',
       reviewedByName: isAdmin ? user.name : '',
       reviewedAt: isAdmin ? now : '',
-      createdAt: now
+      createdAt: now,
+      uploadedAt: now,
+      updatedAt: now,
+      uploadedDateLabel: formatKbDateLabel(now)
     };
     store.customKbArticles.unshift(created);
 
@@ -2185,7 +2207,7 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
     const isLeader = user.roleType === 'admin' || user.roleType === 'manager';
     return {
       ok: true,
-      article: created,
+      article: hydrateCustomKbArticle(created),
       status: created.status,
       publishedImmediately,
       notifiedAdminCount,
@@ -2202,9 +2224,12 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
     if (!target) throw HttpError(404, 'Knowledge Base submission not found.');
 
     const action = body.action === 'reject' ? 'reject' : 'approve';
+    const reviewedNow = new Date().toISOString();
     target.status = action === 'approve' ? 'approved' : 'rejected';
     target.reviewedByName = adminUser.name;
-    target.reviewedAt = new Date().toISOString();
+    target.reviewedAt = reviewedNow;
+    target.updatedAt = reviewedNow;
+    target.uploadedDateLabel = formatKbDateLabel(reviewedNow);
 
     if (action === 'approve' && target.submittedByEmail) {
       await dispatchStandaloneEmail(store, {

@@ -283,6 +283,39 @@ async function runTests() {
   assert.ok(resendActive.emailBody.includes('https://sending2obi-888.github.io/preston-onboarding'));
   assert.ok(resendActive.emailBody.includes(`#${kaylaActive.employeeNumber}`));
 
+  // 10. Verify Upload / Update Date on Knowledge Base & SOP Library list AND Q&A responses (e.g. "Lincoln Loaners")
+  const lincolnKb = await standaloneApiRequest(
+    '/api/kb/submit',
+    {
+      method: 'POST',
+      body: {
+        title: 'Lincoln Loaners',
+        categories: ['Product & Lot Operations', 'Sales Process'],
+        tags: 'lincoln, loaner, loaners, service',
+        directAnswer: 'Current Lincoln Loaners units are s196, s415, lm26032, and lm26105. Verify valid DL, insurance, and signed loaner agreement prior to key release.'
+      }
+    },
+    activeAdminToken
+  );
+  assert.equal(lincolnKb.publishedImmediately, true);
+  assert.ok(lincolnKb.article.uploadedDateLabel && /[A-Z][a-z]{2} \d{1,2}, \d{4}/.test(lincolnKb.article.uploadedDateLabel));
+
+  const kbListRes = await standaloneApiRequest('/api/kb/articles', { method: 'GET' }, empToken);
+  const lincolnInList = kbListRes.articles.find((a) => a.title === 'Lincoln Loaners');
+  assert.ok(lincolnInList, 'Lincoln Loaners appears in Knowledge Base & SOP Library list');
+  assert.equal(lincolnInList.uploadedDateLabel, lincolnKb.article.uploadedDateLabel);
+
+  const loanerQaRes = await standaloneApiRequest(
+    '/api/kb/ask',
+    { method: 'POST', body: { query: 'What do I need to know regarding Lincoln loaners?' } },
+    empToken
+  );
+  assert.equal(loanerQaRes.primaryArticle.title, 'Lincoln Loaners');
+  assert.equal(loanerQaRes.uploadedDateLabel, lincolnKb.article.uploadedDateLabel);
+  assert.equal(loanerQaRes.primaryArticle.uploadedDateLabel, lincolnKb.article.uploadedDateLabel);
+  assert.ok(loanerQaRes.answer.includes(lincolnKb.article.uploadedDateLabel));
+  assert.ok(loanerQaRes.citations.every((c) => Boolean(c.uploadedDateLabel)));
+
   // Delete Devin Carter and confirm removal from User Directory AND Manager Hub
   const devin = overview.users.find((u) => u.email === 'devin.carter@prestonmotor.com');
   assert.ok(devin);

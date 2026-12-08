@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PRESTON_LOCATIONS, SALES_TRAINING_MODULES, CAREER_PATHS, normalizeKbCategories } from './knowledge_base.mjs';
+import { PRESTON_LOCATIONS, SALES_TRAINING_MODULES, CAREER_PATHS, normalizeKbCategories, formatKbDateLabel, resolveKbDateIso } from './knowledge_base.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_DB_DIR = path.join(__dirname, 'data');
@@ -978,7 +978,10 @@ export class OnboardingDatabase {
       submittedByLocation: r.submitted_by_location || '',
       reviewedByName: r.reviewed_by_name || '',
       reviewedAt: r.reviewed_at || '',
-      createdAt: r.created_at
+      createdAt: r.created_at,
+      uploadedAt: r.created_at,
+      updatedAt: r.reviewed_at || r.created_at,
+      uploadedDateLabel: formatKbDateLabel(r.reviewed_at || r.created_at)
     };
   }
 

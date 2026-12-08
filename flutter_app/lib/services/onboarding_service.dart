@@ -97,6 +97,47 @@ class OnboardingService extends ChangeNotifier {
     'Accounting & Deal Admin',
   ];
 
+  static const List<String> _kbMonths = [
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+  ];
+
+  static String formatKbDate(Map<String, dynamic>? item) {
+    if (item == null) return 'Feb 15, 2026';
+    final existingLabel = (item['uploadedDateLabel'] ?? '').toString().trim();
+    if (existingLabel.isNotEmpty) return existingLabel;
+    if (item['primaryArticle'] is Map) {
+      final pa = Map<String, dynamic>.from(item['primaryArticle'] as Map);
+      final paLabel = (pa['uploadedDateLabel'] ?? '').toString().trim();
+      if (paLabel.isNotEmpty) return paLabel;
+      final paIso = (pa['updatedAt'] ??
+              pa['reviewedAt'] ??
+              pa['uploadedAt'] ??
+              pa['createdAt'] ??
+              '')
+          .toString()
+          .trim();
+      if (paIso.isNotEmpty) return formatIsoDate(paIso);
+    }
+    final rawIso = (item['updatedAt'] ??
+            item['reviewedAt'] ??
+            item['uploadedAt'] ??
+            item['createdAt'] ??
+            '2026-02-15T14:00:00Z')
+        .toString()
+        .trim();
+    return formatIsoDate(rawIso);
+  }
+
+  static String formatIsoDate(String rawIso) {
+    final parsed = DateTime.tryParse(rawIso);
+    if (parsed == null) {
+      return rawIso.length >= 10 ? rawIso.substring(0, 10) : 'Feb 15, 2026';
+    }
+    final local = parsed.toLocal();
+    return '${_kbMonths[local.month - 1]} ${local.day}, ${local.year}';
+  }
+
   static const List<Map<String, dynamic>> embeddedArticles = [
     {
       'id': 'kb-cdk-crm-basics',
@@ -104,6 +145,8 @@ class OnboardingService extends ChangeNotifier {
       'category': 'CRM & Systems',
       'section': 'sales',
       'source': 'Preston Drive KB — CDK Training.pdf (Rev 02.2026)',
+      'uploadedAt': '2026-02-15T14:00:00Z',
+      'updatedAt': '2026-02-15T14:00:00Z',
       'tags': ['cdk', 'crm', 'unify', 'login', 'mobile', 'zip', 'house icon', 'video'],
       'directAnswer':
           'Open launch.cdkunify.com in Chrome using your Preston SSO credentials. On mobile, install "Modern Retail CRM", enter "Unify", and sign in with your Preston email and CRM password. When adding a customer, enter Zip Code and click the Blue & White House icon, collect 2 phone numbers + email, set Vehicle of Interest, Up Type, and Source, and check In Showroom when onsite.',
@@ -116,6 +159,8 @@ class OnboardingService extends ChangeNotifier {
       'category': 'CRM & Systems',
       'section': 'sales',
       'source': 'Preston Drive SOPs — VinSolutions App vs Desktop',
+      'uploadedAt': '2026-02-10T14:00:00Z',
+      'updatedAt': '2026-02-10T14:00:00Z',
       'tags': ['vinsolutions', 'vin', 'mobile', 'desktop', 'four square', 'binocular', 'transfer'],
       'directAnswer':
           'Use the VinSolutions mobile app to claim new leads quickly. Use the desktop website to request manager transfers for existing customers (never create duplicates on mobile!), click the binocular icon to populate State/County before a Four Square, clear "Respond to text" tasks, attach files to emails, and print deal packets.',
@@ -128,6 +173,8 @@ class OnboardingService extends ChangeNotifier {
       'category': 'Sales Process',
       'section': 'sales',
       'source': 'Preston Drive SOPs — Steps To The Sale.pdf',
+      'uploadedAt': '2026-02-12T14:00:00Z',
+      'updatedAt': '2026-02-12T14:00:00Z',
       'tags': ['steps', 'autofi', 'trade keys', 'appraisal', 'needs assessment', 'trial close', '1-10', 'delivery', 'ddt'],
       'directAnswer':
           'Follow Preston\'s 12 Steps: (1) Meet & Greet outside with beverage & seating choice, (2) Clean CRM entry ("If it\'s not in Vin, it doesn\'t exist"), (3) NON-NEGOTIABLE: Push to AutoFi + physically bring Trade Keys, Reg, Insurance & Mileage to desk manager BEFORE vehicle selection, (4) Deep Needs Assessment, (5) Best-fit Vehicle Selection, (6) Hands-on Walk-Around Demo, (7) 1–10 Trial Close, (8) AutoFi Numbers -> Commitment, (9) Credit AFTER commitment, (10) Detail & Gas with zero dead time, (11) Organized F&I Jacket, (12) Celebration Bay Delivery with DDT, FordPass/Lincoln Way, CSI survey seed & referral ask.',
@@ -140,6 +187,8 @@ class OnboardingService extends ChangeNotifier {
       'category': 'Compliance & Disclosures',
       'section': 'sales',
       'source': 'PAG Compliance & Delaware Personal Data Privacy Act (DPDPA)',
+      'uploadedAt': '2026-02-05T14:00:00Z',
+      'updatedAt': '2026-02-05T14:00:00Z',
       'tags': ['disclosure', 'recorded', 'call', 'phone', 'tcpa', 'sms', 'opt-in', 'compliance'],
       'directAnswer':
           'State your name, Preston dealership, and our recorded-line disclosure ("speaking on a recorded line for quality assurance") within the first 30 seconds of EVERY inbound and outbound phone call. Confirm TCPA SMS opt-in before texting or sending CRM Videos, quote transparent pricing (plus tax, tags, doc fee), and never paste SSNs or driver licenses into external AI tools.',
@@ -152,6 +201,8 @@ class OnboardingService extends ChangeNotifier {
       'category': 'CRM & Systems',
       'section': 'sales',
       'source': 'Preston Drive SOPs — No Internet at The Dealership',
+      'uploadedAt': '2026-01-28T14:00:00Z',
+      'updatedAt': '2026-01-28T14:00:00Z',
       'tags': ['internet', 'wifi', 'outage', 'down', 'hotspot', 'tethering'],
       'directAnswer':
           'If dealership internet goes down, switch immediately to your smartphone mobile CRM over cellular data, and tether your phone to your desk PC via USB cable, Wi-Fi Mobile Hotspot, or Bluetooth tethering.',
@@ -164,6 +215,8 @@ class OnboardingService extends ChangeNotifier {
       'category': 'Sales Process',
       'section': 'sales',
       'source': 'Preston AI Sales Training — Lead Generation & Conversion',
+      'uploadedAt': '2026-02-18T14:00:00Z',
+      'updatedAt': '2026-02-18T14:00:00Z',
       'tags': ['fqr', 'first quality response', '15 minutes', 'internet lead', 'cadence'],
       'directAnswer':
           'Respond to every internet lead with a personalized First Quality Response (FQR) in under 15 minutes answering all guest questions, confirming live availability, sharing transparent pricing context, and offering a clear two-choice test-drive CTA.',
@@ -176,7 +229,9 @@ class OnboardingService extends ChangeNotifier {
       'category': 'Handbook & Culture',
       'section': 'culture',
       'source': 'Preston Automotive Group Employee Handbook',
-      'tags': ['handbook', 'dress code', 'wear', 'schedule', 'day 1', 'commission', 'mini', 'pay', '401k', 'call off'],
+      'uploadedAt': '2026-01-15T14:00:00Z',
+      'updatedAt': '2026-01-15T14:00:00Z',
+      'tags': ['handbook', 'dress code', 'wear', 'schedule', 'day 1', 'commission', 'mini', 'pay', '401k', 'call off', 'loaner'],
       'directAnswer':
           'Arrive at 8:30 AM on Day 1 with your Driver\'s License, I-9 IDs, and direct deposit details, asking for your Supervisor or Culture Mentor. Wear a pressed Preston polo or collared dress shirt with slacks and closed-toe shoes (elevated blazer/luxury attire at Boulevard Lincoln). Sales vouchers pay 25% of front gross with a \$200 minimum "mini" commission floor plus volume and CSI bonuses.',
       'content':
@@ -188,6 +243,8 @@ class OnboardingService extends ChangeNotifier {
       'category': 'Compliance & Disclosures',
       'section': 'culture',
       'source': 'Preston Integrity Charter',
+      'uploadedAt': '2026-01-15T14:00:00Z',
+      'updatedAt': '2026-01-15T14:00:00Z',
       'tags': ['conduct', 'ethics', 'we owe', 'skate', 'confidential', 'anonymous'],
       'directAnswer':
           'Every promise to a customer must be written on a signed We Owe. CRM lead skating is prohibited—check CRM first and coordinate transparent 50/50 splits through a desk manager. Report any workplace, safety, or ethics concern confidentially or anonymously with zero retaliation.',
@@ -1040,6 +1097,7 @@ class OnboardingService extends ChangeNotifier {
 
     final user = currentUser ?? {};
     final isAdmin = user['roleType'] == 'admin';
+    final nowIso = DateTime.now().toIso8601String();
     final entry = <String, dynamic>{
       'id': 'kb-custom-${DateTime.now().millisecondsSinceEpoch}',
       'title': title,
@@ -1063,7 +1121,10 @@ class OnboardingService extends ChangeNotifier {
       'submittedByEmail': user['email'] ?? '',
       'submittedByRole': user['jobRole'] ?? 'Team Member',
       'submittedByLocation': user['location'] ?? 'Preston Automotive Group',
-      'createdAt': DateTime.now().toIso8601String(),
+      'createdAt': nowIso,
+      'uploadedAt': nowIso,
+      'updatedAt': nowIso,
+      'uploadedDateLabel': formatIsoDate(nowIso),
     };
 
     if (isAdmin) {
@@ -1130,9 +1191,12 @@ class OnboardingService extends ChangeNotifier {
     if (idx >= 0) {
       final entry = Map<String, dynamic>.from(_localPendingKb.removeAt(idx));
       if (action == 'approve') {
+        final nowIso = DateTime.now().toIso8601String();
         entry['status'] = 'approved';
         entry['reviewedByName'] = currentUser?['name'] ?? 'Admin';
-        entry['reviewedAt'] = DateTime.now().toIso8601String();
+        entry['reviewedAt'] = nowIso;
+        entry['updatedAt'] = nowIso;
+        entry['uploadedDateLabel'] = formatIsoDate(nowIso);
         _localApprovedCustomKb.insert(0, entry);
       }
       articles = [..._localApprovedCustomKb, ...embeddedArticles];
@@ -1149,26 +1213,82 @@ class OnboardingService extends ChangeNotifier {
       return await _apiCall('/api/kb/ask', method: 'POST', body: {'query': query});
     }
 
-    final q = query.toLowerCase();
-    Map<String, dynamic> best = articles.first;
-    int topScore = -1;
-    for (final art in articles) {
-      int score = 0;
-      if ((art['title'] as String).toLowerCase().contains(q)) score += 20;
-      for (final tag in (art['tags'] as List? ?? [])) {
-        if (q.contains(tag.toString().toLowerCase())) score += 15;
-      }
-      for (final word in q.split(RegExp(r'\s+'))) {
-        if (word.length > 2 &&
-            (art['directAnswer'] as String).toLowerCase().contains(word)) {
-          score += 5;
-        }
-      }
-      if (score > topScore) {
-        topScore = score;
-        best = art;
+    const stopWords = {
+      'how', 'what', 'when', 'where', 'who', 'why', 'can', 'does', 'the',
+      'and', 'for', 'with', 'into', 'from', 'that', 'this', 'are', 'our',
+      'about', 'regarding', 'please', 'tell',
+    };
+    final q = query.toLowerCase().trim();
+    final rawTokens = q
+        .replaceAll(RegExp(r'[^a-z0-9]+'), ' ')
+        .split(RegExp(r'\s+'))
+        .where((w) => w.length > 2 && !stopWords.contains(w))
+        .toList();
+    final tokenSet = <String>{...rawTokens};
+    for (final w in rawTokens) {
+      if (w.endsWith('s') && w.length > 3) {
+        tokenSet.add(w.substring(0, w.length - 1));
+      } else {
+        tokenSet.add('${w}s');
       }
     }
+
+    final scored = <Map<String, dynamic>>[];
+    for (final art in articles) {
+      int score = 0;
+      final titleLower = (art['title'] ?? '').toString().toLowerCase();
+      final titleWords = titleLower
+          .replaceAll(RegExp(r'[^a-z0-9]+'), ' ')
+          .split(RegExp(r'\s+'))
+          .toSet();
+      final catLower = (art['category'] ?? '').toString().toLowerCase();
+      final directLower = (art['directAnswer'] ?? '').toString().toLowerCase();
+      final contentLower = (art['content'] ?? '').toString().toLowerCase();
+      final tags = (art['tags'] as List? ?? [])
+          .map((t) => t.toString().toLowerCase())
+          .toList();
+
+      if (q.isNotEmpty && titleLower.contains(q)) score += 28;
+      for (final tag in tags) {
+        if (q.contains(tag)) score += 16;
+      }
+      for (final tok in tokenSet) {
+        if (titleWords.contains(tok)) {
+          score += 19;
+        } else if (titleLower.contains(tok)) {
+          score += 12;
+        }
+        if (tags.any((t) => t == tok || t.contains(tok))) score += 11;
+        if (catLower.contains(tok)) score += 6;
+        if (directLower.contains(tok)) score += 5;
+        if (contentLower.contains(tok)) score += 3;
+      }
+
+      final updatedRaw = (art['updatedAt'] ??
+              art['reviewedAt'] ??
+              art['uploadedAt'] ??
+              art['createdAt'] ??
+              '2026-02-15T14:00:00Z')
+          .toString();
+      final updatedMs =
+          DateTime.tryParse(updatedRaw)?.millisecondsSinceEpoch ?? 0;
+      scored.add({'art': art, 'score': score, 'updatedMs': updatedMs});
+    }
+
+    scored.sort((a, b) {
+      final cmp = (b['score'] as int).compareTo(a['score'] as int);
+      if (cmp != 0) return cmp;
+      return (b['updatedMs'] as int).compareTo(a['updatedMs'] as int);
+    });
+
+    final topMatches = scored
+        .where((s) => (s['score'] as int) > 0)
+        .take(3)
+        .toList();
+    final best = topMatches.isNotEmpty
+        ? Map<String, dynamic>.from(topMatches.first['art'] as Map)
+        : Map<String, dynamic>.from(articles.first);
+    final bestDate = formatKbDate(best);
 
     _localSearches.insert(0, {
       'userId': currentUser?['id'],
@@ -1177,18 +1297,42 @@ class OnboardingService extends ChangeNotifier {
       'createdAt': DateTime.now().toIso8601String(),
     });
 
+    final citations = (topMatches.isNotEmpty
+            ? topMatches
+            : [
+                {'art': best, 'score': 50}
+              ])
+        .map((m) {
+      final a = Map<String, dynamic>.from(m['art'] as Map);
+      final sc = m['score'] as int;
+      return {
+        'id': a['id'],
+        'title': a['title'],
+        'category': a['category'],
+        'source': a['source'],
+        'uploadedAt': a['uploadedAt'] ?? a['createdAt'],
+        'updatedAt': a['updatedAt'] ?? a['reviewedAt'] ?? a['createdAt'],
+        'uploadedDateLabel': formatKbDate(a),
+        'relevanceScore': sc > 99 ? 99 : (sc < 60 ? 75 : sc),
+      };
+    }).toList();
+
+    final secondaryText = topMatches.length > 1
+        ? '\n\nRelated Guide: ${(topMatches[1]['art'] as Map)['title']} (Updated: ${formatKbDate(Map<String, dynamic>.from(topMatches[1]['art'] as Map))})'
+        : '';
+
     return {
       'query': query,
-      'answer': '${best['directAnswer']}\n\nSource: ${best['title']} (${best['source']})',
-      'primaryArticle': best,
-      'citations': [
-        {
-          'id': best['id'],
-          'title': best['title'],
-          'category': best['category'],
-          'relevanceScore': 95,
-        }
-      ],
+      'uploadedAt': best['uploadedAt'] ?? best['createdAt'],
+      'updatedAt': best['updatedAt'] ?? best['reviewedAt'] ?? best['createdAt'],
+      'uploadedDateLabel': bestDate,
+      'answer':
+          '${best['directAnswer']}\n\nSource: ${best['title']} (${best['source']})\nUploaded / Updated: $bestDate$secondaryText',
+      'primaryArticle': {
+        ...best,
+        'uploadedDateLabel': bestDate,
+      },
+      'citations': citations,
     };
   }
 

@@ -44,13 +44,37 @@ export function normalizeKbCategories(rawCategories, fallback = 'CRM & Systems')
   return unique.length > 0 ? unique : [fallback];
 }
 
-export const KNOWLEDGE_BASE_ARTICLES = [
+const KB_MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+export const DEFAULT_KB_UPLOADED_AT = '2026-02-15T14:00:00Z';
+
+export function resolveKbDateIso(articleOrIso) {
+  if (!articleOrIso) return DEFAULT_KB_UPLOADED_AT;
+  if (typeof articleOrIso === 'string') return articleOrIso;
+  return (
+    articleOrIso.updatedAt ||
+    articleOrIso.reviewedAt ||
+    articleOrIso.uploadedAt ||
+    articleOrIso.createdAt ||
+    DEFAULT_KB_UPLOADED_AT
+  );
+}
+
+export function formatKbDateLabel(articleOrIso) {
+  const raw = resolveKbDateIso(articleOrIso);
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return String(raw).slice(0, 10) || 'Feb 15, 2026';
+  return `${KB_MONTH_NAMES[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`;
+}
+
+const RAW_KNOWLEDGE_BASE_ARTICLES = [
   {
     id: 'kb-cdk-crm-basics',
     title: 'CDK Modern Retail CRM: Unify Login, Adding Customers & Mobile Setup',
     category: 'CRM & Systems',
     section: 'sales',
     source: 'Preston Drive KB — CDK Training.pdf (Rev 02.2026)',
+    uploadedAt: '2026-02-15T14:00:00Z',
+    updatedAt: '2026-02-15T14:00:00Z',
     tags: ['cdk', 'crm', 'unify', 'login', 'mobile app', 'add customer', 'zip code', 'house icon', 'showroom', 'cdku', 'video', '6560', '6561'],
     summary: 'Step-by-step instructions for logging into launch.cdkunify.com, setting up the Modern Retail CRM & CRM Video mobile apps, adding prospects cleanly, and completing daily Organizer follow-up.',
     directAnswer: 'Access CDK Modern Retail CRM on desktop at launch.cdkunify.com using Google Chrome and your Single Sign-On (SSO) credentials. On mobile, download "Modern Retail CRM", enter "Unify" at the login prompt, and sign in with your Preston email and CRM password. When adding a customer, always search First Name + Last Name + Phone first, click the Blue & White House icon after entering the Zip Code, collect two phone numbers plus an email, select Vehicle of Interest, Up Type, and Source, and add detailed notes.',
@@ -84,6 +108,8 @@ export const KNOWLEDGE_BASE_ARTICLES = [
     category: 'CRM & Systems',
     section: 'sales',
     source: 'Preston Drive SOPs — SOP- Vin Solutions - App vs Desktop Operations',
+    uploadedAt: '2026-03-04T14:00:00Z',
+    updatedAt: '2026-03-04T14:00:00Z',
     tags: ['vinsolutions', 'vin', 'crm', 'mobile', 'desktop', 'four square', 'address', 'binocular', 'lead transfer', 'clear tasks', 'print packet', 'claim lead'],
     summary: 'Critical operational differences between the VinSolutions mobile app and desktop web portal so leads, tasks, and four-squares are never delayed.',
     directAnswer: 'Use the VinSolutions mobile app to quickly claim brand-new leads without re-logging in, or scan driver licenses. However, you MUST use the VinSolutions desktop website to request manager lead transfers for existing customers, click the binocular icon to populate State/County before requesting a Four Square, clear "Respond to text" tasks, cancel pending emails after calls, upload email attachments, view daily/monthly activity reports, and print deal packets.',
@@ -104,6 +130,8 @@ export const KNOWLEDGE_BASE_ARTICLES = [
     category: 'Sales Process',
     section: 'sales',
     source: 'Preston Drive KB & SOPs — Steps To The Sale.pdf',
+    uploadedAt: '2026-03-12T14:00:00Z',
+    updatedAt: '2026-03-12T14:00:00Z',
     tags: ['steps to the sale', '12 steps', 'meet and greet', 'autofi', 'trade keys', 'appraisal', 'needs assessment', 'walkaround', 'demo', 'trial close', '1-10', 'credit', 'delivery', 'ddt', 'fordpass', 'lincoln way', 'signature store'],
     summary: 'The complete non-negotiable 12-step Preston showroom road-to-the-sale from greeting outside the doors to Celebration Bay delivery and CSI survey seeding.',
     directAnswer: 'Preston follows a disciplined 12-Step Sales Process: (1) Meet & Greet outside with snack/beverage and consult seating choice, (2) Complete clean CRM/Vin entry ("If it\'s not in Vin, it doesn\'t exist"), (3) NON-NEGOTIABLE: Push to AutoFi and physically hand Trade Keys/Reg/Insurance/Mileage to the manager BEFORE vehicle selection, (4) Deep Needs Assessment, (5) Needs-matched Vehicle Selection, (6) Full Interactive Walk-Around Demo, (7) 1–10 Scale Trial Close, (8) Present AutoFi Numbers for commitment, (9) Credit application AFTER commitment, (10) Detail & Gas with zero dead time, (11) Organized Deal Jacket handoff to Finance, and (12) Celebration Bay Delivery with DDT, FordPass/Lincoln Way, photo, CSI survey seed, and referral ask.',
@@ -129,6 +157,8 @@ export const KNOWLEDGE_BASE_ARTICLES = [
     category: 'Compliance & Disclosures',
     section: 'sales',
     source: 'PAG Compliance Playbook & Delaware Personal Data Privacy Act (DPDPA)',
+    uploadedAt: '2026-03-18T14:00:00Z',
+    updatedAt: '2026-03-18T14:00:00Z',
     tags: ['disclosure', 'call disclosure', 'recorded line', 'recording', 'phone script', 'tcpa', 'opt-in', 'sms', 'credit pull', 'pricing', 'ftc', 'dpdpa', 'compliance'],
     summary: 'Mandatory verbal and written disclosures required on inbound/outbound calls, SMS/video messaging, pricing quotes, and credit applications across MD and DE stores.',
     directAnswer: 'On every inbound and outbound phone call, you must state your name, your Preston dealership store, and clearly disclose within the first 30 seconds that "this call may be recorded or monitored for quality assurance and training" (strictly mandatory under Maryland two-party consent law and PAG group policy). Before sending automated/CRM text messages or walk-around videos, confirm SMS opt-in consent. Never run a credit inquiry without explicit customer authorization, and always quote transparent pricing disclosing applicable tax, tags, doc/processing fee, and freight/destination.',
@@ -158,6 +188,8 @@ Because Preston Automotive Group operates across **Maryland (strict all-party co
     category: 'CRM & Systems',
     section: 'sales',
     source: 'Preston Drive SOPs — SOP- No Internet at The Dealership',
+    uploadedAt: '2026-02-20T14:00:00Z',
+    updatedAt: '2026-02-20T14:00:00Z',
     tags: ['no internet', 'outage', 'wifi down', 'hotspot', 'tethering', 'usb', 'offline', 'mobile'],
     summary: 'How to keep logging CRM leads, communicating with guests, and desking deals when store corporate or guest Wi-Fi goes down.',
     directAnswer: 'When corporate or guest Wi-Fi goes down at the dealership, switch immediately to your smartphone: all core CRM actions can be completed on mobile, and you can tether your phone\'s cellular connection to your showroom workstation via USB cable (USB-to-USB or Ethernet-to-USB), wireless Wi-Fi hotspot, or Bluetooth tethering. Prepare in advance by enabling Google Password Manager in Chrome and installing CDK/VinSolutions mobile apps on Day 1.',
@@ -179,6 +211,8 @@ Because Preston Automotive Group operates across **Maryland (strict all-party co
     category: 'Sales Process',
     section: 'sales',
     source: 'Preston Drive AI Training — Lead Generation and Sales Conversion Strategies',
+    uploadedAt: '2026-03-22T14:00:00Z',
+    updatedAt: '2026-03-22T14:00:00Z',
     tags: ['fqr', 'first quality response', '15 minutes', 'internet lead', 'follow up', 'cadence', 'texting', 'email', 'bdc', 'appointment'],
     summary: 'Response-time standards for internet leads (<15 minutes), what every First Quality Response must contain, and the Day 1 to Day 180 multi-channel cadence.',
     directAnswer: 'Every new internet lead must receive a personalized First Quality Response (FQR) in under 15 minutes—never rely on generic canned auto-responders during business hours. An FQR must answer all specific guest questions, confirm live vehicle availability, provide transparent pricing/payment context, offer a single clear Call-to-Action (VIP test drive or trade valuation), and include full store contact info. Follow the structured cadence across SMS (90% opened within 3 minutes), email, and phone from Day 1 through Day 180.',
@@ -205,6 +239,8 @@ Over **92% of car buyers** research digitally first, and speed + personalization
     category: 'Sales Process',
     section: 'sales',
     source: 'Preston Sales Consultant Playbook & Steps To The Sale (Steps 10–12)',
+    uploadedAt: '2026-03-12T14:00:00Z',
+    updatedAt: '2026-03-12T14:00:00Z',
     tags: ['f&i', 'finance', 'handoff', 'deal jacket', 'warranty', 'gap', 'csi', 'survey', 'celebration bay', 'we owe', 'delivery'],
     summary: 'How Sales Consultants set up smooth F&I turnovers, plant early value seeds for vehicle protection, and consistently earn perfect OEM CSI survey scores.',
     directAnswer: 'For a seamless F&I referral, never quote F&I product prices on the floor, plant a warm introduction to your Finance Manager early ("Our Business Manager will review manufacturer protection and title options with you"), and hand over a 100% complete Deal Jacket (signed worksheet, verified VinSolutions county/address, DL, valid insurance, registration, trade title/payoff, and signed We Owe if applicable). For CSI, complete the Delivery Day Tool (DDT), pair FordPass/Lincoln Way/Bluelink, inspect detail quality before the guest sees the car, celebrate in the Delivery Bay, and explain that the OEM survey arrives by email and anything below 5 stars / Completely Satisfied counts as a fail.',
@@ -230,6 +266,8 @@ OEM CSI scores directly impact both **store manufacturer bonuses** and **individ
     category: 'CRM & Systems',
     section: 'sales',
     source: 'Preston Drive SOPs — SOP- Creating custom client emails using Gemini & Module 1',
+    uploadedAt: '2026-03-25T14:00:00Z',
+    updatedAt: '2026-03-25T14:00:00Z',
     tags: ['gemini', 'ai', 'custom email', 'gems', 'prompt', 'follow up email', 'ethics'],
     summary: 'Standard operating procedure for using Google Gemini and custom Gems to draft personalized client follow-up emails and vehicle comparisons ethically.',
     directAnswer: 'Use Google Gemini (and custom Gems like the Preston Email Generator) to draft tailored follow-up emails, trim-level comparisons, and benefit-focused responses in seconds. Always specify the guest\'s lifestyle priorities (never paste SSNs or sensitive PII), review all vehicle specs/pricing for 100% accuracy before sending, and keep a warm, human tone.',
@@ -248,6 +286,8 @@ OEM CSI scores directly impact both **store manufacturer bonuses** and **individ
     category: 'Handbook & Culture',
     section: 'culture',
     source: 'Preston Automotive Group Employee Handbook & Store Operations Manual',
+    uploadedAt: '2026-01-15T14:00:00Z',
+    updatedAt: '2026-01-15T14:00:00Z',
     tags: ['handbook', 'dress code', 'what to wear', 'schedule', 'hours', 'day 1', 'what to bring', 'commission', 'mini', 'draw', 'pay', '401k', 'pto', 'call off', 'shift swap', 'loaner'],
     summary: 'Official policies on Day 1 readiness, dress code standards, attendance/shift-swap rules, commission structure ($200 mini floor), 401(k)/benefits, and loaner/demo vehicle rules.',
     directAnswer: 'Day 1 starts at 8:30 AM—ask for your Direct Supervisor or Culture Mentor at reception and bring your Driver\'s License, I-9 IDs, state salesperson license paperwork, and direct deposit info. Dress code is Preston branded polo or crisp collared business casual (white-glove tailored business attire at Boulevard Lincoln) with dress slacks, closed-toe shoes, and name badge. Sales commissions pay 25% of front-end gross (after Front We Owes/pack) with a $200 minimum "mini" commission per delivered unit plus unit volume and CSI bonuses. Any absence or shift swap requires advance manager approval in timekeeping at least 2 hours prior to shift start.',
@@ -275,6 +315,8 @@ OEM CSI scores directly impact both **store manufacturer bonuses** and **individ
     category: 'Compliance & Disclosures',
     section: 'culture',
     source: 'Preston Automotive Group Integrity & Ethics Charter',
+    uploadedAt: '2026-01-15T14:00:00Z',
+    updatedAt: '2026-01-15T14:00:00Z',
     tags: ['code of conduct', 'ethics', 'harassment', 'skate', 'lead ownership', 'split deal', 'confidential', 'report concern', 'whistleblower', 'hr'],
     summary: 'Core behavioral standards on guest honesty, zero-harassment workplace culture, CRM lead protection/split-deal rules, and anonymous/confidential concern reporting.',
     directAnswer: 'Preston Automotive Group maintains a strict Code of Conduct built on Guest Integrity, Mutual Respect, CRM Fairness, and Zero Retaliation. All verbal promises to guests must be documented in writing on a signed We Owe. CRM lead skating is prohibited—check CRM before engaging any guest and involve a Sales Manager immediately to log fair split deals when co-assisting. Employees can submit workplace, safety, ethics, or payroll concerns confidentially (named or 100% anonymous) directly in the Culture & Compliance Hub.',
@@ -293,6 +335,8 @@ OEM CSI scores directly impact both **store manufacturer bonuses** and **individ
     category: 'Handbook & Culture',
     section: 'culture',
     source: 'Preston Drive KB — Mentoring.pdf & Preston 1500 Initiative Memo',
+    uploadedAt: '2026-02-10T14:00:00Z',
+    updatedAt: '2026-02-10T14:00:00Z',
     tags: ['mentor', 'buddy', 'culture mentor', 'pag 1500', 'community', 'charity', 'onboarding', 'coaching'],
     summary: 'How Preston pairs every new hire with a dedicated Culture Mentor / Peer Buddy and rallies all rooftops around community-giving campaigns like PAG 1500.',
     directAnswer: 'Every new Preston team member is paired on Day 1 with an experienced Peer Buddy / Culture Mentor who shadows early deals, answers day-to-day showroom questions, and meets weekly using our 9-Tenet Mentoring framework (Clear Objectives, Tools, Empowerment, Accessibility, and Paying It Forward). Culturally, all stores unite around group-wide drives like the PAG 1500 Initiative—connecting 1,500 families with vehicles while donating competition winnings to local Delmarva charities supporting veterans, first responders, and youth.',
@@ -316,6 +360,8 @@ At Preston Automotive Group, sales excellence fuels local community giving:
     category: 'Product & Lot Operations',
     section: 'sales',
     source: 'Preston Drive KB — 2027 Lincoln Nautilus Product Information Guide & Locate SOP',
+    uploadedAt: '2026-04-02T14:00:00Z',
+    updatedAt: '2026-04-02T14:00:00Z',
     tags: ['lincoln', 'nautilus', '2027', 'black label', 'premiere', 'reserve', 'bluecruise', 'rejuvenate', 'hybrid', 'walkaround', 'locate', 'dx'],
     summary: 'Key walk-around talking points for the 2027 Lincoln Nautilus SUV (100A/101A Premiere, Reserve, Black Label, Rejuvenate, BlueCruise, Renew & Jet Appearance Packages) and DX vehicle locates.',
     directAnswer: 'For product walk-arounds on our flagship luxury SUV, the 2027 Lincoln Nautilus features updated front seat designs across all trims, Premiere series 100A/101A packaging, panoramic Lincoln Digital Experience, hands-free Lincoln BlueCruise highway driving, Lincoln Rejuvenate (multi-sensory seat massage, ambient lighting, screen visuals & Digital Scent), Revel Ultima 3D Audio, Open-on-Approach Power Liftgate, and the new Renew & Jet Appearance Packages. If a guest needs a specific color/trim not on your lot, submit a DX Locate sheet (Guest Name, Year, Make, Model, Color, Trim) to your inventory manager.',
@@ -326,6 +372,11 @@ At Preston Automotive Group, sales excellence fuels local community giving:
 - **Dealer Exchange (DX) Vehicle Locates:** When matching a specific build across PAG or regional inventory, log Guest Name, Year, Make, Model, Exterior/Interior Color, Trim, and Deposit/Deal Notes on the **Locate Tracker** with your Sales Manager.`
   }
 ];
+
+export const KNOWLEDGE_BASE_ARTICLES = RAW_KNOWLEDGE_BASE_ARTICLES.map((art) => ({
+  ...art,
+  uploadedDateLabel: formatKbDateLabel(art)
+}));
 
 export const SALES_TRAINING_MODULES = [
   {
@@ -626,6 +677,8 @@ function tokenize(text) {
 function expandTokens(tokens) {
   const expanded = new Set(tokens);
   for (const t of tokens) {
+    if (t.length > 4 && t.endsWith('s')) expanded.add(t.slice(0, -1));
+    else if (t.length > 3) expanded.add(`${t}s`);
     if (SYNONYM_MAP[t]) {
       for (const s of SYNONYM_MAP[t]) expanded.add(s);
     }
@@ -647,8 +700,13 @@ export async function parseAndAnswerQuestion(query, customArticles = [], geminiA
   const cleanQuery = String(query || '').trim();
   const allArticles = [...customArticles, ...KNOWLEDGE_BASE_ARTICLES];
   const rawTokens = tokenize(cleanQuery);
-  const stopWords = new Set(['the', 'is', 'at', 'which', 'on', 'in', 'for', 'to', 'of', 'and', 'or', 'what', 'how', 'when', 'where', 'who', 'why', 'do', 'does', 'can', 'my', 'our', 'we', 'are', 'be', 'if', 'an', 'as', 'preston']);
+  const stopWords = new Set(['the', 'is', 'at', 'which', 'on', 'in', 'for', 'to', 'of', 'and', 'or', 'what', 'how', 'when', 'where', 'who', 'why', 'do', 'does', 'can', 'my', 'our', 'we', 'are', 'be', 'if', 'an', 'as', 'preston', 'regarding', 'about', 'tell', 'me']);
   const meaningfulTokens = rawTokens.filter((t) => !stopWords.has(t));
+  const stemSet = new Set(meaningfulTokens);
+  for (const t of meaningfulTokens) {
+    if (t.length > 4 && t.endsWith('s')) stemSet.add(t.slice(0, -1));
+    else if (t.length > 3) stemSet.add(`${t}s`);
+  }
   const searchTokens = expandTokens(meaningfulTokens.length ? meaningfulTokens : rawTokens);
   const intent = detectIntent(cleanQuery);
   const qLower = cleanQuery.toLowerCase();
@@ -656,6 +714,7 @@ export async function parseAndAnswerQuestion(query, customArticles = [], geminiA
   const scored = allArticles.map((article) => {
     let score = 0;
     const titleLower = article.title.toLowerCase();
+    const titleWords = new Set(tokenize(titleLower));
     const summaryLower = (article.summary || '').toLowerCase();
     const contentLower = (article.content || '').toLowerCase();
     const directLower = (article.directAnswer || '').toLowerCase();
@@ -667,9 +726,10 @@ export async function parseAndAnswerQuestion(query, customArticles = [], geminiA
       if (qLower.includes(tag)) score += 18;
     }
     for (const token of searchTokens) {
-      const isOriginal = meaningfulTokens.includes(token);
-      const weight = isOriginal ? 1.0 : 0.55;
-      if (titleLower.includes(token)) score += 10 * weight;
+      const isOriginalOrStem = stemSet.has(token);
+      const weight = meaningfulTokens.includes(token) ? 1.0 : (isOriginalOrStem ? 0.95 : 0.55);
+      if (titleWords.has(token)) score += 19 * weight;
+      else if (titleLower.includes(token)) score += 11 * weight;
       if (tagsLower.some((tg) => tg.includes(token))) score += 9 * weight;
       if (categoriesLower.includes(token)) score += 6 * weight;
       if (directLower.includes(token)) score += 6 * weight;
@@ -680,17 +740,20 @@ export async function parseAndAnswerQuestion(query, customArticles = [], geminiA
     // Phrase bigrams boost
     for (let i = 0; i < meaningfulTokens.length - 1; i++) {
       const bigram = `${meaningfulTokens[i]} ${meaningfulTokens[i + 1]}`;
-      if (titleLower.includes(bigram) || tagsLower.includes(bigram)) score += 22;
+      if (titleLower.includes(bigram) || tagsLower.includes(bigram)) score += 24;
       else if (contentLower.includes(bigram)) score += 12;
     }
 
-    return { article, score };
+    const updatedMs = new Date(resolveKbDateIso(article)).getTime() || 0;
+    return { article, score, updatedMs };
   });
 
-  scored.sort((a, b) => b.score - a.score);
+  scored.sort((a, b) => b.score - a.score || b.updatedMs - a.updatedMs);
   const topMatches = scored.filter((s) => s.score > 0).slice(0, 3);
   const primary = topMatches[0]?.article || KNOWLEDGE_BASE_ARTICLES[0];
   const supporting = topMatches.slice(1).map((m) => m.article);
+  const primaryDateIso = resolveKbDateIso(primary);
+  const primaryDateLabel = formatKbDateLabel(primary);
 
   let synthesizedAnswer = '';
   let usedModel = 'pag-grounded-nlp';
@@ -699,7 +762,7 @@ export async function parseAndAnswerQuestion(query, customArticles = [], geminiA
   if (apiKey) {
     try {
       const contextDocs = (topMatches.length ? topMatches.map((m) => m.article) : KNOWLEDGE_BASE_ARTICLES.slice(0, 4))
-        .map((a, idx) => `[Source ${idx + 1}: ${a.title} (${a.source})]\nSummary: ${a.directAnswer}\nDetails:\n${a.content}`)
+        .map((a, idx) => `[Source ${idx + 1}: ${a.title} (${a.source}) | Uploaded / Last Updated: ${formatKbDateLabel(a)}]\nSummary: ${a.directAnswer}\nDetails:\n${a.content}`)
         .join('\n\n---\n\n');
 
       const resp = await fetch(
@@ -710,7 +773,7 @@ export async function parseAndAnswerQuestion(query, customArticles = [], geminiA
           body: JSON.stringify({
             systemInstruction: {
               parts: [{
-                text: 'You are the Preston Automotive Group Onboarding Assistant. Answer the employee\'s natural-language question accurately, concisely, and warmly using ONLY the provided Preston Knowledge Base sources. Cite the exact source name, highlight non-negotiable compliance or process rules clearly, and use clean bullet points when helpful.'
+                text: 'You are the Preston Automotive Group Onboarding Assistant. Answer the employee\'s natural-language question accurately, concisely, and warmly using ONLY the provided Preston Knowledge Base sources. Always cite the exact source name AND its "Uploaded / Last Updated" date so employees know how current the information is, preferring the most recently updated source when rules overlap.'
               }]
             },
             contents: [{
@@ -726,6 +789,9 @@ export async function parseAndAnswerQuestion(query, customArticles = [], geminiA
         const candidateText = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('').trim();
         if (candidateText) {
           synthesizedAnswer = candidateText;
+          if (!candidateText.includes(primaryDateLabel)) {
+            synthesizedAnswer += `\n\n**Source:** *${primary.title}* — **Uploaded / Updated:** ${primaryDateLabel}`;
+          }
           usedModel = 'gemini-2.5-flash';
         }
       }
@@ -736,7 +802,7 @@ export async function parseAndAnswerQuestion(query, customArticles = [], geminiA
 
   if (!synthesizedAnswer) {
     if (topMatches.length === 0) {
-      synthesizedAnswer = `Here is what our Preston Automotive Group onboarding guides recommend regarding **"${cleanQuery}"**:\n\n` +
+      synthesizedAnswer = `Here is what our Preston Automotive Group onboarding guides recommend regarding **"${cleanQuery}"** *(Baseline Guide Updated: ${primaryDateLabel})*:\n\n` +
         `I couldn't find an exact keyword match for every term in your question, so here are the core Day-1 hubs most helpful to check:\n` +
         `- **CRM & Systems:** Log into CDK Modern Retail CRM at \`launch.cdkunify.com\` (or enter \`"Unify"\` in the mobile app) and check the VinSolutions Desktop vs. Mobile SOP.\n` +
         `- **Showroom Process:** Follow the **12 Steps to the Sale**—always push to AutoFi and hand trade keys to a desk manager at Step 3 before vehicle selection.\n` +
@@ -744,9 +810,9 @@ export async function parseAndAnswerQuestion(query, customArticles = [], geminiA
         `- **Need Direct Help?** Reach out to your assigned **Culture Mentor** or **Direct Supervisor** listed in your Account tab.`;
     } else {
       const secondaryNote = supporting.length
-        ? `\n\n**Related Preston Guides:** ${supporting.map((s) => `*${s.title}* (${normalizeKbCategories(s.categories ?? s.category).join(' • ')})`).join(' • ')}`
+        ? `\n\n**Related Preston Guides:** ${supporting.map((s) => `*${s.title}* (${normalizeKbCategories(s.categories ?? s.category).join(' • ')} • Updated ${formatKbDateLabel(s)})`).join(' • ')}`
         : '';
-      synthesizedAnswer = `${primary.directAnswer}\n\n**Source:** *${primary.title}* — \`${primary.source}\`${secondaryNote}`;
+      synthesizedAnswer = `${primary.directAnswer}\n\n**Source:** *${primary.title}* — \`${primary.source}\` • **Uploaded / Updated:** ${primaryDateLabel}${secondaryNote}`;
     }
   }
 
@@ -757,22 +823,33 @@ export async function parseAndAnswerQuestion(query, customArticles = [], geminiA
     understoodKeywords: meaningfulTokens.slice(0, 8),
     engine: usedModel,
     answer: synthesizedAnswer,
+    uploadedAt: primary.uploadedAt || primary.createdAt || primaryDateIso,
+    updatedAt: primaryDateIso,
+    uploadedDateLabel: primaryDateLabel,
     primaryArticle: {
       id: primary.id,
       title: primary.title,
       category: primaryCats.join(' • '),
       categories: primaryCats,
       source: primary.source,
+      uploadedAt: primary.uploadedAt || primary.createdAt || primaryDateIso,
+      updatedAt: primaryDateIso,
+      uploadedDateLabel: primaryDateLabel,
       content: primary.content
     },
     citations: (topMatches.length ? topMatches : [{ article: primary, score: 1 }]).map(({ article, score }) => {
       const artCats = normalizeKbCategories(article.categories ?? article.category);
+      const artDateIso = resolveKbDateIso(article);
+      const artDateLabel = formatKbDateLabel(article);
       return {
         id: article.id,
         title: article.title,
         category: artCats.join(' • '),
         categories: artCats,
         source: article.source,
+        uploadedAt: article.uploadedAt || article.createdAt || artDateIso,
+        updatedAt: artDateIso,
+        uploadedDateLabel: artDateLabel,
         relevanceScore: Math.min(99, Math.max(62, Math.round(score * 1.8)))
       };
     })

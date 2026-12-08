@@ -281,5 +281,46 @@ const loggedRegEmail = await dispatchEmail(testDb, {
 assert.equal(loggedRegEmail.recipient, 'casey.mentored@prestonmotor.com');
 assert.equal(loggedRegEmail.category, 'new_employee_registration');
 
+// 14. Verify Upload / Update Date appears on Knowledge Base & SOP Library entries and Natural-Language Q&A responses (e.g., "Lincoln Loaners")
+const kbMod = await import('./knowledge_base.mjs');
+const lincolnArticle = testDb.createCustomKbArticle({
+  title: 'Lincoln Loaners',
+  categories: ['Product & Lot Operations', 'Sales Process'],
+  tags: ['lincoln', 'loaner', 'loaners', 'service loaner'],
+  directAnswer: 'Active Lincoln Loaners units are s196, s415, lm26032, and lm26105. Always verify driver license, insurance card, and signed Lincoln Luxury loaner agreement before releasing keys.',
+  submittedByUser: {
+    id: obi.id,
+    name: obi.name,
+    email: obi.email,
+    roleType: 'admin',
+    jobRole: obi.job_role,
+    location: obi.location
+  }
+});
+assert.equal(lincolnArticle.status, 'approved');
+const expectedTodayLabel = kbMod.formatKbDateLabel(lincolnArticle.updatedAt);
+assert.equal(lincolnArticle.uploadedDateLabel, expectedTodayLabel, 'Custom KB article exposes formatted uploadedDateLabel');
+
+const combinedArticles = [...testDb.listCustomKbArticles(), ...kbMod.KNOWLEDGE_BASE_ARTICLES];
+for (const art of combinedArticles) {
+  assert.ok(art.uploadedAt, `Article ${art.id} has uploadedAt`);
+  assert.ok(art.updatedAt, `Article ${art.id} has updatedAt`);
+  assert.ok(art.uploadedDateLabel && /[A-Z][a-z]{2} \d{1,2}, \d{4}/.test(art.uploadedDateLabel), `Article ${art.id} has readable uploadedDateLabel (${art.uploadedDateLabel})`);
+}
+
+const loanerQa = await kbMod.parseAndAnswerQuestion('What is the latest policy regarding Lincoln loaners?', combinedArticles);
+assert.equal(loanerQa.primaryArticle.title, 'Lincoln Loaners', 'Dedicated Lincoln Loaners entry ranks #1 for loaners query');
+assert.equal(loanerQa.uploadedDateLabel, expectedTodayLabel, 'Q&A response exposes uploadedDateLabel');
+assert.equal(loanerQa.primaryArticle.uploadedDateLabel, expectedTodayLabel, 'Q&A primaryArticle exposes uploadedDateLabel');
+assert.ok(loanerQa.answer.includes(expectedTodayLabel), 'Synthesized Q&A answer text includes upload/update date');
+for (const cit of loanerQa.citations) {
+  assert.ok(cit.uploadedDateLabel && /[A-Z][a-z]{2} \d{1,2}, \d{4}/.test(cit.uploadedDateLabel), `Citation ${cit.title} includes uploadedDateLabel`);
+}
+const handbookCit = loanerQa.citations.find((c) => c.id === 'kb-employee-handbook');
+if (handbookCit) {
+  assert.equal(handbookCit.uploadedDateLabel, 'Jan 15, 2026', 'Older Employee Handbook citation displays Jan 15, 2026 for date comparison');
+}
+
 console.log('ALL BACKEND TESTS PASSED SUCCESSFULLY!');
 try { fs.unlinkSync(tmpDbPath); } catch {}
+

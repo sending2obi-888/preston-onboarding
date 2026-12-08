@@ -113,7 +113,7 @@ class ManagerAutomationTab extends StatelessWidget {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                '${req['category']} • Submitted by ${req['submittedByName'] ?? 'Team Member'} (${req['submittedByRole'] ?? 'Employee'} • ${req['submittedByLocation'] ?? 'PAG'})',
+                                '${req['category']} • Uploaded ${OnboardingService.formatKbDate(req)} • Submitted by ${req['submittedByName'] ?? 'Team Member'} (${req['submittedByRole'] ?? 'Employee'} • ${req['submittedByLocation'] ?? 'PAG'})',
                                 style: const TextStyle(
                                   fontSize: 12,
                                   fontWeight: FontWeight.w700,

@@ -365,7 +365,59 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                           ),
                         ],
                       ),
-                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFDCFCE7),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.event_available_outlined,
+                                    size: 14, color: Color(0xFF166534)),
+                                const SizedBox(width: 5),
+                                Text(
+                                  'Uploaded / Updated: ${OnboardingService.formatKbDate(_qaResult)}',
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    color: Color(0xFF166534),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (_qaResult!['primaryArticle'] is Map &&
+                              (_qaResult!['primaryArticle']['category'] ?? '')
+                                  .toString()
+                                  .isNotEmpty)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFE0ECFF),
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                _qaResult!['primaryArticle']['category']
+                                    .toString(),
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: Color(0xFF1363C6),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
                       Container(
                         padding: const EdgeInsets.all(14),
                         decoration: BoxDecoration(
@@ -377,6 +429,44 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                           style: const TextStyle(height: 1.5),
                         ),
                       ),
+                      if ((_qaResult!['citations'] as List? ?? [])
+                          .isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        const Text(
+                          'Matched Sources (Tap to compare upload dates & full guides):',
+                          style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.black54),
+                        ),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: (_qaResult!['citations'] as List)
+                              .whereType<Map>()
+                              .map((rawCit) {
+                            final cit = Map<String, dynamic>.from(rawCit);
+                            final citDate =
+                                OnboardingService.formatKbDate(cit);
+                            return ActionChip(
+                              label: Text(
+                                '${cit['title']} • Updated $citDate',
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                              onPressed: () {
+                                final fullArt = _svc.articles.firstWhere(
+                                  (a) =>
+                                      a['id'].toString() ==
+                                      cit['id'].toString(),
+                                  orElse: () => cit,
+                                );
+                                _showArticleDialog(context, fullArt);
+                              },
+                            );
+                          }).toList(),
+                        ),
+                      ],
                     ],
                   ],
                 ),
@@ -400,7 +490,7 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                       ...myPending.map((p) => Padding(
                             padding: const EdgeInsets.only(bottom: 6),
                             child: Text(
-                              '• ${p['title']} (${p['category']}) — Sent to Admins for approval',
+                              '• ${p['title']} (${p['category']}) • Uploaded ${OnboardingService.formatKbDate(p)} — Sent to Admins for approval',
                               style: const TextStyle(fontSize: 13),
                             ),
                           )),
@@ -418,6 +508,7 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
             ..._svc.articles.map((art) {
               final id = art['id'].toString();
               final fav = _svc.isFavorited('kb_article', id);
+              final dateLabel = OnboardingService.formatKbDate(art);
               return Card(
                 margin: const EdgeInsets.only(bottom: 10),
                 child: ListTile(
@@ -427,10 +518,25 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                   ),
                   subtitle: Padding(
                     padding: const EdgeInsets.only(top: 4),
-                    child: Text(
-                      (art['directAnswer'] ?? art['summary'] ?? '').toString(),
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${art['category']} • Updated: $dateLabel',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF1363C6),
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          (art['directAnswer'] ?? art['summary'] ?? '')
+                              .toString(),
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
                     ),
                   ),
                   trailing: IconButton(
@@ -449,32 +555,81 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                       setState(() {});
                     },
                   ),
-                  onTap: () {
-                    showDialog(
-                      context: context,
-                      builder: (_) => AlertDialog(
-                        title: Text(art['title'].toString()),
-                        content: SingleChildScrollView(
-                          child: Text(
-                            '${art['directAnswer']}\n\n${art['content'] ?? ''}',
-                            style: const TextStyle(height: 1.5),
-                          ),
-                        ),
-                        actions: [
-                          TextButton(
-                            onPressed: () => Navigator.pop(context),
-                            child: const Text('Close'),
-                          ),
-                        ],
-                      ),
-                    );
-                  },
+                  onTap: () => _showArticleDialog(context, art),
                 ),
               );
             }),
           ],
         );
       },
+    );
+  }
+
+  void _showArticleDialog(BuildContext context, Map<String, dynamic> art) {
+    final dateLabel = OnboardingService.formatKbDate(art);
+    showDialog(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: Text(art['title'].toString()),
+        content: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF0F7FF),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Uploaded / Updated: $dateLabel',
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w800,
+                        color: Color(0xFF166534),
+                      ),
+                    ),
+                    if ((art['category'] ?? '').toString().isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        'Categories: ${art['category']}',
+                        style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF1363C6)),
+                      ),
+                    ],
+                    if ((art['source'] ?? '').toString().isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        'Source: ${art['source']}',
+                        style: const TextStyle(
+                            fontSize: 11.5, color: Colors.black54),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                '${art['directAnswer'] ?? ''}\n\n${art['content'] ?? ''}',
+                style: const TextStyle(height: 1.5),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -548,15 +703,39 @@ class _CultureComplianceTabState extends State<CultureComplianceTab> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text('Employee Handbook',
-                    style:
-                        TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text('Employee Handbook',
+                        style: TextStyle(
+                            fontSize: 17, fontWeight: FontWeight.w800)),
+                    Text(
+                      'Updated: ${OnboardingService.formatKbDate(handbook)}',
+                      style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFF1363C6)),
+                    ),
+                  ],
+                ),
                 const SizedBox(height: 6),
                 Text(handbook['directAnswer'].toString()),
                 const Divider(height: 24),
-                const Text('Code of Conduct',
-                    style:
-                        TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text('Code of Conduct',
+                        style: TextStyle(
+                            fontSize: 17, fontWeight: FontWeight.w800)),
+                    Text(
+                      'Updated: ${OnboardingService.formatKbDate(conduct)}',
+                      style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFF1363C6)),
+                    ),
+                  ],
+                ),
                 const SizedBox(height: 6),
                 Text(conduct['directAnswer'].toString()),
               ],

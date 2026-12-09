@@ -1895,7 +1895,7 @@ function renderAskView(stage) {
           <h2>Knowledge Base &amp; SOP Library</h2>
           <p class="stage-subtitle">Sourced from Preston Drive Knowledge Base, CDK &amp; VinSolutions SOPs, 12 Steps to the Sale, and Employee Handbook — showing upload/update dates, attached files, <strong>📎 Add Files</strong>, and <strong>✎ Suggest Edit</strong> on every entry.</p>
         </div>
-        <div style="min-width:240px;">
+        <div style="min-width:min(100%, 240px);">
           <input type="text" id="input-kb-filter" placeholder="Filter guides or files by keyword..." value="${escapeHtml(state.kbSearchFilter)}" />
         </div>
       </div>
@@ -3927,7 +3927,7 @@ function renderAdminView(stage) {
               Deleting an entry permanently removes it (and any attached files) across all devices, user accounts, and guest sessions.
             </p>
           </div>
-          <div style="min-width:240px;">
+          <div style="min-width:min(100%, 240px);">
             <input type="search" id="admin-kb-manage-filter" value="${escapeHtml(state.adminKbFilter || '')}" placeholder="Filter entries by title or category..." />
           </div>
         </div>
@@ -4129,7 +4129,7 @@ function renderAdminView(stage) {
           <div style="display:flex; flex-direction:column; gap:0.65rem;">
             ${pendingNewKb.map((req) => `
               <div style="background:#ffffff; border:1px solid var(--border-subtle); border-radius:8px; padding:0.85rem 1rem; display:flex; justify-content:space-between; align-items:flex-start; gap:1rem; flex-wrap:wrap;">
-                <div style="flex:1; min-width:240px;">
+                <div style="flex:1; min-width:min(100%, 240px);">
                   <div style="display:flex; flex-wrap:wrap; gap:0.35rem; align-items:center;">
                     ${renderCategoryBadges(req, 'badge-warn')}
                     <span class="badge badge-neutral">Uploaded ${escapeHtml(getArticleDateLabel(req))}</span>

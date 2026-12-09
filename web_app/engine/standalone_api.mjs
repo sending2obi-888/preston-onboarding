@@ -18,6 +18,14 @@ import {
   parseAndAnswerQuestion
 } from './knowledge_base.mjs';
 import { ROLEPLAY_SCENARIOS, processRoleplayTurn } from './ai_roleplay.mjs';
+import {
+  mergeKbCloudPayloads,
+  publishKbCloudDelta,
+  pullKbCloudState,
+  subscribeKbCloudSse,
+  fetchAttachmentDataUrlFromCloudUrl,
+  isCloudKbSyncDisabled
+} from './cloud_kb_sync.mjs';
 
 const STORAGE_KEY = 'pag_gh_webapp_db_v1';
 const IDB_NAME = 'pag_kb_files_idb_v1';
@@ -635,6 +643,8 @@ async function createInitialSeedStore({ skipDefaultAdmin = false } = {}) {
     customKbArticles: [],
     kbEditSuggestions: [],
     kbAttachments: [],
+    deletedKbArticleIds: {},
+    deletedKbAttachmentIds: {},
     outboxMessages: [],
     settings: {
       public_web_app_url: DEFAULT_PUBLIC_WEB_APP_URL,
@@ -1169,6 +1179,12 @@ async function loadStore() {
         if (parsed && Array.isArray(parsed.users)) {
           if (!Array.isArray(parsed.kbEditSuggestions)) parsed.kbEditSuggestions = [];
           if (!Array.isArray(parsed.kbAttachments)) parsed.kbAttachments = [];
+          if (!parsed.deletedKbArticleIds || typeof parsed.deletedKbArticleIds !== 'object') {
+            parsed.deletedKbArticleIds = {};
+          }
+          if (!parsed.deletedKbAttachmentIds || typeof parsed.deletedKbAttachmentIds !== 'object') {
+            parsed.deletedKbAttachmentIds = {};
+          }
           if (ensureAdmin8886InStore(parsed)) {
             localStorage.setItem(STORAGE_KEY, JSON.stringify(parsed));
           }
@@ -1192,6 +1208,12 @@ async function loadStore() {
   if (!Array.isArray(memoryFallbackStore.kbAttachments)) {
     memoryFallbackStore.kbAttachments = [];
   }
+  if (!memoryFallbackStore.deletedKbArticleIds || typeof memoryFallbackStore.deletedKbArticleIds !== 'object') {
+    memoryFallbackStore.deletedKbArticleIds = {};
+  }
+  if (!memoryFallbackStore.deletedKbAttachmentIds || typeof memoryFallbackStore.deletedKbAttachmentIds !== 'object') {
+    memoryFallbackStore.deletedKbAttachmentIds = {};
+  }
   ensureAdmin8886InStore(memoryFallbackStore);
   return memoryFallbackStore;
 }
@@ -1204,8 +1226,145 @@ function saveStore(store) {
   }
 }
 
+let cloudInitialBootDone = false;
+let cloudLastPullAtMs = 0;
+let cloudLastNtfyEventTime = 0;
+let cloudActivePullPromise = null;
+let cloudSseHandle = null;
+
+function emitGlobalKbSyncSignal(reason = 'kb_updated') {
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const bc = new BroadcastChannel('pag_kb_live_sync');
+      bc.postMessage({ type: 'kb_sync', reason, updatedAt: new Date().toISOString() });
+      bc.close();
+    }
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('pag-kb-sync', { detail: { reason } }));
+    }
+  } catch {}
+}
+
+function applyCloudKbPayloadIntoStore(store, incomingCloudPayload) {
+  if (!store || !incomingCloudPayload) return false;
+  const { changed, state: merged } = mergeKbCloudPayloads(
+    {
+      kbRevision: store.kbCloudRevision || 1,
+      customKbArticles: store.customKbArticles || [],
+      kbEditSuggestions: store.kbEditSuggestions || [],
+      kbAttachments: store.kbAttachments || [],
+      deletedKbArticleIds: store.deletedKbArticleIds || {},
+      deletedKbAttachmentIds: store.deletedKbAttachmentIds || {},
+      announcements: store.announcements || []
+    },
+    incomingCloudPayload
+  );
+  if (changed) {
+    store.kbCloudRevision = merged.kbRevision;
+    store.customKbArticles = merged.customKbArticles;
+    store.kbEditSuggestions = merged.kbEditSuggestions;
+    store.kbAttachments = merged.kbAttachments;
+    store.deletedKbArticleIds = merged.deletedKbArticleIds;
+    store.deletedKbAttachmentIds = merged.deletedKbAttachmentIds;
+    store.announcements = merged.announcements;
+    saveStore(store);
+  }
+  return changed;
+}
+
+export async function syncStandaloneKbFromCloud({ store = null, force = false } = {}) {
+  if (isCloudKbSyncDisabled()) return false;
+  const nowMs = Date.now();
+  if (!force && cloudInitialBootDone && nowMs - cloudLastPullAtMs < 4000) {
+    return false;
+  }
+  if (cloudActivePullPromise) {
+    const res = await cloudActivePullPromise;
+    if (store && typeof localStorage !== 'undefined') {
+      const latest = await loadStore();
+      store.customKbArticles = latest.customKbArticles;
+      store.kbEditSuggestions = latest.kbEditSuggestions;
+      store.kbAttachments = latest.kbAttachments;
+      store.deletedKbArticleIds = latest.deletedKbArticleIds;
+      store.deletedKbAttachmentIds = latest.deletedKbAttachmentIds;
+      store.announcements = latest.announcements;
+    }
+    return res;
+  }
+
+  cloudActivePullPromise = (async () => {
+    try {
+      const isFirstBoot = !cloudInitialBootDone;
+      const pulled = await pullKbCloudState({
+        includeSnapshot: isFirstBoot || force,
+        includeCheckpoint: isFirstBoot || force,
+        sinceUnixSec: isFirstBoot ? 0 : cloudLastNtfyEventTime
+      });
+      if (pulled.maxEventTime > cloudLastNtfyEventTime) {
+        cloudLastNtfyEventTime = pulled.maxEventTime;
+      }
+      cloudInitialBootDone = true;
+      cloudLastPullAtMs = Date.now();
+      if (!pulled.ok) return false;
+
+      const targetStore = store || (await loadStore());
+      const changed = applyCloudKbPayloadIntoStore(targetStore, pulled.state);
+      if (changed) {
+        emitGlobalKbSyncSignal('kb_cloud_pulled');
+      }
+      return changed;
+    } catch {
+      return false;
+    } finally {
+      cloudActivePullPromise = null;
+    }
+  })();
+
+  return cloudActivePullPromise;
+}
+
+async function pushStandaloneKbDeltaToCloud(delta) {
+  if (isCloudKbSyncDisabled()) return;
+  try {
+    const res = await publishKbCloudDelta(delta, {
+      resolveAttachmentDataUrl: (attId) => getStandaloneAttachmentBlob(attId, '')
+    });
+    if (res?.ok && Array.isArray(res.kbAttachments) && res.kbAttachments.length > 0) {
+      const latestStore = await loadStore();
+      let updatedUrls = false;
+      for (const uploaded of res.kbAttachments) {
+        if (!uploaded?.id || !uploaded.cloudUrl) continue;
+        const found = (latestStore.kbAttachments || []).find((a) => a.id === uploaded.id);
+        if (found && !found.cloudUrl) {
+          found.cloudUrl = uploaded.cloudUrl;
+          updatedUrls = true;
+        }
+      }
+      if (updatedUrls) saveStore(latestStore);
+    }
+  } catch {}
+}
+
+export function startStandaloneCloudKbLiveStream() {
+  if (isCloudKbSyncDisabled() || cloudSseHandle) return cloudSseHandle;
+  cloudSseHandle = subscribeKbCloudSse(async (delta, evTime) => {
+    if (evTime && evTime >= cloudLastNtfyEventTime) {
+      cloudLastNtfyEventTime = evTime + 1;
+    }
+    const latestStore = await loadStore();
+    const changed = applyCloudKbPayloadIntoStore(latestStore, delta);
+    if (changed) {
+      emitGlobalKbSyncSignal('kb_cloud_sse');
+    }
+  });
+  return cloudSseHandle;
+}
+
 export async function resetStandaloneWorkspace({ skipDefaultAdmin = false } = {}) {
   memoryAttachmentBlobs.clear();
+  cloudInitialBootDone = false;
+  cloudLastPullAtMs = 0;
+  cloudLastNtfyEventTime = 0;
   const seeded = await createInitialSeedStore({ skipDefaultAdmin });
   saveStore(seeded);
   return seeded;
@@ -1223,6 +1382,12 @@ export async function importStandaloneWorkspaceJson(jsonText) {
   }
   if (!Array.isArray(parsed.kbEditSuggestions)) parsed.kbEditSuggestions = [];
   if (!Array.isArray(parsed.kbAttachments)) parsed.kbAttachments = [];
+  if (!parsed.deletedKbArticleIds || typeof parsed.deletedKbArticleIds !== 'object') {
+    parsed.deletedKbArticleIds = {};
+  }
+  if (!parsed.deletedKbAttachmentIds || typeof parsed.deletedKbAttachmentIds !== 'object') {
+    parsed.deletedKbAttachmentIds = {};
+  }
   saveStore(parsed);
   return parsed;
 }
@@ -2843,10 +3008,13 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
   };
 
   if (pathname === '/api/kb/articles' && method === 'GET') {
+    const forceCloud = urlObj.searchParams.get('forceSync') === '1';
+    await syncStandaloneKbFromCloud({ store, force: forceCloud });
     const user = optionalUser();
     const isLeader = Boolean(user && (user.roleType === 'admin' || user.roleType === 'manager'));
     const isAdmin = Boolean(user && user.roleType === 'admin');
     return {
+      kbRevision: store.kbCloudRevision || 1,
       articles: getCombinedStandaloneKb(store),
       isGuest: !user,
       myPendingKbSubmissions: user ? listUserPendingKb(store, user.id) : [],
@@ -2858,9 +3026,22 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
 
   if (pathname.startsWith('/api/kb/attachments/') && method === 'GET') {
     const attId = decodeURIComponent(pathname.slice('/api/kb/attachments/'.length));
-    const found = (store.kbAttachments || []).find((a) => a.id === attId);
+    let found = (store.kbAttachments || []).find((a) => a.id === attId);
+    if (!found) {
+      await syncStandaloneKbFromCloud({ store, force: true });
+      found = (store.kbAttachments || []).find((a) => a.id === attId);
+    }
     if (found) {
-      const dataUrl = await getStandaloneAttachmentBlob(found.id, found.inlineDataUrl || '');
+      let dataUrl = await getStandaloneAttachmentBlob(found.id, found.inlineDataUrl || '');
+      if (!dataUrl && (found.cloudUrl || found.externalUrl)) {
+        dataUrl = await fetchAttachmentDataUrlFromCloudUrl(
+          found.cloudUrl || found.externalUrl,
+          found.mimeType || 'application/octet-stream'
+        );
+        if (dataUrl) {
+          await putStandaloneAttachmentBlob(found.id, dataUrl);
+        }
+      }
       return {
         ok: true,
         attachment: {
@@ -2931,6 +3112,14 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
         : [];
     const addedAttachments = await addStandaloneKbAttachments(store, articleId, incoming, actor);
     saveStore(store);
+    const updatedCustomArt = store.customKbArticles.find((a) => a.id === articleId);
+    const createdRawAtts = (store.kbAttachments || []).filter((a) =>
+      addedAttachments.some((ad) => ad.id === a.id)
+    );
+    await pushStandaloneKbDeltaToCloud({
+      kbAttachments: createdRawAtts,
+      customKbArticles: updatedCustomArt ? [updatedCustomArt] : []
+    });
     broadcastStandaloneKbSync('kb_attachments_added');
 
     const attMap = getStandaloneAttachmentsMap(store);
@@ -2967,9 +3156,15 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
     if (user.roleType !== 'admin' && existing.uploadedByUserId !== user.id) {
       throw HttpError(403, 'Only an Administrator or the uploader can remove this file.');
     }
+    const delNow = new Date().toISOString();
+    store.deletedKbAttachmentIds = store.deletedKbAttachmentIds || {};
+    store.deletedKbAttachmentIds[attachmentId] = delNow;
     store.kbAttachments.splice(idx, 1);
     await deleteStandaloneAttachmentBlob(attachmentId);
     saveStore(store);
+    await pushStandaloneKbDeltaToCloud({
+      deletedKbAttachmentIds: { [attachmentId]: delNow }
+    });
     broadcastStandaloneKbSync('kb_attachment_deleted');
 
     const attMap = getStandaloneAttachmentsMap(store);
@@ -3052,8 +3247,12 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
     };
     store.kbEditSuggestions.unshift(createdSug);
 
+    let suggestAddedAtts = [];
     if (Array.isArray(body.attachments) && body.attachments.length > 0) {
-      await addStandaloneKbAttachments(store, target.id, body.attachments, actor);
+      const addedMeta = await addStandaloneKbAttachments(store, target.id, body.attachments, actor);
+      suggestAddedAtts = (store.kbAttachments || []).filter((a) =>
+        addedMeta.some((m) => m.id === a.id)
+      );
     }
 
     const activeAdmins = listActiveAdmins(store);
@@ -3075,6 +3274,10 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
     }
 
     saveStore(store);
+    await pushStandaloneKbDeltaToCloud({
+      kbEditSuggestions: [createdSug],
+      kbAttachments: suggestAddedAtts
+    });
     broadcastStandaloneKbSync('kb_edit_suggested');
     const isAdmin = Boolean(user && user.roleType === 'admin');
     const refreshedCombined = getCombinedStandaloneKb(store);
@@ -3104,6 +3307,7 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
     sug.reviewedAt = now;
 
     let updatedArticle = null;
+    let appliedRawObj = null;
     if (action === 'approve') {
       const combined = getCombinedStandaloneKb(store);
       const target = combined.find((a) => a.id === sug.articleId);
@@ -3146,6 +3350,7 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
       } else {
         store.customKbArticles.unshift(nextObj);
       }
+      appliedRawObj = nextObj;
       updatedArticle = hydrateCustomKbArticle(nextObj, getStandaloneAttachmentsMap(store));
 
       if (sug.submittedByEmail) {
@@ -3160,7 +3365,11 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
     }
 
     saveStore(store);
-    if (action === 'approve') broadcastStandaloneKbSync('kb_edit_approved');
+    await pushStandaloneKbDeltaToCloud({
+      kbEditSuggestions: [sug],
+      customKbArticles: appliedRawObj ? [appliedRawObj] : []
+    });
+    broadcastStandaloneKbSync(action === 'approve' ? 'kb_edit_approved' : 'kb_edit_rejected');
     const adminAlerts = computeStandaloneAdminAlerts(store);
     return {
       ok: true,
@@ -3226,8 +3435,12 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
     };
     store.customKbArticles.unshift(created);
 
+    let submitRawAtts = [];
     if (Array.isArray(body.attachments) && body.attachments.length > 0) {
-      await addStandaloneKbAttachments(store, created.id, body.attachments, actor);
+      const addedMeta = await addStandaloneKbAttachments(store, created.id, body.attachments, actor);
+      submitRawAtts = (store.kbAttachments || []).filter((a) =>
+        addedMeta.some((m) => m.id === a.id)
+      );
     }
 
     const attMap = getStandaloneAttachmentsMap(store);
@@ -3253,6 +3466,10 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
     }
 
     saveStore(store);
+    await pushStandaloneKbDeltaToCloud({
+      customKbArticles: [created],
+      kbAttachments: submitRawAtts
+    });
     broadcastStandaloneKbSync(publishedImmediately ? 'kb_added' : 'kb_pending_submitted');
     const isLeader = Boolean(user && (user.roleType === 'admin' || user.roleType === 'manager'));
     return {
@@ -3293,7 +3510,10 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
     }
 
     saveStore(store);
-    if (action === 'approve') broadcastStandaloneKbSync('kb_approved');
+    await pushStandaloneKbDeltaToCloud({
+      customKbArticles: [target]
+    });
+    broadcastStandaloneKbSync(action === 'approve' ? 'kb_approved' : 'kb_rejected');
     const adminAlerts = computeStandaloneAdminAlerts(store);
     return {
       ok: true,
@@ -3307,6 +3527,7 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
   }
 
   if (pathname === '/api/kb/ask' && method === 'POST') {
+    await syncStandaloneKbFromCloud({ store, force: false });
     const user = optionalUser();
     if (!body.query || !String(body.query).trim()) throw HttpError(400, 'Please enter a question.');
     const combinedArticles = getCombinedStandaloneKb(store);
@@ -3374,6 +3595,7 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
   // CULTURE HUB, SALES MODULES & AI ROLE-PLAY
   // ---------------------------------------------------------
   if (pathname === '/api/culture/hub' && method === 'GET') {
+    await syncStandaloneKbFromCloud({ store, force: false });
     const allArticles = getCombinedStandaloneKb(store);
     const sortedAnnouncements = [...store.announcements].sort(
       (a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.createdAt.localeCompare(a.createdAt)
@@ -3402,6 +3624,8 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
     };
     store.announcements.unshift(created);
     saveStore(store);
+    await pushStandaloneKbDeltaToCloud({ announcements: [created] });
+    broadcastStandaloneKbSync('announcement_added');
     return {
       announcement: created,
       announcements: [...store.announcements].sort(
@@ -3509,6 +3733,7 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
   // ---------------------------------------------------------
   if (pathname === '/api/manager/hub' && method === 'GET') {
     requireLeader();
+    await syncStandaloneKbFromCloud({ store, force: false });
     const locFilter = urlObj.searchParams.get('location') || '';
     return computeManagerWorkflowHub(store, locFilter);
   }
@@ -3650,6 +3875,7 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
   // ---------------------------------------------------------
   if (pathname === '/api/admin/overview' && method === 'GET') {
     requireAdmin();
+    await syncStandaloneKbFromCloud({ store, force: false });
     const adminAlerts = computeStandaloneAdminAlerts(store);
     return {
       users: listAllUsersForAdmin(store),
@@ -4091,10 +4317,18 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
       uploadedDateLabel: formatKbDateLabel(now)
     };
     store.customKbArticles.unshift(created);
+    let adminCreatedAtts = [];
     if (Array.isArray(body.attachments) && body.attachments.length > 0) {
-      await addStandaloneKbAttachments(store, created.id, body.attachments, adminUser);
+      const addedMeta = await addStandaloneKbAttachments(store, created.id, body.attachments, adminUser);
+      adminCreatedAtts = (store.kbAttachments || []).filter((a) =>
+        addedMeta.some((m) => m.id === a.id)
+      );
     }
     saveStore(store);
+    await pushStandaloneKbDeltaToCloud({
+      customKbArticles: [created],
+      kbAttachments: adminCreatedAtts
+    });
     broadcastStandaloneKbSync('kb_admin_added');
     return {
       id: created.id,

@@ -1,0 +1,68 @@
+name: Persist Cloud Knowledge Base Updates to GitHub Pages
+
+on:
+  schedule:
+    - cron: "*/20 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  sync-and-commit:
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.commit_changes.outputs.changed }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Pull & archive Cloud Knowledge Base updates
+        run: node scripts/sync-cloud-kb-to-repo.mjs
+
+      - name: Commit updated KB snapshot if changed
+        id: commit_changes
+        run: |
+          if [[ -n "$(git status --porcelain web_app/kb_cloud_snapshot.json web_app/kb_files/)" ]]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add web_app/kb_cloud_snapshot.json web_app/kb_files/
+            git commit -m "chore(kb-sync): persist live Cloud Knowledge Base updates"
+            git push origin HEAD:main
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Configure GitHub Pages
+        if: steps.commit_changes.outputs.changed == 'true'
+        uses: actions/configure-pages@v5
+
+      - name: Upload Web App static bundle
+        if: steps.commit_changes.outputs.changed == 'true'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: "./web_app"
+
+  deploy-pages:
+    needs: sync-and-commit
+    if: needs.sync-and-commit.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy updated KB snapshot to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

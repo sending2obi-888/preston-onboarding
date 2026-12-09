@@ -6,7 +6,8 @@ import {
   exportStandaloneWorkspaceJson,
   importStandaloneWorkspaceJson,
   resetStandaloneWorkspace,
-  validatePasswordPolicy
+  validatePasswordPolicy,
+  startStandaloneCloudKbLiveStream
 } from './engine/standalone_api.mjs';
 
 const state = {
@@ -235,6 +236,16 @@ function updateNavBadges() {
 
 let kbLiveSyncInitialized = false;
 let kbEventSource = null;
+let pendingDeferredKbRender = false;
+
+function computeArticlesSignature(list) {
+  return JSON.stringify(
+    (list || []).map(
+      (a) =>
+        `${a.id}:${a.updatedAt || a.createdAt}:${a.title}:${a.directAnswer || ''}:${(a.attachments || []).length}`
+    )
+  );
+}
 
 function isUserActivelyEditingKbForm() {
   const modalOpen = !document.getElementById('modal-backdrop')?.classList.contains('hidden');
@@ -245,12 +256,31 @@ function isUserActivelyEditingKbForm() {
   return false;
 }
 
+async function flushDeferredKbRenderIfIdle() {
+  if (!pendingDeferredKbRender || isUserActivelyEditingKbForm()) return;
+  if (document.getElementById('app-workspace')?.classList.contains('hidden')) return;
+  pendingDeferredKbRender = false;
+  if (state.currentView === 'ask' || state.currentView === 'culture') {
+    renderCurrentView();
+  } else if (state.currentView === 'admin' && state.user?.roleType === 'admin') {
+    state.adminOverview = await api('/api/admin/overview').catch(() => state.adminOverview);
+    if (!isUserActivelyEditingKbForm()) renderCurrentView();
+  } else if (state.currentView === 'manager' && (state.user?.roleType === 'admin' || state.user?.roleType === 'manager')) {
+    state.managerHub = await api('/api/manager/hub').catch(() => state.managerHub);
+    if (!isUserActivelyEditingKbForm()) renderCurrentView();
+  }
+}
+
 async function syncKnowledgeBaseNow({ forceRender = false, showToastOnSync = false } = {}) {
   try {
-    const kbRes = await api('/api/kb/articles');
-    const prevSig = JSON.stringify((state.articles || []).map((a) => `${a.id}:${a.updatedAt || a.createdAt}:${a.title}`));
+    const endpoint = showToastOnSync ? '/api/kb/articles?forceSync=1' : '/api/kb/articles';
+    const kbRes = await api(endpoint);
+    const prevSig = computeArticlesSignature(state.articles);
+    const prevPendingCount = state.pendingKbApprovalCount || 0;
+    const prevAlertCount = state.adminAlertCount || 0;
+
     state.articles = kbRes.articles || state.articles;
-    const nextSig = JSON.stringify((state.articles || []).map((a) => `${a.id}:${a.updatedAt || a.createdAt}:${a.title}`));
+    const nextSig = computeArticlesSignature(state.articles);
     if (kbRes.kbRevision !== undefined) state.kbRevision = kbRes.kbRevision;
     state.lastKbSyncedAt = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
 
@@ -262,12 +292,31 @@ async function syncKnowledgeBaseNow({ forceRender = false, showToastOnSync = fal
       updateNavBadges();
     }
 
-    const changed = prevSig !== nextSig;
-    if ((forceRender || (changed && !isUserActivelyEditingKbForm())) && !document.getElementById('app-workspace')?.classList.contains('hidden')) {
+    const articlesChanged = prevSig !== nextSig;
+    const alertsChanged =
+      prevPendingCount !== (state.pendingKbApprovalCount || 0) ||
+      prevAlertCount !== (state.adminAlertCount || 0);
+    const changed = articlesChanged || alertsChanged;
+
+    if (changed && isUserActivelyEditingKbForm()) {
+      pendingDeferredKbRender = true;
+    }
+
+    if (
+      (forceRender || ((changed || pendingDeferredKbRender) && !isUserActivelyEditingKbForm())) &&
+      !document.getElementById('app-workspace')?.classList.contains('hidden')
+    ) {
+      pendingDeferredKbRender = false;
       if (state.currentView === 'ask' || state.currentView === 'culture') {
         renderCurrentView();
       } else if (state.currentView === 'admin' && state.user?.roleType === 'admin') {
         state.adminOverview = await api('/api/admin/overview').catch(() => state.adminOverview);
+        if (!isUserActivelyEditingKbForm()) renderCurrentView();
+      } else if (
+        state.currentView === 'manager' &&
+        (state.user?.roleType === 'admin' || state.user?.roleType === 'manager')
+      ) {
+        state.managerHub = await api('/api/manager/hub').catch(() => state.managerHub);
         if (!isUserActivelyEditingKbForm()) renderCurrentView();
       }
     }
@@ -283,7 +332,10 @@ function startLiveKbSyncListeners() {
   if (kbLiveSyncInitialized) return;
   kbLiveSyncInitialized = true;
 
-  // 1. Live Server-Sent Events (SSE) push when connected to Node.js backend
+  // 1a. Live Cross-Device Cloud SSE stream (delivers updates across ALL devices, accounts & guests in <300ms)
+  startStandaloneCloudKbLiveStream();
+
+  // 1b. Live Server-Sent Events (SSE) push when connected to Node.js backend
   if (state.apiMode === 'server' && typeof EventSource !== 'undefined') {
     try {
       const streamUrl = state.backendApiBase
@@ -294,15 +346,19 @@ function startLiveKbSyncListeners() {
         try {
           const msg = JSON.parse(ev.data || '{}');
           if (msg.type === 'kb_sync' && Array.isArray(msg.articles)) {
-            const prevSig = JSON.stringify((state.articles || []).map((a) => `${a.id}:${a.updatedAt || a.createdAt}:${a.title}`));
+            const prevSig = computeArticlesSignature(state.articles);
             state.articles = msg.articles;
             state.kbRevision = msg.kbRevision || state.kbRevision;
             state.lastKbSyncedAt = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
-            const nextSig = JSON.stringify((state.articles || []).map((a) => `${a.id}:${a.updatedAt || a.createdAt}:${a.title}`));
+            const nextSig = computeArticlesSignature(state.articles);
             if (state.user) {
               syncKnowledgeBaseNow({ forceRender: false });
-            } else if (prevSig !== nextSig && !isUserActivelyEditingKbForm() && state.currentView === 'ask') {
-              renderCurrentView();
+            } else if (prevSig !== nextSig) {
+              if (isUserActivelyEditingKbForm()) {
+                pendingDeferredKbRender = true;
+              } else if (state.currentView === 'ask' || state.currentView === 'culture') {
+                renderCurrentView();
+              }
             }
           }
         } catch {}
@@ -310,7 +366,7 @@ function startLiveKbSyncListeners() {
     } catch {}
   }
 
-  // 2. Instant Multi-Tab Browser BroadcastChannel + localStorage Sync
+  // 2. Instant Multi-Tab Browser BroadcastChannel + localStorage + Cloud Event Sync
   if (typeof BroadcastChannel !== 'undefined') {
     try {
       const bc = new BroadcastChannel('pag_kb_live_sync');
@@ -324,6 +380,11 @@ function startLiveKbSyncListeners() {
   });
   window.addEventListener('pag-kb-sync', () => {
     syncKnowledgeBaseNow({ forceRender: false });
+  });
+  document.addEventListener('focusout', () => {
+    setTimeout(() => {
+      flushDeferredKbRenderIfIdle();
+    }, 80);
   });
 
   // 3. Automatic Sync on Tab Focus / Visibility Resume + Periodic Heartbeat
@@ -339,7 +400,7 @@ function startLiveKbSyncListeners() {
     if (document.visibilityState === 'visible') {
       syncKnowledgeBaseNow({ forceRender: false });
     }
-  }, 10000);
+  }, 8000);
 }
 
 function openModal(title, htmlContent) {
@@ -350,6 +411,9 @@ function openModal(title, htmlContent) {
 
 function closeModal() {
   document.getElementById('modal-backdrop').classList.add('hidden');
+  setTimeout(() => {
+    flushDeferredKbRenderIfIdle();
+  }, 60);
 }
 
 // =========================================================

@@ -581,5 +581,43 @@ assert.equal(activatedByAdmin.status, 'active');
 const rawPendingReady = testDb.getUserByEmail('pending.ready@prestonmotor.com');
 assert.equal(verifyPassword(pendingActivatedPw, rawPendingReady.password_hash), true);
 
+// Verify Multi-Device Cloud KB Sync (exportKbCloudPayload + mergeKbCloudPayload + mergeKbCloudPayloads)
+const { mergeKbCloudPayloads, createEmptyCloudKbState } = await import('../web_app/engine/cloud_kb_sync.mjs');
+const tmpDbPath2 = `/tmp/pag-onboarding-test-device2-${Date.now()}.sqlite`;
+const { OnboardingDatabase: OnboardingDatabase2 } = await import('./db.mjs');
+const device2Db = new OnboardingDatabase2(tmpDbPath2);
+
+// Device 1 exports its approved & pending KB articles + attachments + edit suggestions
+const device1Export = testDb.exportKbCloudPayload();
+assert.ok(device1Export.customKbArticles.length > 0);
+const cloudMerged = mergeKbCloudPayloads(createEmptyCloudKbState(), device1Export);
+assert.equal(cloudMerged.changed, true);
+
+// Device 2 (fresh device / unauthenticated guest or different user account) merges Cloud KB payload
+const device2Changed = device2Db.mergeKbCloudPayload(cloudMerged.state);
+assert.equal(device2Changed, true);
+const device2Combined = device2Db.getCombinedKbArticles();
+assert.ok(
+  device2Combined.some((a) => a.id === evRecordWithFile.id),
+  'Fresh Device 2 immediately sees approved custom KB entries from Device 1'
+);
+
+// Ensure stale pending_approval copy can NEVER overwrite an Admin-confirmed approved record
+const stalePendingAttempt = mergeKbCloudPayloads(cloudMerged.state, {
+  customKbArticles: [
+    {
+      ...device1Export.customKbArticles.find((a) => a.status === 'approved'),
+      status: 'pending_approval',
+      title: 'STALE PENDING SHOULD NOT WIN'
+    }
+  ]
+});
+const checkApprovedStillWins = stalePendingAttempt.state.customKbArticles.find(
+  (a) => a.id === device1Export.customKbArticles.find((x) => x.status === 'approved').id
+);
+assert.equal(checkApprovedStillWins.status, 'approved');
+assert.notEqual(checkApprovedStillWins.title, 'STALE PENDING SHOULD NOT WIN');
+
+try { fs.unlinkSync(tmpDbPath2); } catch {}
 console.log('ALL BACKEND TESTS PASSED SUCCESSFULLY!');
 try { fs.unlinkSync(tmpDbPath); } catch {}

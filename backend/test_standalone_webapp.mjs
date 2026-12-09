@@ -774,6 +774,63 @@ async function runTests() {
   });
   assert.equal(directHireLogin.requires2fa, true);
 
+  // Verify Multi-Device Cloud KB Sync across Admin Device -> Unauthenticated Guest Device -> Employee Device
+  const { mergeKbCloudPayloads, createEmptyCloudKbState } = await import('../web_app/engine/cloud_kb_sync.mjs');
+
+  // Admin on Device A creates a brand-new KB entry (auto-approved)
+  const crossDeviceKbRes = await standaloneApiRequest(
+    '/api/admin/kb',
+    {
+      method: 'POST',
+      body: {
+        title: 'Cross-Device Synced SOP: 2027 Key Fob & Temp Tag Handoff',
+        categories: ['Vehicle Delivery', 'Compliance'],
+        tags: 'keyfob, temptag, delivery2027',
+        directAnswer: 'Always verify both key fobs and log the 60-day temp tag in CDK Unify before customer departure.',
+        content: '1. Verify 2 programmed fobs.\n2. Attach 60-day temp tag.\n3. Upload signed delivery receipt.'
+      }
+    },
+    activeAdminToken
+  );
+  assert.ok(crossDeviceKbRes.article?.id);
+
+  // Extract cloud delta from Device A and reset workspace to simulate a brand-new unauthenticated Guest Device B
+  const deviceAJson = JSON.parse(await exportStandaloneWorkspaceJson());
+  const cloudHubState = mergeKbCloudPayloads(createEmptyCloudKbState(), {
+    customKbArticles: deviceAJson.customKbArticles,
+    kbEditSuggestions: deviceAJson.kbEditSuggestions,
+    kbAttachments: deviceAJson.kbAttachments
+  }).state;
+
+  await resetStandaloneWorkspace();
+  const deviceBBlankJson = JSON.parse(await exportStandaloneWorkspaceJson());
+  assert.ok(
+    !deviceBBlankJson.customKbArticles.some((a) => a.id === crossDeviceKbRes.article.id),
+    'Brand-new Device B starts without Device A local storage'
+  );
+
+  // Apply Cloud KB Sync state onto Device B and query WITHOUT logging in (Guest Mode / unauthenticated!)
+  const mergedDeviceB = mergeKbCloudPayloads(deviceBBlankJson, cloudHubState).state;
+  deviceBBlankJson.customKbArticles = mergedDeviceB.customKbArticles;
+  deviceBBlankJson.kbEditSuggestions = mergedDeviceB.kbEditSuggestions;
+  deviceBBlankJson.kbAttachments = mergedDeviceB.kbAttachments;
+  await importStandaloneWorkspaceJson(JSON.stringify(deviceBBlankJson));
+
+  const guestKbArticlesOnDeviceB = await standaloneApiRequest('/api/kb/articles', { method: 'GET' }, '');
+  assert.equal(guestKbArticlesOnDeviceB.isGuest, true);
+  assert.ok(
+    guestKbArticlesOnDeviceB.articles.some((a) => a.id === crossDeviceKbRes.article.id),
+    'Unauthenticated Guest on Device B automatically sees the Admin-entered KB item!'
+  );
+
+  const guestAskOnDeviceB = await standaloneApiRequest(
+    '/api/kb/ask',
+    { method: 'POST', body: { query: 'How do we handle 2027 key fob and temp tag handoff?' } },
+    ''
+  );
+  assert.equal(guestAskOnDeviceB.primaryArticle.id, crossDeviceKbRes.article.id);
+  assert.ok(guestAskOnDeviceB.uploadedDateLabel, 'Guest Q&A response shows uploaded/updated date');
+
   console.log('ALL GITHUB PAGES STANDALONE WEB APP E2E TESTS PASSED!');
 }
 

@@ -25,6 +25,11 @@ import {
   buildNewEmployeeRegistrationEmail,
   buildNewHirePasswordSetupEmail
 } from './comms.mjs';
+import {
+  publishKbCloudDelta,
+  pullKbCloudState,
+  fetchAttachmentDataUrlFromCloudUrl
+} from '../web_app/engine/cloud_kb_sync.mjs';
 
 function encodePortableToken(payloadObj) {
   return Buffer.from(JSON.stringify(payloadObj), 'utf8')
@@ -131,8 +136,12 @@ function getOptionalAuthUser(req) {
 
 const kbStreamClients = new Set();
 let kbRevisionCounter = 1;
+let serverCloudBootDone = false;
+let serverCloudLastPullMs = 0;
+let serverCloudLastEventTime = 0;
+let serverCloudActivePull = null;
 
-function broadcastKbSync(reason = 'kb_updated') {
+function notifySseClientsOnly(reason = 'kb_updated') {
   kbRevisionCounter += 1;
   const payload = JSON.stringify({
     type: 'kb_sync',
@@ -147,6 +156,67 @@ function broadcastKbSync(reason = 'kb_updated') {
     } catch {
       kbStreamClients.delete(clientRes);
     }
+  }
+}
+
+async function syncBackendKbFromCloud({ force = false } = {}) {
+  if (!globalThis.__PAG_ENABLE_CLOUD_KB_SYNC_IN_NODE__) return false;
+  const nowMs = Date.now();
+  if (!force && serverCloudBootDone && nowMs - serverCloudLastPullMs < 4000) {
+    return false;
+  }
+  if (serverCloudActivePull) return serverCloudActivePull;
+
+  serverCloudActivePull = (async () => {
+    try {
+      const firstBoot = !serverCloudBootDone;
+      const pulled = await pullKbCloudState({
+        includeSnapshot: firstBoot || force,
+        includeCheckpoint: firstBoot || force,
+        sinceUnixSec: firstBoot ? 0 : serverCloudLastEventTime
+      });
+      if (pulled.maxEventTime > serverCloudLastEventTime) {
+        serverCloudLastEventTime = pulled.maxEventTime;
+      }
+      serverCloudBootDone = true;
+      serverCloudLastPullMs = Date.now();
+      if (!pulled.ok) return false;
+      const changed = db.mergeKbCloudPayload(pulled.state);
+      if (changed) {
+        notifySseClientsOnly('kb_cloud_pulled');
+      }
+      return changed;
+    } catch {
+      return false;
+    } finally {
+      serverCloudActivePull = null;
+    }
+  })();
+  return serverCloudActivePull;
+}
+
+async function pushBackendKbToCloud() {
+  if (!globalThis.__PAG_ENABLE_CLOUD_KB_SYNC_IN_NODE__) return;
+  try {
+    const exported = db.exportKbCloudPayload();
+    const res = await publishKbCloudDelta(exported, {
+      resolveAttachmentDataUrl: async (attId) =>
+        db.getKbAttachmentById(attId, { includeDataUrl: true })?.dataUrl || ''
+    });
+    if (res?.ok && Array.isArray(res.kbAttachments)) {
+      for (const att of res.kbAttachments) {
+        if (att?.id && att.cloudUrl) {
+          db.setSetting(`kb_att_cloud_url:${att.id}`, att.cloudUrl);
+        }
+      }
+    }
+  } catch {}
+}
+
+function broadcastKbSync(reason = 'kb_updated') {
+  notifySseClientsOnly(reason);
+  if (reason !== 'kb_cloud_pulled') {
+    pushBackendKbToCloud();
   }
 }
 
@@ -714,6 +784,7 @@ export const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/kb/articles' && req.method === 'GET') {
+      await syncBackendKbFromCloud({ force: url.searchParams.get('forceSync') === '1' });
       const user = getOptionalAuthUser(req);
       const articles = db.getCombinedKbArticles();
       const isLeader = Boolean(user && (user.roleType === 'admin' || user.roleType === 'manager'));
@@ -732,6 +803,20 @@ export const server = http.createServer(async (req, res) => {
     if (pathname.startsWith('/api/kb/attachments/') && req.method === 'GET') {
       const attId = decodeURIComponent(pathname.slice('/api/kb/attachments/'.length));
       let att = db.getKbAttachmentById(attId, { includeDataUrl: true });
+      if (!att) {
+        await syncBackendKbFromCloud({ force: true });
+        att = db.getKbAttachmentById(attId, { includeDataUrl: true });
+      }
+      if (att && !att.dataUrl) {
+        const cloudUrl = db.getSetting(`kb_att_cloud_url:${att.id}`);
+        if (cloudUrl) {
+          const fetchedDataUrl = await fetchAttachmentDataUrlFromCloudUrl(cloudUrl, att.mimeType);
+          if (fetchedDataUrl) {
+            db.db.prepare('UPDATE kb_attachments SET data_url = ? WHERE id = ?').run(fetchedDataUrl, att.id);
+            att.dataUrl = fetchedDataUrl;
+          }
+        }
+      }
       let buf = null;
 
       if (!att) {
@@ -1676,6 +1761,13 @@ export const server = http.createServer(async (req, res) => {
 });
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  if (process.env.NODE_ENV !== 'test' && process.env.DISABLE_CLOUD_KB_SYNC !== '1') {
+    globalThis.__PAG_ENABLE_CLOUD_KB_SYNC_IN_NODE__ = true;
+    syncBackendKbFromCloud({ force: true });
+    setInterval(() => {
+      syncBackendKbFromCloud({ force: false });
+    }, 10000).unref();
+  }
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`Preston Automotive Onboarding Server listening on http://0.0.0.0:${PORT}`);
   });

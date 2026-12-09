@@ -16,13 +16,28 @@ class PrestonOnboardingApp extends StatefulWidget {
   State<PrestonOnboardingApp> createState() => _PrestonOnboardingAppState();
 }
 
-class _PrestonOnboardingAppState extends State<PrestonOnboardingApp> {
+class _PrestonOnboardingAppState extends State<PrestonOnboardingApp>
+    with WidgetsBindingObserver {
   final _svc = OnboardingService.instance;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _svc.initialize();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _svc.syncKnowledgeBaseNow(silent: true);
+    }
   }
 
   @override

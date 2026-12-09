@@ -1309,6 +1309,14 @@ export class OnboardingDatabase {
       throw new Error('Attachment not found on this Knowledge Base record.');
     }
     this.db.prepare('DELETE FROM kb_attachments WHERE id = ? AND article_id = ?').run(attachmentId, articleId);
+    let deletedMap = {};
+    try {
+      deletedMap = JSON.parse(this.getSetting('kb_deleted_attachment_ids') || '{}');
+    } catch {
+      deletedMap = {};
+    }
+    deletedMap[attachmentId] = new Date().toISOString();
+    this.setSetting('kb_deleted_attachment_ids', JSON.stringify(deletedMap));
     return {
       deletedId: attachmentId,
       attachments: this.listKbAttachmentsForArticle(articleId),
@@ -1372,6 +1380,228 @@ export class OnboardingDatabase {
   getCombinedKbArticles() {
     const attMap = this.getKbAttachmentsByArticleMap();
     return mergeKbArticles(this.listCustomKbArticles(), KNOWLEDGE_BASE_ARTICLES, attMap);
+  }
+
+  exportKbCloudPayload() {
+    const attMap = this.getKbAttachmentsByArticleMap();
+    const customKbArticles = this.db
+      .prepare('SELECT * FROM custom_kb_articles ORDER BY created_at DESC')
+      .all()
+      .map((r) => this._mapKbRow(r, attMap));
+    const kbEditSuggestions = this.db
+      .prepare('SELECT * FROM kb_edit_suggestions ORDER BY created_at DESC')
+      .all()
+      .map((r) => this._mapKbEditRow(r));
+    const kbAttachments = this.db
+      .prepare('SELECT id, article_id, file_name, mime_type, size_bytes, text_excerpt, uploaded_by_user_id, uploaded_by_name, uploaded_by_role, created_at FROM kb_attachments ORDER BY created_at ASC')
+      .all()
+      .map((r) => {
+        const meta = this._mapKbAttachmentMeta(r, false);
+        const savedCloudUrl = this.getSetting(`kb_att_cloud_url:${r.id}`);
+        if (savedCloudUrl) meta.cloudUrl = savedCloudUrl;
+        return meta;
+      });
+    let deletedKbAttachmentIds = {};
+    try {
+      deletedKbAttachmentIds = JSON.parse(this.getSetting('kb_deleted_attachment_ids') || '{}');
+    } catch {
+      deletedKbAttachmentIds = {};
+    }
+    return {
+      customKbArticles,
+      kbEditSuggestions,
+      kbAttachments,
+      deletedKbAttachmentIds
+    };
+  }
+
+  mergeKbCloudPayload(incoming) {
+    if (!incoming || typeof incoming !== 'object') return false;
+    let changed = false;
+
+    let localDeletedAtts = {};
+    try {
+      localDeletedAtts = JSON.parse(this.getSetting('kb_deleted_attachment_ids') || '{}');
+    } catch {
+      localDeletedAtts = {};
+    }
+    if (incoming.deletedKbAttachmentIds && typeof incoming.deletedKbAttachmentIds === 'object') {
+      for (const [attId, ts] of Object.entries(incoming.deletedKbAttachmentIds)) {
+        const nextTs = String(ts || '');
+        if (nextTs && (!localDeletedAtts[attId] || nextTs > localDeletedAtts[attId])) {
+          localDeletedAtts[attId] = nextTs;
+          const delRes = this.db.prepare('DELETE FROM kb_attachments WHERE id = ?').run(attId);
+          if (delRes.changes > 0) changed = true;
+        }
+      }
+      this.setSetting('kb_deleted_attachment_ids', JSON.stringify(localDeletedAtts));
+    }
+
+    if (Array.isArray(incoming.customKbArticles)) {
+      const rankOf = (st) => {
+        const s = String(st || '').toLowerCase();
+        return s === 'approved' || s === 'rejected' ? 2 : 1;
+      };
+      for (const inc of incoming.customKbArticles) {
+        if (!inc?.id || !inc?.title) continue;
+        const existing = this.db.prepare('SELECT * FROM custom_kb_articles WHERE id = ?').get(inc.id);
+        const incCats = normalizeKbCategories(inc.categories ?? inc.category);
+        const incTags = Array.isArray(inc.tags) ? inc.tags : [];
+        const incStatus = inc.status || 'approved';
+        const incReviewedAt = inc.reviewedAt || (incStatus === 'approved' ? (inc.updatedAt || inc.createdAt || new Date().toISOString()) : '');
+        const incCreatedAt = inc.createdAt || inc.uploadedAt || new Date().toISOString();
+        const incTs = inc.updatedAt || incReviewedAt || incCreatedAt;
+
+        if (!existing) {
+          this.db.prepare(`
+            INSERT INTO custom_kb_articles (
+              id, title, category, categories_json, section, source, tags_json, summary, direct_answer, content,
+              status, submitted_by_user_id, submitted_by_name, submitted_by_email,
+              submitted_by_role, submitted_by_location, reviewed_by_name, reviewed_at, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `).run(
+            inc.id,
+            String(inc.title).trim(),
+            incCats.join(' • '),
+            JSON.stringify(incCats),
+            inc.section || (incCats.some((c) => /handbook|culture|conduct|compliance/i.test(c)) ? 'culture' : 'sales'),
+            inc.source || 'Preston Knowledge Base',
+            JSON.stringify(incTags),
+            String(inc.summary || inc.directAnswer || '').slice(0, 180),
+            String(inc.directAnswer || ''),
+            String(inc.content || inc.directAnswer || ''),
+            incStatus,
+            inc.submittedByUserId || '',
+            inc.submittedByName || 'Team Member',
+            inc.submittedByEmail || '',
+            inc.submittedByRole || 'Employee',
+            inc.submittedByLocation || 'Preston Automotive Group',
+            inc.reviewedByName || '',
+            incReviewedAt,
+            incCreatedAt
+          );
+          changed = true;
+        } else {
+          const curRank = rankOf(existing.status);
+          const incRank = rankOf(incStatus);
+          const curTs = existing.reviewed_at || existing.created_at || '';
+          if (incRank > curRank || (incRank === curRank && incTs > curTs)) {
+            this.db.prepare(`
+              UPDATE custom_kb_articles
+              SET title = ?, category = ?, categories_json = ?, section = ?, source = ?, tags_json = ?,
+                  summary = ?, direct_answer = ?, content = ?, status = ?, reviewed_by_name = ?, reviewed_at = ?
+              WHERE id = ?
+            `).run(
+              String(inc.title).trim(),
+              incCats.join(' • '),
+              JSON.stringify(incCats),
+              inc.section || existing.section,
+              inc.source || existing.source,
+              JSON.stringify(incTags),
+              String(inc.summary || inc.directAnswer || '').slice(0, 180),
+              String(inc.directAnswer || ''),
+              String(inc.content || inc.directAnswer || ''),
+              incStatus,
+              inc.reviewedByName || existing.reviewed_by_name || '',
+              incReviewedAt || incTs,
+              inc.id
+            );
+            changed = true;
+          }
+        }
+      }
+    }
+
+    if (Array.isArray(incoming.kbEditSuggestions)) {
+      const rankOf = (st) => {
+        const s = String(st || '').toLowerCase();
+        return s === 'approved' || s === 'rejected' ? 2 : 1;
+      };
+      for (const sug of incoming.kbEditSuggestions) {
+        if (!sug?.id || !sug?.articleId) continue;
+        const existing = this.db.prepare('SELECT * FROM kb_edit_suggestions WHERE id = ?').get(sug.id);
+        const cats = normalizeKbCategories(sug.proposedCategories ?? sug.proposedCategory);
+        const tags = Array.isArray(sug.proposedTags) ? sug.proposedTags : [];
+        if (!existing) {
+          this.db.prepare(`
+            INSERT INTO kb_edit_suggestions (
+              id, article_id, original_title, proposed_title, proposed_category, proposed_categories_json,
+              proposed_tags_json, proposed_direct_answer, proposed_content, edit_reason, status,
+              submitted_by_user_id, submitted_by_name, submitted_by_email, submitted_by_role,
+              submitted_by_location, reviewed_by_name, reviewed_at, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `).run(
+            sug.id,
+            sug.articleId,
+            sug.originalTitle || sug.proposedTitle || '',
+            sug.proposedTitle || '',
+            cats.join(' • '),
+            JSON.stringify(cats),
+            JSON.stringify(tags),
+            sug.proposedDirectAnswer || '',
+            sug.proposedContent || sug.proposedDirectAnswer || '',
+            sug.reason || '',
+            sug.status || 'pending',
+            sug.submittedByUserId || '',
+            sug.submittedByName || 'Team Member',
+            sug.submittedByEmail || '',
+            sug.submittedByRole || 'Employee',
+            sug.submittedByLocation || 'Preston Automotive Group',
+            sug.reviewedByName || '',
+            sug.reviewedAt || '',
+            sug.createdAt || new Date().toISOString()
+          );
+          changed = true;
+        } else {
+          const curRank = rankOf(existing.status);
+          const incRank = rankOf(sug.status);
+          const curTs = existing.reviewed_at || existing.created_at || '';
+          const incTs = sug.reviewedAt || sug.updatedAt || sug.createdAt || '';
+          if (incRank > curRank || (incRank === curRank && incTs > curTs)) {
+            this.db.prepare(`
+              UPDATE kb_edit_suggestions
+              SET status = ?, reviewed_by_name = ?, reviewed_at = ?
+              WHERE id = ?
+            `).run(sug.status || existing.status, sug.reviewedByName || existing.reviewed_by_name, sug.reviewedAt || incTs, sug.id);
+            changed = true;
+          }
+        }
+      }
+    }
+
+    if (Array.isArray(incoming.kbAttachments)) {
+      for (const att of incoming.kbAttachments) {
+        if (!att?.id || !att?.articleId) continue;
+        if (localDeletedAtts[att.id]) continue;
+        if (att.cloudUrl || att.externalUrl) {
+          this.setSetting(`kb_att_cloud_url:${att.id}`, att.cloudUrl || att.externalUrl);
+        }
+        const existing = this.db.prepare('SELECT id, data_url FROM kb_attachments WHERE id = ?').get(att.id);
+        if (!existing) {
+          this.db.prepare(`
+            INSERT INTO kb_attachments (
+              id, article_id, file_name, mime_type, size_bytes, data_url,
+              text_excerpt, uploaded_by_user_id, uploaded_by_name, uploaded_by_role, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `).run(
+            att.id,
+            att.articleId,
+            att.fileName || 'Attachment',
+            att.mimeType || 'application/octet-stream',
+            Number(att.sizeBytes || 0),
+            att.inlineDataUrl || att.dataUrl || '',
+            att.textExcerpt || '',
+            att.uploadedByUserId || '',
+            att.uploadedByName || 'Preston Team',
+            att.uploadedByRole || 'Employee',
+            att.createdAt || new Date().toISOString()
+          );
+          changed = true;
+        }
+      }
+    }
+
+    return changed;
   }
 
   listPendingKbSubmissions() {

@@ -49,6 +49,13 @@ class OnboardingService extends ChangeNotifier {
     defaultValue: '',
   );
 
+  static const String _kbSyncNtfyTopic = 'pag_kb_sync_7f3a9d2e4b8c105a';
+  static const String _kbFilesNtfyTopic = 'pag_kb_files_7f3a9d2e4b8c105a';
+  static const String _kbCloudCheckpointUrl =
+      'https://api.restful-api.dev/objects/ff808181a2289a8e01a258953c610d65';
+  static const String _kbStaticSnapshotUrl =
+      'https://sending2obi-888.github.io/preston-onboarding/kb_cloud_snapshot.json';
+
   SharedPreferences? _prefs;
   String _customServerUrl = '';
   String _token = '';
@@ -58,6 +65,8 @@ class OnboardingService extends ChangeNotifier {
   String lastKbSyncedAt = '';
   Timer? _kbSyncTimer;
   bool _syncingKb = false;
+  bool _cloudInitialBootDone = false;
+  int _cloudLastNtfyEventTime = 0;
 
   Map<String, dynamic>? currentUser;
   List<Map<String, dynamic>> articles = [];
@@ -81,6 +90,8 @@ class OnboardingService extends ChangeNotifier {
   List<Map<String, dynamic>> _localPendingKb = [];
   List<Map<String, dynamic>> _localKbEditSuggestions = [];
   List<Map<String, dynamic>> _localKbAttachments = [];
+  Map<String, String> _deletedKbArticleIds = {};
+  Map<String, String> _deletedKbAttachmentIds = {};
   List<Map<String, dynamic>> _cachedServerKb = [];
   final List<Map<String, dynamic>> _localSearches = [];
   final List<Map<String, dynamic>> _localCoaching = [];
@@ -1140,6 +1151,16 @@ class OnboardingService extends ChangeNotifier {
       _localKbAttachments =
           List<Map<String, dynamic>>.from(jsonDecode(savedKbAttachments));
     }
+    final savedDelArt = _prefs?.getString('pag_deleted_kb_articles_v1');
+    if (savedDelArt != null) {
+      _deletedKbArticleIds =
+          Map<String, String>.from(jsonDecode(savedDelArt) as Map);
+    }
+    final savedDelAtt = _prefs?.getString('pag_deleted_kb_attachments_v1');
+    if (savedDelAtt != null) {
+      _deletedKbAttachmentIds =
+          Map<String, String>.from(jsonDecode(savedDelAtt) as Map);
+    }
     final savedCachedServerKb = _prefs?.getString('pag_cached_server_kb_v1');
     if (savedCachedServerKb != null) {
       _cachedServerKb =
@@ -1208,6 +1229,10 @@ class OnboardingService extends ChangeNotifier {
         jsonEncode(_localKbEditSuggestions));
     _prefs?.setString(
         'pag_local_kb_attachments_v1', jsonEncode(_localKbAttachments));
+    _prefs?.setString(
+        'pag_deleted_kb_articles_v1', jsonEncode(_deletedKbArticleIds));
+    _prefs?.setString(
+        'pag_deleted_kb_attachments_v1', jsonEncode(_deletedKbAttachmentIds));
     _prefs?.setString('pag_local_concerns_v1', jsonEncode(_localConcerns));
     _prefs?.setString('pag_local_outbox_v1', jsonEncode(_localOutbox));
   }
@@ -1807,22 +1832,618 @@ class OnboardingService extends ChangeNotifier {
     adminAlertCount = 0;
     pendingKbApprovalCount = 0;
     await _prefs?.remove('pag_auth_token');
+    await syncKnowledgeBaseNow(silent: true);
     notifyListeners();
   }
 
-  Future<void> syncKnowledgeBaseNow({bool silent = false}) async {
+  static String _kbItemTs(Map<String, dynamic> item) {
+    return (item['updatedAt'] ??
+            item['reviewedAt'] ??
+            item['uploadedAt'] ??
+            item['createdAt'] ??
+            '')
+        .toString();
+  }
+
+  static int _kbStatusRank(String? rawStatus) {
+    final s = (rawStatus ?? '').trim().toLowerCase();
+    if (s == 'approved' || s == 'rejected') return 2;
+    return 1;
+  }
+
+  static Map<String, dynamic> _stripLargeBlobsFromArticle(
+      Map<String, dynamic> art) {
+    final copy = Map<String, dynamic>.from(art);
+    if (copy['attachments'] is List) {
+      copy['attachments'] = (copy['attachments'] as List).map((a) {
+        if (a is! Map) return a;
+        final m = Map<String, dynamic>.from(a);
+        m.remove('dataUrl');
+        m.remove('base64Data');
+        m.remove('inlineDataUrl');
+        return m;
+      }).toList();
+    }
+    return copy;
+  }
+
+  static Map<String, dynamic> _sanitizeAttForCloudManifest(
+      Map<String, dynamic> att) {
+    final copy = Map<String, dynamic>.from(att);
+    final candidateInline =
+        (copy['inlineDataUrl'] ?? copy['dataUrl'] ?? '').toString();
+    copy.remove('dataUrl');
+    copy.remove('base64Data');
+    copy.remove('inlineDataUrl');
+    final hasRemoteUrl =
+        (copy['cloudUrl'] ?? '').toString().isNotEmpty ||
+            (copy['externalUrl'] ?? '').toString().isNotEmpty ||
+            (copy['staticPath'] ?? '').toString().isNotEmpty;
+    if (!hasRemoteUrl &&
+        candidateInline.isNotEmpty &&
+        candidateInline.length <= 24000) {
+      copy['inlineDataUrl'] = candidateInline;
+    }
+    return copy;
+  }
+
+  bool _applyCloudPayloadToLocal(Map<String, dynamic> incoming) {
+    var changed = false;
+
+    // 1. Tombstones
+    if (incoming['deletedKbArticleIds'] is Map) {
+      final map = Map<String, dynamic>.from(
+          incoming['deletedKbArticleIds'] as Map);
+      for (final entry in map.entries) {
+        final nextTs = (entry.value ?? '').toString();
+        final curTs = _deletedKbArticleIds[entry.key] ?? '';
+        if (nextTs.isNotEmpty && (curTs.isEmpty || nextTs.compareTo(curTs) > 0)) {
+          _deletedKbArticleIds[entry.key] = nextTs;
+          final beforeA = _localApprovedCustomKb.length;
+          final beforeP = _localPendingKb.length;
+          _localApprovedCustomKb
+              .removeWhere((a) => a['id']?.toString() == entry.key);
+          _localPendingKb
+              .removeWhere((p) => p['id']?.toString() == entry.key);
+          if (_localApprovedCustomKb.length != beforeA ||
+              _localPendingKb.length != beforeP) {
+            changed = true;
+          }
+        }
+      }
+    }
+
+    if (incoming['deletedKbAttachmentIds'] is Map) {
+      final map = Map<String, dynamic>.from(
+          incoming['deletedKbAttachmentIds'] as Map);
+      for (final entry in map.entries) {
+        final nextTs = (entry.value ?? '').toString();
+        final curTs = _deletedKbAttachmentIds[entry.key] ?? '';
+        if (nextTs.isNotEmpty && (curTs.isEmpty || nextTs.compareTo(curTs) > 0)) {
+          _deletedKbAttachmentIds[entry.key] = nextTs;
+          changed = true;
+        }
+        final beforeLen = _localKbAttachments.length;
+        _localKbAttachments
+            .removeWhere((a) => a['id']?.toString() == entry.key);
+        if (_localKbAttachments.length != beforeLen) changed = true;
+      }
+    }
+
+    // 2. Attachments
+    final incomingAtts = <Map<String, dynamic>>[];
+    if (incoming['kbAttachments'] is List) {
+      for (final item in incoming['kbAttachments'] as List) {
+        if (item is Map) incomingAtts.add(Map<String, dynamic>.from(item));
+      }
+    }
+    if (incoming['customKbArticles'] is List) {
+      for (final art in incoming['customKbArticles'] as List) {
+        if (art is Map && art['attachments'] is List) {
+          for (final a in art['attachments'] as List) {
+            if (a is Map && (a['id'] ?? '').toString().isNotEmpty) {
+              final m = Map<String, dynamic>.from(a);
+              m['articleId'] = m['articleId'] ?? art['id'];
+              incomingAtts.add(m);
+            }
+          }
+        }
+      }
+    }
+
+    for (final incAtt in incomingAtts) {
+      final attId = (incAtt['id'] ?? '').toString();
+      if (attId.isEmpty || _deletedKbAttachmentIds.containsKey(attId)) continue;
+      final sizeBytes = incAtt['sizeBytes'] is int
+          ? incAtt['sizeBytes'] as int
+          : int.tryParse((incAtt['sizeBytes'] ?? '0').toString()) ?? 0;
+      final createdAt =
+          (incAtt['createdAt'] ?? DateTime.now().toIso8601String()).toString();
+      final existingIdx =
+          _localKbAttachments.indexWhere((a) => a['id']?.toString() == attId);
+      if (existingIdx < 0) {
+        _localKbAttachments.insert(0, {
+          ...incAtt,
+          'sizeBytes': sizeBytes,
+          'sizeLabel': incAtt['sizeLabel'] ?? formatBytesLabel(sizeBytes),
+          'uploadedDateLabel':
+              incAtt['uploadedDateLabel'] ?? formatIsoDate(createdAt),
+          if ((incAtt['dataUrl'] ?? '').toString().isEmpty &&
+              (incAtt['inlineDataUrl'] ?? '').toString().isNotEmpty)
+            'dataUrl': incAtt['inlineDataUrl'],
+        });
+        changed = true;
+      } else {
+        final cur = _localKbAttachments[existingIdx];
+        final curCloud = (cur['cloudUrl'] ?? '').toString();
+        final incCloud = (incAtt['cloudUrl'] ?? '').toString();
+        final bestCloud = curCloud.contains('github.io')
+            ? curCloud
+            : (incCloud.contains('github.io')
+                ? incCloud
+                : (incCloud.isNotEmpty ? incCloud : curCloud));
+        if (bestCloud != curCloud) {
+          _localKbAttachments[existingIdx] = {
+            ...cur,
+            'cloudUrl': bestCloud,
+            if ((incAtt['staticPath'] ?? '').toString().isNotEmpty)
+              'staticPath': incAtt['staticPath'],
+          };
+          changed = true;
+        }
+      }
+    }
+
+    // 3. Custom KB Articles & Built-in KB Overrides (approved + pending + rejected)
+    if (incoming['customKbArticles'] is List) {
+      final combinedLocal = <String, Map<String, dynamic>>{};
+      for (final p in _localPendingKb) {
+        final id = (p['id'] ?? '').toString();
+        if (id.isNotEmpty) combinedLocal[id] = Map<String, dynamic>.from(p);
+      }
+      for (final a in _localApprovedCustomKb) {
+        final id = (a['id'] ?? '').toString();
+        if (id.isNotEmpty) combinedLocal[id] = Map<String, dynamic>.from(a);
+      }
+
+      var articlesMutated = false;
+      for (final rawInc in incoming['customKbArticles'] as List) {
+        if (rawInc is! Map) continue;
+        final inc = _stripLargeBlobsFromArticle(
+            Map<String, dynamic>.from(rawInc));
+        final id = (inc['id'] ?? '').toString();
+        final title = (inc['title'] ?? '').toString().trim();
+        if (id.isEmpty || title.isEmpty) continue;
+
+        final incTs = _kbItemTs(inc);
+        final delTs = _deletedKbArticleIds[id] ?? '';
+        if (delTs.isNotEmpty &&
+            (incTs.isEmpty || delTs.compareTo(incTs) >= 0)) {
+          continue;
+        }
+        if (delTs.isNotEmpty && incTs.compareTo(delTs) > 0) {
+          _deletedKbArticleIds.remove(id);
+        }
+
+        final cur = combinedLocal[id];
+        if (cur == null) {
+          combinedLocal[id] = inc;
+          articlesMutated = true;
+          continue;
+        }
+
+        final curRank = _kbStatusRank(cur['status']?.toString());
+        final incRank = _kbStatusRank(inc['status']?.toString());
+        final curTs = _kbItemTs(cur);
+
+        if (incRank > curRank ||
+            (incRank == curRank && incTs.compareTo(curTs) > 0) ||
+            (incRank == curRank &&
+                incTs == curTs &&
+                jsonEncode(inc) != jsonEncode(cur))) {
+          combinedLocal[id] = inc;
+          articlesMutated = true;
+        }
+      }
+
+      if (articlesMutated) {
+        final nextApproved = <Map<String, dynamic>>[];
+        final nextPending = <Map<String, dynamic>>[];
+        for (final entry in combinedLocal.values) {
+          final st = (entry['status'] ?? 'approved').toString().toLowerCase();
+          if (st == 'rejected') {
+            continue;
+          } else if (st == 'pending_approval') {
+            nextPending.add(entry);
+          } else {
+            nextApproved.add({
+              ...entry,
+              'status': 'approved',
+              'uploadedDateLabel': entry['uploadedDateLabel'] ??
+                  formatIsoDate(_kbItemTs(entry)),
+            });
+          }
+        }
+        nextApproved
+            .sort((a, b) => _kbItemTs(b).compareTo(_kbItemTs(a)));
+        nextPending
+            .sort((a, b) => _kbItemTs(b).compareTo(_kbItemTs(a)));
+        _localApprovedCustomKb = nextApproved;
+        _localPendingKb = nextPending;
+        changed = true;
+      }
+    }
+
+    // 4. KB Edit Suggestions
+    if (incoming['kbEditSuggestions'] is List) {
+      final sugMap = <String, Map<String, dynamic>>{
+        for (final s in _localKbEditSuggestions)
+          if ((s['id'] ?? '').toString().isNotEmpty)
+            s['id'].toString(): Map<String, dynamic>.from(s),
+      };
+      var sugMutated = false;
+      for (final rawSug in incoming['kbEditSuggestions'] as List) {
+        if (rawSug is! Map) continue;
+        final incSug = Map<String, dynamic>.from(rawSug);
+        final id = (incSug['id'] ?? '').toString();
+        if (id.isEmpty) continue;
+        final curSug = sugMap[id];
+        if (curSug == null) {
+          sugMap[id] = incSug;
+          sugMutated = true;
+          continue;
+        }
+        final curRank = _kbStatusRank(curSug['status']?.toString());
+        final incRank = _kbStatusRank(incSug['status']?.toString());
+        if (incRank > curRank ||
+            (incRank == curRank &&
+                _kbItemTs(incSug).compareTo(_kbItemTs(curSug)) > 0)) {
+          sugMap[id] = incSug;
+          sugMutated = true;
+        }
+      }
+      if (sugMutated) {
+        final nextSugs = sugMap.values.toList()
+          ..sort((a, b) => _kbItemTs(b).compareTo(_kbItemTs(a)));
+        _localKbEditSuggestions = nextSugs;
+        changed = true;
+      }
+    }
+
+    // 5. Announcements
+    if (incoming['announcements'] is List) {
+      final annMap = <String, Map<String, dynamic>>{
+        for (final a in announcements)
+          if ((a['id'] ?? '').toString().isNotEmpty)
+            a['id'].toString(): Map<String, dynamic>.from(a),
+      };
+      var annMutated = false;
+      for (final rawAnn in incoming['announcements'] as List) {
+        if (rawAnn is! Map) continue;
+        final incAnn = Map<String, dynamic>.from(rawAnn);
+        final id = (incAnn['id'] ?? '').toString();
+        if (id.isEmpty || (incAnn['title'] ?? '').toString().isEmpty) continue;
+        final curAnn = annMap[id];
+        if (curAnn == null ||
+            _kbItemTs(incAnn).compareTo(_kbItemTs(curAnn)) > 0) {
+          annMap[id] = incAnn;
+          annMutated = true;
+        }
+      }
+      if (annMutated) {
+        announcements = annMap.values.toList()
+          ..sort((a, b) => _kbItemTs(b).compareTo(_kbItemTs(a)));
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      _rebuildOfflineArticles();
+      _saveLocalState();
+    }
+    return changed;
+  }
+
+  Future<Map<String, dynamic>?> _parseNtfyEnvelope(
+      Map<String, dynamic> ev) async {
+    if (ev['event'] != 'message') return null;
+    try {
+      if (ev['attachment'] is Map) {
+        final attUrl = ((ev['attachment'] as Map)['url'] ?? '').toString();
+        if (attUrl.isNotEmpty) {
+          final resp = await http
+              .get(Uri.parse(attUrl))
+              .timeout(const Duration(seconds: 10));
+          if (resp.statusCode == 200 && resp.body.trim().isNotEmpty) {
+            final obj = jsonDecode(resp.body);
+            if (obj is Map && obj['type'] == 'pag_kb_cloud_delta') {
+              return Map<String, dynamic>.from(obj);
+            }
+          }
+        }
+        return null;
+      }
+      final msg = (ev['message'] ?? '').toString().trim();
+      if (msg.startsWith('{')) {
+        final obj = jsonDecode(msg);
+        if (obj is Map && obj['type'] == 'pag_kb_cloud_delta') {
+          return Map<String, dynamic>.from(obj);
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<bool> _pullAndMergeCloudKb({bool fullSync = false}) async {
+    var anyChanged = false;
+    final firstBoot = !_cloudInitialBootDone;
+
+    // 1. Static GitHub Pages Snapshot on initial boot or explicit refresh
+    if (firstBoot || fullSync) {
+      try {
+        final t = DateTime.now().millisecondsSinceEpoch ~/ 30000;
+        final snapResp = await http
+            .get(Uri.parse('$_kbStaticSnapshotUrl?t=$t'))
+            .timeout(const Duration(seconds: 7));
+        if (snapResp.statusCode == 200 && snapResp.body.trim().isNotEmpty) {
+          final decoded = jsonDecode(snapResp.body);
+          if (decoded is Map) {
+            if (_applyCloudPayloadToLocal(
+                Map<String, dynamic>.from(decoded))) {
+              anyChanged = true;
+            }
+          }
+        }
+      } catch (_) {}
+
+      // 2. Layer 2 Persistent Cloud Checkpoint (read on boot/fullSync only)
+      try {
+        final cpResp = await http
+            .get(Uri.parse(_kbCloudCheckpointUrl))
+            .timeout(const Duration(seconds: 7));
+        if (cpResp.statusCode == 200 && cpResp.body.trim().isNotEmpty) {
+          final decoded = jsonDecode(cpResp.body);
+          if (decoded is Map && decoded['data'] is Map) {
+            if (_applyCloudPayloadToLocal(
+                Map<String, dynamic>.from(decoded['data'] as Map))) {
+              anyChanged = true;
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    // 3. Layer 1 Real-Time ntfy.sh Delta Stream
+    try {
+      final sinceParam = (!firstBoot && !fullSync && _cloudLastNtfyEventTime > 0)
+          ? _cloudLastNtfyEventTime.toString()
+          : '12h';
+      final ntfyResp = await http
+          .get(Uri.parse(
+              'https://ntfy.sh/$_kbSyncNtfyTopic/json?poll=1&since=$sinceParam'))
+          .timeout(const Duration(seconds: 8));
+      if (ntfyResp.statusCode == 200) {
+        _cloudInitialBootDone = true;
+        final lines = ntfyResp.body
+            .split('\n')
+            .map((l) => l.trim())
+            .where((l) => l.isNotEmpty);
+        for (final line in lines) {
+          try {
+            final ev = jsonDecode(line);
+            if (ev is Map) {
+              final evMap = Map<String, dynamic>.from(ev);
+              final evTime = (evMap['time'] is num)
+                  ? (evMap['time'] as num).toInt()
+                  : 0;
+              if (evTime >= _cloudLastNtfyEventTime) {
+                _cloudLastNtfyEventTime = evTime + 1;
+              }
+              final delta = await _parseNtfyEnvelope(evMap);
+              if (delta != null && _applyCloudPayloadToLocal(delta)) {
+                anyChanged = true;
+              }
+            }
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
+
+    _cloudInitialBootDone = true;
+    return anyChanged;
+  }
+
+  Future<String> _uploadAttachmentBlobToCloud({
+    required String id,
+    required String fileName,
+    required String mimeType,
+    required String dataUrl,
+  }) async {
+    try {
+      var b64 = dataUrl.trim();
+      if (b64.startsWith('data:')) {
+        final commaIdx = b64.indexOf(',');
+        if (commaIdx < 0) return '';
+        b64 = b64.substring(commaIdx + 1);
+      }
+      b64 = b64.replaceAll(RegExp(r'\s+'), '');
+      if (b64.isEmpty) return '';
+      final bytes = base64Decode(b64);
+      if (bytes.isEmpty) return '';
+      final safeId = id.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
+      final safeName = fileName.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+      final resp = await http
+          .put(
+            Uri.parse('https://ntfy.sh/$_kbFilesNtfyTopic'),
+            headers: {
+              'Filename': '${safeId}_$safeName',
+              'Content-Type':
+                  mimeType.isNotEmpty ? mimeType : 'application/octet-stream',
+            },
+            body: bytes,
+          )
+          .timeout(const Duration(seconds: 25));
+      if (resp.statusCode == 200 && resp.body.isNotEmpty) {
+        final decoded = jsonDecode(resp.body);
+        if (decoded is Map && decoded['attachment'] is Map) {
+          return ((decoded['attachment'] as Map)['url'] ?? '').toString();
+        }
+      }
+    } catch (_) {}
+    return '';
+  }
+
+  Future<void> _pushKbDeltaToCloud({
+    List<Map<String, dynamic>> customKbArticles = const [],
+    List<Map<String, dynamic>> kbEditSuggestions = const [],
+    List<Map<String, dynamic>> kbAttachments = const [],
+    Map<String, String> deletedKbArticleIds = const {},
+    Map<String, String> deletedKbAttachmentIds = const {},
+    List<Map<String, dynamic>> pushedAnnouncements = const [],
+  }) async {
+    try {
+      final preparedAtts = <Map<String, dynamic>>[];
+      var updatedLocalCloudUrls = false;
+
+      for (final rawAtt in kbAttachments) {
+        final attId = (rawAtt['id'] ?? '').toString();
+        if (attId.isEmpty) continue;
+        final copy = Map<String, dynamic>.from(rawAtt);
+        var dataUrl =
+            (copy['dataUrl'] ?? copy['inlineDataUrl'] ?? '').toString();
+        if (dataUrl.isEmpty) {
+          final localIdx = _localKbAttachments
+              .indexWhere((a) => a['id']?.toString() == attId);
+          if (localIdx >= 0) {
+            dataUrl =
+                (_localKbAttachments[localIdx]['dataUrl'] ?? '').toString();
+            if ((copy['cloudUrl'] ?? '').toString().isEmpty &&
+                (_localKbAttachments[localIdx]['cloudUrl'] ?? '')
+                    .toString()
+                    .isNotEmpty) {
+              copy['cloudUrl'] = _localKbAttachments[localIdx]['cloudUrl'];
+            }
+          }
+        }
+        if ((copy['cloudUrl'] ?? '').toString().isEmpty &&
+            (copy['externalUrl'] ?? '').toString().isEmpty &&
+            dataUrl.isNotEmpty) {
+          final uploadedUrl = await _uploadAttachmentBlobToCloud(
+            id: attId,
+            fileName: (copy['fileName'] ?? 'attachment.bin').toString(),
+            mimeType:
+                (copy['mimeType'] ?? 'application/octet-stream').toString(),
+            dataUrl: dataUrl,
+          );
+          if (uploadedUrl.isNotEmpty) {
+            copy['cloudUrl'] = uploadedUrl;
+            final localIdx = _localKbAttachments
+                .indexWhere((a) => a['id']?.toString() == attId);
+            if (localIdx >= 0) {
+              _localKbAttachments[localIdx]['cloudUrl'] = uploadedUrl;
+              updatedLocalCloudUrls = true;
+            }
+          }
+        }
+        preparedAtts.add(_sanitizeAttForCloudManifest(copy));
+      }
+
+      if (updatedLocalCloudUrls) {
+        _rebuildOfflineArticles();
+        _saveLocalState();
+      }
+
+      final envelope = <String, dynamic>{
+        'type': 'pag_kb_cloud_delta',
+        'sentAt': DateTime.now().toUtc().toIso8601String(),
+        'customKbArticles':
+            customKbArticles.map(_stripLargeBlobsFromArticle).toList(),
+        'kbEditSuggestions': kbEditSuggestions,
+        'kbAttachments': preparedAtts,
+        'deletedKbArticleIds': deletedKbArticleIds,
+        'deletedKbAttachmentIds': deletedKbAttachmentIds,
+        'announcements': pushedAnnouncements,
+      };
+
+      // 1. Broadcast immediately on ntfy.sh live event bus
+      final ntfyFuture = http
+          .post(
+            Uri.parse('https://ntfy.sh/$_kbSyncNtfyTopic'),
+            body: jsonEncode(envelope),
+          )
+          .timeout(const Duration(seconds: 12))
+          .then<void>((_) {})
+          .catchError((_) {});
+
+      // 2. Update persistent Layer 2 Cloud Checkpoint with full merged local state
+      final checkpointFuture = () async {
+        try {
+          try {
+            final cpResp = await http
+                .get(Uri.parse(_kbCloudCheckpointUrl))
+                .timeout(const Duration(seconds: 7));
+            if (cpResp.statusCode == 200 && cpResp.body.trim().isNotEmpty) {
+              final existingObj = jsonDecode(cpResp.body);
+              if (existingObj is Map && existingObj['data'] is Map) {
+                _applyCloudPayloadToLocal(
+                    Map<String, dynamic>.from(existingObj['data'] as Map));
+              }
+            }
+          } catch (_) {}
+
+          final allCustom = <Map<String, dynamic>>[
+            ..._localApprovedCustomKb.map(_stripLargeBlobsFromArticle),
+            ..._localPendingKb.map(_stripLargeBlobsFromArticle),
+          ];
+          final allAttMetas =
+              _localKbAttachments.map(_sanitizeAttForCloudManifest).toList();
+          final fullSnapshot = <String, dynamic>{
+            'version': 1,
+            'kbRevision': DateTime.now().millisecondsSinceEpoch ~/ 1000,
+            'updatedAt': DateTime.now().toUtc().toIso8601String(),
+            'customKbArticles': allCustom,
+            'kbEditSuggestions': _localKbEditSuggestions,
+            'kbAttachments': allAttMetas,
+            'deletedKbArticleIds': _deletedKbArticleIds,
+            'deletedKbAttachmentIds': _deletedKbAttachmentIds,
+            'announcements': announcements,
+          };
+          await http
+              .put(
+                Uri.parse(_kbCloudCheckpointUrl),
+                headers: {'Content-Type': 'application/json'},
+                body: jsonEncode({
+                  'name': 'preston-onboarding-kb-cloud-v1',
+                  'data': fullSnapshot,
+                }),
+              )
+              .timeout(const Duration(seconds: 10));
+        } catch (_) {}
+      }();
+
+      await Future.wait([ntfyFuture, checkpointFuture]);
+    } catch (_) {}
+  }
+
+  Future<void> syncKnowledgeBaseNow({
+    bool silent = false,
+    bool forceFullCloud = false,
+  }) async {
     if (_syncingKb) return;
     _syncingKb = true;
     try {
+      await _pullAndMergeCloudKb(fullSync: forceFullCloud || !silent);
+
       final online = await checkBackendReachability();
       if (online && !_token.startsWith('local-session:')) {
         final kb = await _apiCall('/api/kb/articles');
         final fetched = List<Map<String, dynamic>>.from(kb['articles'] ?? []);
         if (fetched.isNotEmpty) {
-          articles = fetched;
           _cachedServerKb = fetched;
           await _prefs?.setString(
               'pag_cached_server_kb_v1', jsonEncode(_cachedServerKb));
+          articles = mergeKbArticles(
+              _localApprovedCustomKb, _cachedServerKb, _localKbAttachments);
         }
         if (_token.isNotEmpty) {
           myPendingKbSubmissions = List<Map<String, dynamic>>.from(
@@ -1841,23 +2462,25 @@ class OnboardingService extends ChangeNotifier {
         try {
           final cult = await _apiCall('/api/culture/hub');
           if (cult['announcements'] is List) {
-            announcements =
-                List<Map<String, dynamic>>.from(cult['announcements'] as List);
+            _applyCloudPayloadToLocal({
+              'announcements': cult['announcements'],
+            });
           }
         } catch (_) {}
       } else {
         _rebuildOfflineArticles();
-        if (_token.startsWith('local-session:') && currentUser != null) {
+        if (currentUser != null) {
           final uid = currentUser!['id']?.toString() ?? '';
           myPendingKbSubmissions = _localPendingKb
               .where((p) => p['submittedByUserId'] == uid)
               .toList();
           myPendingKbEditSuggestions = _localKbEditSuggestions
-              .where(
-                  (s) => s['submittedByUserId'] == uid && s['status'] == 'pending')
+              .where((s) =>
+                  s['submittedByUserId'] == uid && s['status'] == 'pending')
               .toList();
           if (currentUser!['roleType'] == 'admin' ||
               currentUser!['roleType'] == 'manager') {
+            pendingKbApprovalCount = _localPendingKb.length;
             _buildLocalLeadershipViews();
           }
         }
@@ -1873,6 +2496,8 @@ class OnboardingService extends ChangeNotifier {
 
   Future<void> refreshSession() async {
     if (_token.isEmpty) return;
+
+    await _pullAndMergeCloudKb(fullSync: false);
 
     if (isOnlineBackend && !_token.startsWith('local-session:')) {
       try {
@@ -1890,11 +2515,13 @@ class OnboardingService extends ChangeNotifier {
             : null;
 
         final kb = await _apiCall('/api/kb/articles');
-        articles = List<Map<String, dynamic>>.from(kb['articles'] ?? []);
-        if (articles.isNotEmpty) {
-          _cachedServerKb = articles;
+        final fetched = List<Map<String, dynamic>>.from(kb['articles'] ?? []);
+        if (fetched.isNotEmpty) {
+          _cachedServerKb = fetched;
           await _prefs?.setString(
               'pag_cached_server_kb_v1', jsonEncode(_cachedServerKb));
+          articles = mergeKbArticles(
+              _localApprovedCustomKb, _cachedServerKb, _localKbAttachments);
         }
         lastKbSyncedAt = _formatClockNow();
         myPendingKbSubmissions = List<Map<String, dynamic>>.from(
@@ -1914,8 +2541,11 @@ class OnboardingService extends ChangeNotifier {
             ((kb['adminAlertCount'] ?? me['adminAlertCount']) ?? 0) as int;
 
         final cult = await _apiCall('/api/culture/hub');
-        announcements =
-            List<Map<String, dynamic>>.from(cult['announcements'] ?? []);
+        if (cult['announcements'] is List) {
+          _applyCloudPayloadToLocal({
+            'announcements': cult['announcements'],
+          });
+        }
 
         final roleType = currentUser?['roleType'];
         if (roleType == 'admin' || roleType == 'manager') {
@@ -2081,6 +2711,53 @@ class OnboardingService extends ChangeNotifier {
       return Map<String, dynamic>.from(localMatch.first);
     }
 
+    final inlineFallback = (attMeta['inlineDataUrl'] ??
+            (localMatch.isNotEmpty ? localMatch.first['inlineDataUrl'] : '') ??
+            '')
+        .toString();
+    if (inlineFallback.isNotEmpty) {
+      return {
+        ...attMeta,
+        'dataUrl': inlineFallback,
+      };
+    }
+
+    final cloudUrl = (attMeta['cloudUrl'] ??
+            attMeta['externalUrl'] ??
+            (localMatch.isNotEmpty
+                ? (localMatch.first['cloudUrl'] ??
+                    localMatch.first['externalUrl'])
+                : '') ??
+            '')
+        .toString();
+    if (cloudUrl.isNotEmpty) {
+      try {
+        final resp = await http
+            .get(Uri.parse(cloudUrl))
+            .timeout(const Duration(seconds: 25));
+        if (resp.statusCode == 200 && resp.bodyBytes.isNotEmpty) {
+          final mime = (attMeta['mimeType'] ??
+                  resp.headers['content-type'] ??
+                  'application/octet-stream')
+              .toString();
+          final downloadedDataUrl =
+              'data:$mime;base64,${base64Encode(resp.bodyBytes)}';
+          final localIdx = _localKbAttachments
+              .indexWhere((a) => a['id']?.toString() == attId);
+          if (localIdx >= 0) {
+            _localKbAttachments[localIdx]['dataUrl'] = downloadedDataUrl;
+            _saveLocalState();
+          }
+          return {
+            ...attMeta,
+            'sizeBytes': resp.bodyBytes.length,
+            'sizeLabel': formatBytesLabel(resp.bodyBytes.length),
+            'dataUrl': downloadedDataUrl,
+          };
+        }
+      } catch (_) {}
+    }
+
     if (await checkBackendReachability() &&
         !_token.startsWith('local-session:')) {
       final res = await _apiCall(
@@ -2227,17 +2904,20 @@ class OnboardingService extends ChangeNotifier {
     );
 
     final nowIso = DateTime.now().toIso8601String();
+    Map<String, dynamic>? pushedArt;
     final customIdx =
         _localApprovedCustomKb.indexWhere((a) => a['id'] == articleId);
     if (customIdx >= 0) {
       _localApprovedCustomKb[customIdx]['updatedAt'] = nowIso;
       _localApprovedCustomKb[customIdx]['uploadedDateLabel'] =
           formatIsoDate(nowIso);
+      pushedArt = Map<String, dynamic>.from(_localApprovedCustomKb[customIdx]);
     }
     final pendingIdx = _localPendingKb.indexWhere((p) => p['id'] == articleId);
     if (pendingIdx >= 0) {
       _localPendingKb[pendingIdx]['updatedAt'] = nowIso;
       _localPendingKb[pendingIdx]['uploadedDateLabel'] = formatIsoDate(nowIso);
+      pushedArt = Map<String, dynamic>.from(_localPendingKb[pendingIdx]);
     }
 
     _rebuildOfflineArticles();
@@ -2250,6 +2930,11 @@ class OnboardingService extends ChangeNotifier {
     _saveLocalState();
     _buildLocalLeadershipViews();
     notifyListeners();
+
+    await _pushKbDeltaToCloud(
+      kbAttachments: added,
+      customKbArticles: pushedArt != null ? [pushedArt] : const [],
+    );
 
     final updatedArt = articles.firstWhere(
       (a) => a['id'].toString() == articleId,
@@ -2289,6 +2974,8 @@ class OnboardingService extends ChangeNotifier {
       return;
     }
 
+    final delNow = DateTime.now().toIso8601String();
+    _deletedKbAttachmentIds[attachmentId] = delNow;
     _localKbAttachments.removeWhere((a) => a['id']?.toString() == attachmentId);
     _rebuildOfflineArticles();
     if (currentUser?['id'] != null) {
@@ -2300,6 +2987,9 @@ class OnboardingService extends ChangeNotifier {
     _saveLocalState();
     _buildLocalLeadershipViews();
     notifyListeners();
+    await _pushKbDeltaToCloud(
+      deletedKbAttachmentIds: {attachmentId: delNow},
+    );
   }
 
   // =========================================================
@@ -2428,6 +3118,10 @@ class OnboardingService extends ChangeNotifier {
       _saveLocalState();
       _buildLocalLeadershipViews();
       notifyListeners();
+      await _pushKbDeltaToCloud(
+        customKbArticles: [entry],
+        kbAttachments: attachedMetas,
+      );
       return {
         'ok': true,
         'publishedImmediately': true,
@@ -2459,6 +3153,10 @@ class OnboardingService extends ChangeNotifier {
     _saveLocalState();
     _buildLocalLeadershipViews();
     notifyListeners();
+    await _pushKbDeltaToCloud(
+      customKbArticles: [entry],
+      kbAttachments: attachedMetas,
+    );
     return {
       'ok': true,
       'publishedImmediately': false,
@@ -2498,13 +3196,13 @@ class OnboardingService extends ChangeNotifier {
     final idx = _localPendingKb.indexWhere((p) => p['id'] == articleId);
     if (idx >= 0) {
       final entry = Map<String, dynamic>.from(_localPendingKb.removeAt(idx));
+      final nowIso = DateTime.now().toIso8601String();
+      entry['status'] = action == 'approve' ? 'approved' : 'rejected';
+      entry['reviewedByName'] = currentUser?['name'] ?? 'Admin';
+      entry['reviewedAt'] = nowIso;
+      entry['updatedAt'] = nowIso;
+      entry['uploadedDateLabel'] = formatIsoDate(nowIso);
       if (action == 'approve') {
-        final nowIso = DateTime.now().toIso8601String();
-        entry['status'] = 'approved';
-        entry['reviewedByName'] = currentUser?['name'] ?? 'Admin';
-        entry['reviewedAt'] = nowIso;
-        entry['updatedAt'] = nowIso;
-        entry['uploadedDateLabel'] = formatIsoDate(nowIso);
         _localApprovedCustomKb.removeWhere((a) => a['id'] == entry['id']);
         _localApprovedCustomKb.insert(0, entry);
       }
@@ -2515,6 +3213,9 @@ class OnboardingService extends ChangeNotifier {
       _saveLocalState();
       _buildLocalLeadershipViews();
       notifyListeners();
+      await _pushKbDeltaToCloud(
+        customKbArticles: [entry],
+      );
     }
   }
 
@@ -2584,8 +3285,9 @@ class OnboardingService extends ChangeNotifier {
     final submitterName = (user['name'] ?? guestName.trim()).toString().trim().isNotEmpty
         ? (user['name'] ?? guestName.trim()).toString().trim()
         : 'Team Member (Guest)';
+    var suggestAttMetas = <Map<String, dynamic>>[];
     if (attachments.isNotEmpty) {
-      _persistOfflineAttachmentsForArticle(
+      suggestAttMetas = _persistOfflineAttachmentsForArticle(
         articleId: articleId,
         attachments: attachments,
         uploadedByName: submitterName,
@@ -2646,6 +3348,10 @@ class OnboardingService extends ChangeNotifier {
     _saveLocalState();
     _buildLocalLeadershipViews();
     notifyListeners();
+    await _pushKbDeltaToCloud(
+      kbEditSuggestions: [suggestion],
+      kbAttachments: suggestAttMetas,
+    );
     return {
       'ok': true,
       'suggestion': suggestion,
@@ -2689,6 +3395,7 @@ class OnboardingService extends ChangeNotifier {
     sug['reviewedAt'] = nowIso;
     _localKbEditSuggestions[idx] = sug;
 
+    Map<String, dynamic>? approvedUpdatedEntry;
     if (action == 'approve') {
       final targetId = sug['articleId'].toString();
       final existingTarget = articles.firstWhere(
@@ -2718,6 +3425,7 @@ class OnboardingService extends ChangeNotifier {
       };
       _localApprovedCustomKb.removeWhere((a) => a['id'].toString() == targetId);
       _localApprovedCustomKb.insert(0, updatedEntry);
+      approvedUpdatedEntry = updatedEntry;
     }
 
     _rebuildOfflineArticles();
@@ -2725,6 +3433,11 @@ class OnboardingService extends ChangeNotifier {
     _saveLocalState();
     _buildLocalLeadershipViews();
     notifyListeners();
+    await _pushKbDeltaToCloud(
+      kbEditSuggestions: [sug],
+      customKbArticles:
+          approvedUpdatedEntry != null ? [approvedUpdatedEntry] : const [],
+    );
   }
 
   Future<Map<String, dynamic>> askQuestion(String query) async {

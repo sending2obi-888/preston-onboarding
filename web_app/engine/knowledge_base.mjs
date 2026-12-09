@@ -670,8 +670,22 @@ function enrichArticleAttachments(article, attachmentsByArticleId = null) {
 export function mergeKbArticles(
   customArticles = [],
   baseArticles = KNOWLEDGE_BASE_ARTICLES,
-  attachmentsByArticleId = null
+  attachmentsByArticleId = null,
+  deletedArticleIds = null
 ) {
+  const isArticleDeleted = (id, itemTs = '') => {
+    if (!id || !deletedArticleIds) return false;
+    if (deletedArticleIds instanceof Set) return deletedArticleIds.has(id);
+    if (Array.isArray(deletedArticleIds)) return deletedArticleIds.includes(id);
+    if (typeof deletedArticleIds === 'object') {
+      const delTs = deletedArticleIds[id];
+      if (!delTs) return false;
+      if (delTs === true || !itemTs) return true;
+      return String(delTs) >= String(itemTs);
+    }
+    return false;
+  };
+
   const customById = new Map();
   const brandNewCustom = [];
   const baseIdSet = new Set(baseArticles.map((b) => b.id));
@@ -679,6 +693,8 @@ export function mergeKbArticles(
   for (const raw of customArticles) {
     if (!raw || !raw.id) continue;
     if (customById.has(raw.id)) continue;
+    const rawTs = raw.updatedAt || raw.reviewedAt || raw.uploadedAt || raw.createdAt || '';
+    if (isArticleDeleted(raw.id, rawTs)) continue;
     const enriched = enrichArticleAttachments(raw, attachmentsByArticleId);
     customById.set(raw.id, enriched);
     if (!baseIdSet.has(raw.id)) {
@@ -686,9 +702,17 @@ export function mergeKbArticles(
     }
   }
 
-  const mergedBase = baseArticles.map((b) =>
-    customById.get(b.id) || enrichArticleAttachments(b, attachmentsByArticleId)
-  );
+  const mergedBase = [];
+  for (const b of baseArticles) {
+    if (!b || !b.id) continue;
+    if (customById.has(b.id)) {
+      mergedBase.push(customById.get(b.id));
+      continue;
+    }
+    const baseTs = b.updatedAt || b.uploadedAt || b.createdAt || '2026-02-15T14:00:00Z';
+    if (isArticleDeleted(b.id, baseTs)) continue;
+    mergedBase.push(enrichArticleAttachments(b, attachmentsByArticleId));
+  }
   return [...brandNewCustom, ...mergedBase];
 }
 

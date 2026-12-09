@@ -663,7 +663,33 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                                   fontWeight: FontWeight.w700, fontSize: 15),
                             ),
                           ),
-                          if (_qaResult!['primaryArticle'] is Map) ...[
+                          IconButton(
+                            tooltip: 'Favorite Answer',
+                            icon: Icon(
+                              _svc.isFavorited(
+                                      'qa', _qaResult!['query'].toString())
+                                  ? Icons.star
+                                  : Icons.star_border,
+                              color: Colors.amber.shade800,
+                            ),
+                            onPressed: () async {
+                              await _svc.toggleFavorite(
+                                itemType: 'qa',
+                                itemId: _qaResult!['query'].toString(),
+                                title: 'Q: ${_qaResult!['query']}',
+                                category: 'Q&A Answer',
+                                summary: _qaResult!['answer'].toString(),
+                              );
+                              setState(() {});
+                            },
+                          ),
+                        ],
+                      ),
+                      if (_qaResult!['primaryArticle'] is Map)
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          children: [
                             TextButton.icon(
                               onPressed: () {
                                 final pa = Map<String, dynamic>.from(
@@ -695,29 +721,27 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                                   size: 18),
                               label: const Text('Suggest Edit'),
                             ),
+                            if (_svc.currentUser?['roleType'] == 'admin')
+                              TextButton.icon(
+                                style: TextButton.styleFrom(
+                                  foregroundColor: Colors.red.shade700,
+                                ),
+                                onPressed: () {
+                                  final pa = Map<String, dynamic>.from(
+                                      _qaResult!['primaryArticle'] as Map);
+                                  final fullArt = _svc.articles.firstWhere(
+                                    (a) =>
+                                        a['id'].toString() ==
+                                        pa['id'].toString(),
+                                    orElse: () => pa,
+                                  );
+                                  _confirmDeleteKbArticle(context, fullArt);
+                                },
+                                icon: const Icon(Icons.delete_outline, size: 18),
+                                label: const Text('Delete'),
+                              ),
                           ],
-                          IconButton(
-                            tooltip: 'Favorite Answer',
-                            icon: Icon(
-                              _svc.isFavorited(
-                                      'qa', _qaResult!['query'].toString())
-                                  ? Icons.star
-                                  : Icons.star_border,
-                              color: Colors.amber.shade800,
-                            ),
-                            onPressed: () async {
-                              await _svc.toggleFavorite(
-                                itemType: 'qa',
-                                itemId: _qaResult!['query'].toString(),
-                                title: 'Q: ${_qaResult!['query']}',
-                                category: 'Q&A Answer',
-                                summary: _qaResult!['answer'].toString(),
-                              );
-                              setState(() {});
-                            },
-                          ),
-                        ],
-                      ),
+                        ),
                       Wrap(
                         spacing: 8,
                         runSpacing: 6,
@@ -1015,6 +1039,25 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                                 style: TextStyle(fontSize: 12.5),
                               ),
                             ),
+                            if (_svc.currentUser?['roleType'] == 'admin')
+                              TextButton.icon(
+                                style: TextButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8, vertical: 2),
+                                  minimumSize: const Size(0, 28),
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                  foregroundColor: Colors.red.shade700,
+                                ),
+                                onPressed: () =>
+                                    _confirmDeleteKbArticle(context, art),
+                                icon:
+                                    const Icon(Icons.delete_outline, size: 16),
+                                label: const Text(
+                                  'Delete',
+                                  style: TextStyle(fontSize: 12.5),
+                                ),
+                              ),
                           ],
                         ),
                       ],
@@ -1713,6 +1756,18 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                 icon: const Icon(Icons.edit_note_outlined, size: 18),
                 label: const Text('Suggest Edit'),
               ),
+              if (_svc.currentUser?['roleType'] == 'admin')
+                TextButton.icon(
+                  style: TextButton.styleFrom(
+                    foregroundColor: Colors.red.shade700,
+                  ),
+                  onPressed: () {
+                    Navigator.pop(dialogCtx);
+                    _confirmDeleteKbArticle(context, liveArt);
+                  },
+                  icon: const Icon(Icons.delete_outline, size: 18),
+                  label: const Text('Delete'),
+                ),
               TextButton(
                 onPressed: () => Navigator.pop(dialogCtx),
                 child: const Text('Close'),
@@ -1722,6 +1777,67 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
         },
       ),
     );
+  }
+
+  Future<void> _confirmDeleteKbArticle(
+    BuildContext context,
+    Map<String, dynamic> art, {
+    VoidCallback? onDeleted,
+  }) async {
+    final id = (art['id'] ?? '').toString();
+    final title = (art['title'] ?? id).toString();
+    if (id.isEmpty) return;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete Knowledge Entry?'),
+        content: Text(
+          'Permanently delete "$title" from the Knowledge Base & SOP Library?\n\n'
+          'This removes the entry and its attached files across all devices and user accounts (logged in or Guest).',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton.icon(
+            style: FilledButton.styleFrom(
+              backgroundColor: Colors.red.shade700,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            icon: const Icon(Icons.delete_forever_outlined, size: 18),
+            label: const Text('Delete Entry'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    try {
+      await _svc.adminDeleteKbArticle(id);
+      if ((_qaResult?['primaryArticle'] as Map?)?['id']?.toString() == id) {
+        _qaResult = null;
+      }
+      onDeleted?.call();
+      if (mounted) {
+        setState(() {});
+      }
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+                'Deleted "$title" and synced removal across all devices.'),
+          ),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.toString())),
+        );
+      }
+    }
   }
 
   void _showSuggestEditDialog(BuildContext context, Map<String, dynamic> art) {

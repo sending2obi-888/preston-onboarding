@@ -505,7 +505,22 @@ class OnboardingService extends ChangeNotifier {
     List<Map<String, dynamic>> customArticles,
     List<Map<String, dynamic>> baseArticles, [
     List<Map<String, dynamic>> localAttachments = const [],
+    Map<String, String> deletedArticleIds = const {},
   ]) {
+    bool isDeleted(String id, Map<String, dynamic> item) {
+      if (id.isEmpty) return false;
+      final delTs = deletedArticleIds[id] ?? '';
+      if (delTs.isEmpty) return false;
+      final itemTs = (item['updatedAt'] ??
+              item['reviewedAt'] ??
+              item['uploadedAt'] ??
+              item['createdAt'] ??
+              '')
+          .toString();
+      if (itemTs.isEmpty) return true;
+      return delTs.compareTo(itemTs) >= 0;
+    }
+
     final baseIds = baseArticles
         .map((b) => (b['id'] ?? '').toString())
         .where((id) => id.isNotEmpty)
@@ -514,10 +529,10 @@ class OnboardingService extends ChangeNotifier {
     final brandNewCustom = <Map<String, dynamic>>[];
 
     for (final raw in customArticles) {
-      final c =
-          _enrichWithAttachments(Map<String, dynamic>.from(raw), localAttachments);
-      final id = (c['id'] ?? '').toString();
-      if (id.isEmpty) continue;
+      final rawMap = Map<String, dynamic>.from(raw);
+      final id = (rawMap['id'] ?? '').toString();
+      if (id.isEmpty || isDeleted(id, rawMap)) continue;
+      final c = _enrichWithAttachments(rawMap, localAttachments);
       if (baseIds.contains(id)) {
         overridesById.putIfAbsent(id, () => c);
       } else if (!overridesById.containsKey(id) &&
@@ -526,11 +541,16 @@ class OnboardingService extends ChangeNotifier {
       }
     }
 
-    final mergedBase = baseArticles.map((raw) {
+    final mergedBase = <Map<String, dynamic>>[];
+    for (final raw in baseArticles) {
       final b = Map<String, dynamic>.from(raw);
       final id = (b['id'] ?? '').toString();
-      return overridesById[id] ?? _enrichWithAttachments(b, localAttachments);
-    }).toList();
+      if (overridesById.containsKey(id)) {
+        mergedBase.add(overridesById[id]!);
+      } else if (!isDeleted(id, b)) {
+        mergedBase.add(_enrichWithAttachments(b, localAttachments));
+      }
+    }
 
     return [...brandNewCustom, ...mergedBase];
   }
@@ -1209,10 +1229,10 @@ class OnboardingService extends ChangeNotifier {
 
   void _rebuildOfflineArticles() {
     articles = _cachedServerKb.isNotEmpty
-        ? mergeKbArticles(
-            _localApprovedCustomKb, _cachedServerKb, _localKbAttachments)
-        : mergeKbArticles(
-            _localApprovedCustomKb, embeddedArticles, _localKbAttachments);
+        ? mergeKbArticles(_localApprovedCustomKb, _cachedServerKb,
+            _localKbAttachments, _deletedKbArticleIds)
+        : mergeKbArticles(_localApprovedCustomKb, embeddedArticles,
+            _localKbAttachments, _deletedKbArticleIds);
     for (var i = 0; i < _localPendingKb.length; i++) {
       _localPendingKb[i] =
           _enrichWithAttachments(_localPendingKb[i], _localKbAttachments);
@@ -1899,16 +1919,16 @@ class OnboardingService extends ChangeNotifier {
         final curTs = _deletedKbArticleIds[entry.key] ?? '';
         if (nextTs.isNotEmpty && (curTs.isEmpty || nextTs.compareTo(curTs) > 0)) {
           _deletedKbArticleIds[entry.key] = nextTs;
-          final beforeA = _localApprovedCustomKb.length;
-          final beforeP = _localPendingKb.length;
+          changed = true;
           _localApprovedCustomKb
               .removeWhere((a) => a['id']?.toString() == entry.key);
           _localPendingKb
               .removeWhere((p) => p['id']?.toString() == entry.key);
-          if (_localApprovedCustomKb.length != beforeA ||
-              _localPendingKb.length != beforeP) {
-            changed = true;
-          }
+          _localKbAttachments
+              .removeWhere((a) => a['articleId']?.toString() == entry.key);
+          _localKbEditSuggestions.removeWhere((s) =>
+              s['articleId']?.toString() == entry.key &&
+              s['status'] == 'pending');
         }
       }
     }
@@ -2438,12 +2458,12 @@ class OnboardingService extends ChangeNotifier {
       if (online && !_token.startsWith('local-session:')) {
         final kb = await _apiCall('/api/kb/articles');
         final fetched = List<Map<String, dynamic>>.from(kb['articles'] ?? []);
-        if (fetched.isNotEmpty) {
+        if (kb['articles'] is List) {
           _cachedServerKb = fetched;
           await _prefs?.setString(
               'pag_cached_server_kb_v1', jsonEncode(_cachedServerKb));
-          articles = mergeKbArticles(
-              _localApprovedCustomKb, _cachedServerKb, _localKbAttachments);
+          articles = mergeKbArticles(_localApprovedCustomKb, _cachedServerKb,
+              _localKbAttachments, _deletedKbArticleIds);
         }
         if (_token.isNotEmpty) {
           myPendingKbSubmissions = List<Map<String, dynamic>>.from(
@@ -2516,12 +2536,12 @@ class OnboardingService extends ChangeNotifier {
 
         final kb = await _apiCall('/api/kb/articles');
         final fetched = List<Map<String, dynamic>>.from(kb['articles'] ?? []);
-        if (fetched.isNotEmpty) {
+        if (kb['articles'] is List) {
           _cachedServerKb = fetched;
           await _prefs?.setString(
               'pag_cached_server_kb_v1', jsonEncode(_cachedServerKb));
-          articles = mergeKbArticles(
-              _localApprovedCustomKb, _cachedServerKb, _localKbAttachments);
+          articles = mergeKbArticles(_localApprovedCustomKb, _cachedServerKb,
+              _localKbAttachments, _deletedKbArticleIds);
         }
         lastKbSyncedAt = _formatClockNow();
         myPendingKbSubmissions = List<Map<String, dynamic>>.from(
@@ -3437,6 +3457,94 @@ class OnboardingService extends ChangeNotifier {
       kbEditSuggestions: [sug],
       customKbArticles:
           approvedUpdatedEntry != null ? [approvedUpdatedEntry] : const [],
+    );
+  }
+
+  Future<void> adminDeleteKbArticle(String articleId) async {
+    final id = articleId.trim();
+    if (id.isEmpty) {
+      throw Exception('Valid Knowledge Base entry ID is required.');
+    }
+    if (currentUser?['roleType'] != 'admin') {
+      throw Exception(
+          'Administrator privileges are required to delete Knowledge Base entries.');
+    }
+
+    final delNow = DateTime.now().toUtc().toIso8601String();
+    final attTombstones = <String, String>{};
+    for (final att in _localKbAttachments) {
+      if (att['articleId']?.toString() == id) {
+        final attId = (att['id'] ?? '').toString();
+        if (attId.isNotEmpty) {
+          attTombstones[attId] = delNow;
+        }
+      }
+    }
+
+    if (isOnlineBackend && !_token.startsWith('local-session:')) {
+      final res = await _apiCall(
+        '/api/kb/articles/${Uri.encodeComponent(id)}',
+        method: 'DELETE',
+      );
+      _deletedKbArticleIds[id] = delNow;
+      _deletedKbAttachmentIds.addAll(attTombstones);
+      _localKbAttachments.removeWhere((a) => a['articleId']?.toString() == id);
+      _localApprovedCustomKb.removeWhere((a) => a['id']?.toString() == id);
+      _localPendingKb.removeWhere((p) => p['id']?.toString() == id);
+      _localKbEditSuggestions.removeWhere(
+          (s) => s['articleId']?.toString() == id && s['status'] == 'pending');
+      favorites.removeWhere((f) =>
+          f['itemType']?.toString() == 'kb_article' &&
+          f['itemId']?.toString() == id);
+
+      if (res['articles'] is List) {
+        _cachedServerKb = List<Map<String, dynamic>>.from(res['articles']);
+        await _prefs?.setString(
+            'pag_cached_server_kb_v1', jsonEncode(_cachedServerKb));
+        articles = mergeKbArticles(_localApprovedCustomKb, _cachedServerKb,
+            _localKbAttachments, _deletedKbArticleIds);
+      } else {
+        _rebuildOfflineArticles();
+      }
+      if (res['pendingKbApprovalCount'] is int) {
+        pendingKbApprovalCount = res['pendingKbApprovalCount'] as int;
+      }
+      if (res['adminAlertCount'] is int) {
+        adminAlertCount = res['adminAlertCount'] as int;
+      }
+      try {
+        adminOverview = await _apiCall('/api/admin/overview');
+        managerHub = await _apiCall('/api/manager/hub');
+      } catch (_) {}
+      lastKbSyncedAt = _formatClockNow();
+      _saveLocalState();
+      notifyListeners();
+      await _pushKbDeltaToCloud(
+        deletedKbArticleIds: {id: delNow},
+        deletedKbAttachmentIds: attTombstones,
+      );
+      return;
+    }
+
+    _deletedKbArticleIds[id] = delNow;
+    _deletedKbAttachmentIds.addAll(attTombstones);
+    _localKbAttachments.removeWhere((a) => a['articleId']?.toString() == id);
+    _localApprovedCustomKb.removeWhere((a) => a['id']?.toString() == id);
+    _localPendingKb.removeWhere((p) => p['id']?.toString() == id);
+    _localKbEditSuggestions.removeWhere(
+        (s) => s['articleId']?.toString() == id && s['status'] == 'pending');
+    favorites.removeWhere((f) =>
+        f['itemType']?.toString() == 'kb_article' &&
+        f['itemId']?.toString() == id);
+
+    _rebuildOfflineArticles();
+    lastKbSyncedAt = _formatClockNow();
+    _saveLocalState();
+    _buildLocalLeadershipViews();
+    notifyListeners();
+    await _pushKbDeltaToCloud(
+      deletedKbArticleIds: {id: delNow},
+      deletedKbAttachmentIds: attTombstones,
     );
   }
 

@@ -831,6 +831,95 @@ async function runTests() {
   assert.equal(guestAskOnDeviceB.primaryArticle.id, crossDeviceKbRes.article.id);
   assert.ok(guestAskOnDeviceB.uploadedDateLabel, 'Guest Q&A response shows uploaded/updated date');
 
+  // Verify non-admins and Guests CANNOT delete KB entries (401/403)
+  await assert.rejects(
+    () =>
+      standaloneApiRequest(
+        `/api/kb/articles/${encodeURIComponent(crossDeviceKbRes.article.id)}`,
+        { method: 'DELETE' },
+        ''
+      ),
+    /Authentication required|Administrator privileges required/
+  );
+
+  // Restore Device A (Admin logged in) and test non-admin employee rejection + Admin deletion of BOTH custom & built-in KB entries
+  await importStandaloneWorkspaceJson(JSON.stringify(deviceAJson));
+
+  // Sign in as non-admin employee on Device A to verify 403 rejection
+  const empLoginInit = await standaloneApiRequest('/api/auth/login', {
+    method: 'POST',
+    body: {
+      identifier: 'direct.hire.active@prestonmotor.com',
+      email: 'direct.hire.active@prestonmotor.com',
+      password: directPw
+    }
+  });
+  const empLoginVerify = await standaloneApiRequest('/api/auth/verify-2fa', {
+    method: 'POST',
+    body: {
+      challengeId: empLoginInit.challengeId,
+      code: empLoginInit.outboxVerificationCode
+    }
+  });
+  assert.equal(empLoginVerify.user.roleType, 'employee');
+
+  await assert.rejects(
+    () =>
+      standaloneApiRequest(
+        `/api/kb/articles/${encodeURIComponent(crossDeviceKbRes.article.id)}`,
+        { method: 'DELETE' },
+        empLoginVerify.token
+      ),
+    /Admin permissions required|Administrator privileges required/
+  );
+
+  // Admin deletes custom KB entry AND built-in 'kb-2027-lincoln-nautilus' entry on Device A
+  const adminDelCustom = await standaloneApiRequest(
+    `/api/kb/articles/${encodeURIComponent(crossDeviceKbRes.article.id)}`,
+    { method: 'DELETE' },
+    activeAdminToken
+  );
+  assert.equal(adminDelCustom.ok, true);
+  assert.equal(adminDelCustom.deletedId, crossDeviceKbRes.article.id);
+  assert.ok(!adminDelCustom.articles.some((a) => a.id === crossDeviceKbRes.article.id));
+
+  const adminDelBuiltIn = await standaloneApiRequest(
+    '/api/kb/articles/kb-2027-lincoln-nautilus',
+    { method: 'DELETE' },
+    activeAdminToken
+  );
+  assert.equal(adminDelBuiltIn.ok, true);
+  assert.equal(adminDelBuiltIn.deletedId, 'kb-2027-lincoln-nautilus');
+  assert.ok(!adminDelBuiltIn.articles.some((a) => a.id === 'kb-2027-lincoln-nautilus'));
+
+  // Sync deletion tombstones from Device A -> Cloud -> Guest Device B
+  const deviceAAfterDelJson = JSON.parse(await exportStandaloneWorkspaceJson());
+  assert.ok(deviceAAfterDelJson.deletedKbArticleIds[crossDeviceKbRes.article.id]);
+  assert.ok(deviceAAfterDelJson.deletedKbArticleIds['kb-2027-lincoln-nautilus']);
+
+  const cloudHubAfterDel = mergeKbCloudPayloads(cloudHubState, {
+    deletedKbArticleIds: deviceAAfterDelJson.deletedKbArticleIds,
+    deletedKbAttachmentIds: deviceAAfterDelJson.deletedKbAttachmentIds
+  }).state;
+
+  const mergedDeviceBAfterDel = mergeKbCloudPayloads(deviceBBlankJson, cloudHubAfterDel).state;
+  deviceBBlankJson.customKbArticles = mergedDeviceBAfterDel.customKbArticles;
+  deviceBBlankJson.kbEditSuggestions = mergedDeviceBAfterDel.kbEditSuggestions;
+  deviceBBlankJson.kbAttachments = mergedDeviceBAfterDel.kbAttachments;
+  deviceBBlankJson.deletedKbArticleIds = mergedDeviceBAfterDel.deletedKbArticleIds;
+  deviceBBlankJson.deletedKbAttachmentIds = mergedDeviceBAfterDel.deletedKbAttachmentIds;
+  await importStandaloneWorkspaceJson(JSON.stringify(deviceBBlankJson));
+
+  const guestKbAfterDel = await standaloneApiRequest('/api/kb/articles', { method: 'GET' }, '');
+  assert.ok(
+    !guestKbAfterDel.articles.some((a) => a.id === crossDeviceKbRes.article.id),
+    'Guest Device B automatically removes custom KB entry deleted by Admin'
+  );
+  assert.ok(
+    !guestKbAfterDel.articles.some((a) => a.id === 'kb-2027-lincoln-nautilus'),
+    'Guest Device B automatically removes built-in KB entry deleted by Admin'
+  );
+
   console.log('ALL GITHUB PAGES STANDALONE WEB APP E2E TESTS PASSED!');
 }
 

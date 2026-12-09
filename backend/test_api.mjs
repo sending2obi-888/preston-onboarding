@@ -618,6 +618,50 @@ const checkApprovedStillWins = stalePendingAttempt.state.customKbArticles.find(
 assert.equal(checkApprovedStillWins.status, 'approved');
 assert.notEqual(checkApprovedStillWins.title, 'STALE PENDING SHOULD NOT WIN');
 
+// Verify Admin KB Deletion (custom + built-in) & Multi-Device Cloud Tombstone Sync
+assert.ok(
+  testDb.getCombinedKbArticles().some((a) => a.id === evRecordWithFile.id),
+  'Custom KB record exists before Admin deletion'
+);
+assert.ok(
+  testDb.getCombinedKbArticles().some((a) => a.id === 'kb-2027-lincoln-nautilus'),
+  'Built-in Lincoln Loaners KB record exists before Admin deletion'
+);
+
+const delCustomRes = testDb.deleteKbArticleByAdmin(evRecordWithFile.id);
+assert.equal(delCustomRes.deletedId, evRecordWithFile.id);
+assert.ok(
+  !testDb.getCombinedKbArticles().some((a) => a.id === evRecordWithFile.id),
+  'Deleted custom KB record is immediately removed from getCombinedKbArticles()'
+);
+
+const delBuiltInRes = testDb.deleteKbArticleByAdmin('kb-2027-lincoln-nautilus');
+assert.equal(delBuiltInRes.deletedId, 'kb-2027-lincoln-nautilus');
+assert.ok(
+  !testDb.getCombinedKbArticles().some((a) => a.id === 'kb-2027-lincoln-nautilus'),
+  'Deleted built-in KB record is immediately removed from getCombinedKbArticles()'
+);
+
+// Export deletion tombstones from Device 1 -> Cloud -> Device 2
+const postDeleteExport = testDb.exportKbCloudPayload();
+assert.ok(postDeleteExport.deletedKbArticleIds[evRecordWithFile.id]);
+assert.ok(postDeleteExport.deletedKbArticleIds['kb-2027-lincoln-nautilus']);
+
+const cloudAfterDelete = mergeKbCloudPayloads(cloudMerged.state, postDeleteExport);
+assert.equal(cloudAfterDelete.changed, true);
+
+const device2DeleteSynced = device2Db.mergeKbCloudPayload(cloudAfterDelete.state);
+assert.equal(device2DeleteSynced, true);
+const device2AfterDelete = device2Db.getCombinedKbArticles();
+assert.ok(
+  !device2AfterDelete.some((a) => a.id === evRecordWithFile.id),
+  'Device 2 automatically removes custom KB entry deleted by Admin on Device 1'
+);
+assert.ok(
+  !device2AfterDelete.some((a) => a.id === 'kb-2027-lincoln-nautilus'),
+  'Device 2 automatically removes built-in KB entry deleted by Admin on Device 1'
+);
+
 try { fs.unlinkSync(tmpDbPath2); } catch {}
 console.log('ALL BACKEND TESTS PASSED SUCCESSFULLY!');
 try { fs.unlinkSync(tmpDbPath); } catch {}

@@ -1377,9 +1377,66 @@ export class OnboardingDatabase {
       .map((r) => this._mapKbRow(r, attMap));
   }
 
+  getDeletedKbArticleIdsMap() {
+    try {
+      const parsed = JSON.parse(this.getSetting('kb_deleted_article_ids') || '{}');
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
   getCombinedKbArticles() {
     const attMap = this.getKbAttachmentsByArticleMap();
-    return mergeKbArticles(this.listCustomKbArticles(), KNOWLEDGE_BASE_ARTICLES, attMap);
+    const deletedMap = this.getDeletedKbArticleIdsMap();
+    return mergeKbArticles(this.listCustomKbArticles(), KNOWLEDGE_BASE_ARTICLES, attMap, deletedMap);
+  }
+
+  deleteKbArticleByAdmin(articleId) {
+    const cleanId = String(articleId || '').trim();
+    if (!cleanId) throw new Error('Knowledge Base article ID is required.');
+
+    const existingCombined = this.getCombinedKbArticles().find((a) => a.id === cleanId);
+    const existingCustom = this.db.prepare('SELECT * FROM custom_kb_articles WHERE id = ?').get(cleanId);
+    if (!existingCombined && !existingCustom) {
+      throw new Error('Knowledge Base entry not found.');
+    }
+
+    const deletedArticle = existingCombined || this._mapKbRow(existingCustom);
+    const nowIso = new Date().toISOString();
+
+    const deletedArtMap = this.getDeletedKbArticleIdsMap();
+    deletedArtMap[cleanId] = nowIso;
+    this.setSetting('kb_deleted_article_ids', JSON.stringify(deletedArtMap));
+
+    let deletedAttMap = {};
+    try {
+      deletedAttMap = JSON.parse(this.getSetting('kb_deleted_attachment_ids') || '{}');
+    } catch {
+      deletedAttMap = {};
+    }
+    const existingAtts = this.db
+      .prepare('SELECT id FROM kb_attachments WHERE article_id = ?')
+      .all(cleanId);
+    for (const row of existingAtts) {
+      if (row?.id) deletedAttMap[row.id] = nowIso;
+    }
+    this.setSetting('kb_deleted_attachment_ids', JSON.stringify(deletedAttMap));
+
+    this.db.prepare('DELETE FROM kb_attachments WHERE article_id = ?').run(cleanId);
+    this.db.prepare('DELETE FROM custom_kb_articles WHERE id = ?').run(cleanId);
+    this.db
+      .prepare("DELETE FROM kb_edit_suggestions WHERE article_id = ? AND status = 'pending'")
+      .run(cleanId);
+    this.db
+      .prepare("DELETE FROM favorites WHERE item_type = 'kb_article' AND item_id = ?")
+      .run(cleanId);
+
+    return {
+      deletedId: cleanId,
+      deletedArticle,
+      articles: this.getCombinedKbArticles()
+    };
   }
 
   exportKbCloudPayload() {
@@ -1401,6 +1458,7 @@ export class OnboardingDatabase {
         if (savedCloudUrl) meta.cloudUrl = savedCloudUrl;
         return meta;
       });
+    const deletedKbArticleIds = this.getDeletedKbArticleIdsMap();
     let deletedKbAttachmentIds = {};
     try {
       deletedKbAttachmentIds = JSON.parse(this.getSetting('kb_deleted_attachment_ids') || '{}');
@@ -1411,6 +1469,7 @@ export class OnboardingDatabase {
       customKbArticles,
       kbEditSuggestions,
       kbAttachments,
+      deletedKbArticleIds,
       deletedKbAttachmentIds
     };
   }
@@ -1418,6 +1477,23 @@ export class OnboardingDatabase {
   mergeKbCloudPayload(incoming) {
     if (!incoming || typeof incoming !== 'object') return false;
     let changed = false;
+
+    const localDeletedArts = this.getDeletedKbArticleIdsMap();
+    if (incoming.deletedKbArticleIds && typeof incoming.deletedKbArticleIds === 'object') {
+      for (const [artId, ts] of Object.entries(incoming.deletedKbArticleIds)) {
+        const nextTs = String(ts || '');
+        if (nextTs && (!localDeletedArts[artId] || nextTs > localDeletedArts[artId])) {
+          localDeletedArts[artId] = nextTs;
+          this.db.prepare('DELETE FROM custom_kb_articles WHERE id = ?').run(artId);
+          this.db.prepare('DELETE FROM kb_attachments WHERE article_id = ?').run(artId);
+          this.db
+            .prepare("DELETE FROM kb_edit_suggestions WHERE article_id = ? AND status = 'pending'")
+            .run(artId);
+          changed = true;
+        }
+      }
+      this.setSetting('kb_deleted_article_ids', JSON.stringify(localDeletedArts));
+    }
 
     let localDeletedAtts = {};
     try {
@@ -1444,13 +1520,20 @@ export class OnboardingDatabase {
       };
       for (const inc of incoming.customKbArticles) {
         if (!inc?.id || !inc?.title) continue;
-        const existing = this.db.prepare('SELECT * FROM custom_kb_articles WHERE id = ?').get(inc.id);
-        const incCats = normalizeKbCategories(inc.categories ?? inc.category);
-        const incTags = Array.isArray(inc.tags) ? inc.tags : [];
         const incStatus = inc.status || 'approved';
         const incReviewedAt = inc.reviewedAt || (incStatus === 'approved' ? (inc.updatedAt || inc.createdAt || new Date().toISOString()) : '');
         const incCreatedAt = inc.createdAt || inc.uploadedAt || new Date().toISOString();
         const incTs = inc.updatedAt || incReviewedAt || incCreatedAt;
+        if (localDeletedArts[inc.id] && localDeletedArts[inc.id] >= incTs) {
+          continue;
+        }
+        if (localDeletedArts[inc.id] && incTs > localDeletedArts[inc.id]) {
+          delete localDeletedArts[inc.id];
+          this.setSetting('kb_deleted_article_ids', JSON.stringify(localDeletedArts));
+        }
+        const existing = this.db.prepare('SELECT * FROM custom_kb_articles WHERE id = ?').get(inc.id);
+        const incCats = normalizeKbCategories(inc.categories ?? inc.category);
+        const incTags = Array.isArray(inc.tags) ? inc.tags : [];
 
         if (!existing) {
           this.db.prepare(`

@@ -932,6 +932,32 @@ export const server = http.createServer(async (req, res) => {
     }
 
     if (
+      ((pathname.startsWith('/api/kb/articles/') && !pathname.includes('/attachments/')) ||
+        pathname.startsWith('/api/admin/kb/')) &&
+      req.method === 'DELETE'
+    ) {
+      const adminUser = requireAdmin(req, res);
+      if (!adminUser) return;
+      const prefix = pathname.startsWith('/api/admin/kb/')
+        ? '/api/admin/kb/'
+        : '/api/kb/articles/';
+      const articleId = decodeURIComponent(pathname.slice(prefix.length));
+      const result = db.deleteKbArticleByAdmin(articleId);
+      broadcastKbSync('kb_deleted');
+      const adminAlerts = db.getAdminAlertsSummary();
+      return sendJson(res, 200, {
+        ok: true,
+        deletedId: result.deletedId,
+        deletedArticle: result.deletedArticle,
+        articles: result.articles,
+        kbRevision: kbRevisionCounter,
+        pendingKbApprovalCount: db.listPendingKbSubmissions().length,
+        adminAlerts,
+        adminAlertCount: adminAlerts.totalAlertCount
+      });
+    }
+
+    if (
       ((pathname.startsWith('/api/kb/articles/') && pathname.endsWith('/suggest-edit')) ||
         pathname === '/api/kb/edit-suggestions') &&
       req.method === 'POST'

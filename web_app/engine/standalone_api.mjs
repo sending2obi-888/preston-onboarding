@@ -1568,7 +1568,12 @@ function listApprovedCustomKb(store) {
 
 function getCombinedStandaloneKb(store) {
   const attMap = getStandaloneAttachmentsMap(store);
-  return mergeKbArticles(listApprovedCustomKb(store), KNOWLEDGE_BASE_ARTICLES, attMap);
+  return mergeKbArticles(
+    listApprovedCustomKb(store),
+    KNOWLEDGE_BASE_ARTICLES,
+    attMap,
+    store.deletedKbArticleIds || null
+  );
 }
 
 function listPendingKb(store) {
@@ -3180,6 +3185,73 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
       article,
       articles,
       myPendingKbSubmissions: listUserPendingKb(store, user.id)
+    };
+  }
+
+  if (
+    ((pathname.startsWith('/api/kb/articles/') && !pathname.includes('/attachments/')) ||
+      pathname.startsWith('/api/admin/kb/')) &&
+    method === 'DELETE'
+  ) {
+    requireAdmin();
+    const prefix = pathname.startsWith('/api/admin/kb/')
+      ? '/api/admin/kb/'
+      : '/api/kb/articles/';
+    const articleId = decodeURIComponent(pathname.slice(prefix.length)).trim();
+    if (!articleId) throw HttpError(400, 'Knowledge Base article ID is required.');
+
+    const combined = getCombinedStandaloneKb(store);
+    const existingCombined = combined.find((a) => a.id === articleId);
+    const existingCustom = store.customKbArticles.find((a) => a.id === articleId);
+    if (!existingCombined && !existingCustom) {
+      throw HttpError(404, 'Knowledge Base entry not found.');
+    }
+    const deletedArticle =
+      existingCombined || hydrateCustomKbArticle(existingCustom, getStandaloneAttachmentsMap(store));
+
+    const delNow = new Date().toISOString();
+    store.deletedKbArticleIds = store.deletedKbArticleIds || {};
+    store.deletedKbArticleIds[articleId] = delNow;
+
+    const attTombstones = {};
+    const remainingAtts = [];
+    for (const att of store.kbAttachments || []) {
+      if (att.articleId === articleId) {
+        attTombstones[att.id] = delNow;
+        await deleteStandaloneAttachmentBlob(att.id);
+      } else {
+        remainingAtts.push(att);
+      }
+    }
+    store.deletedKbAttachmentIds = {
+      ...(store.deletedKbAttachmentIds || {}),
+      ...attTombstones
+    };
+    store.kbAttachments = remainingAtts;
+    store.customKbArticles = store.customKbArticles.filter((a) => a.id !== articleId);
+    store.kbEditSuggestions = (store.kbEditSuggestions || []).filter(
+      (s) => !(s.articleId === articleId && (s.status || 'pending') === 'pending')
+    );
+    store.favorites = (store.favorites || []).filter(
+      (f) => !(f.itemType === 'kb_article' && f.itemId === articleId)
+    );
+
+    saveStore(store);
+    await pushStandaloneKbDeltaToCloud({
+      deletedKbArticleIds: { [articleId]: delNow },
+      deletedKbAttachmentIds: attTombstones
+    });
+    broadcastStandaloneKbSync('kb_deleted');
+
+    const adminAlerts = computeStandaloneAdminAlerts(store);
+    return {
+      ok: true,
+      deletedId: articleId,
+      deletedArticle,
+      articles: getCombinedStandaloneKb(store),
+      pendingKbApprovalCount: listPendingKb(store).length,
+      adminAlerts,
+      adminAlertCount: adminAlerts.totalAlertCount
     };
   }
 

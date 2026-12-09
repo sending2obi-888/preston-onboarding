@@ -1552,6 +1552,87 @@ function openAttachFilesModal(articleId, { onComplete = null } = {}) {
   };
 }
 
+function openDeleteKbArticleModal(articleId, { onDeleted } = {}) {
+  if (state.user?.roleType !== 'admin') return;
+  const art = state.articles.find((a) => a.id === articleId);
+  const title = art?.title || articleId;
+  const attsCount = Array.isArray(art?.attachments) ? art.attachments.length : 0;
+
+  openModal(`Delete Knowledge Base Entry?`, `
+    <div style="padding:0.9rem; background:var(--bg-surface-subtle); border-radius:8px; border-left:4px solid var(--status-crit, #dc2626); margin-bottom:1rem;">
+      <div style="font-weight:700; font-size:0.95rem; margin-bottom:0.25rem;">${escapeHtml(title)}</div>
+      <div style="font-size:0.82rem; color:var(--text-secondary);">
+        ${art ? `${escapeHtml(art.category || '')} • Updated ${escapeHtml(getArticleDateLabel(art))}` : ''}
+        ${attsCount > 0 ? ` • ${attsCount} attached file${attsCount === 1 ? '' : 's'}` : ''}
+      </div>
+    </div>
+    <p style="font-size:0.88rem; color:var(--text-primary); line-height:1.5; margin-bottom:1.15rem;">
+      Are you sure you want to permanently delete this Knowledge Base entry? It will be removed immediately for <strong>all users and devices</strong> (logged in and guests).
+    </p>
+    <div id="delete-kb-err" class="alert-box alert-error hidden" style="margin-bottom:0.85rem;"></div>
+    <div style="display:flex; justify-content:flex-end; gap:0.55rem;">
+      <button type="button" id="btn-cancel-delete-kb" class="btn btn-secondary">Cancel</button>
+      <button type="button" id="btn-confirm-delete-kb" class="btn btn-danger-outline" style="font-weight:700;">🗑 Delete Entry</button>
+    </div>
+  `);
+
+  const cancelBtn = document.getElementById('btn-cancel-delete-kb');
+  if (cancelBtn) cancelBtn.onclick = () => closeModal();
+
+  const confirmBtn = document.getElementById('btn-confirm-delete-kb');
+  if (confirmBtn) {
+    confirmBtn.onclick = async () => {
+      confirmBtn.disabled = true;
+      confirmBtn.textContent = 'Deleting...';
+      try {
+        const res = await api(`/api/kb/articles/${encodeURIComponent(articleId)}`, {
+          method: 'DELETE'
+        });
+        if (Array.isArray(res.articles)) {
+          state.articles = res.articles;
+        } else {
+          state.articles = state.articles.filter((a) => a.id !== articleId);
+        }
+        state.favorites = state.favorites.filter(
+          (f) => !(f.itemType === 'kb_article' && f.itemId === articleId)
+        );
+        if (state.lastQaResult?.primaryArticle?.id === articleId) {
+          state.lastQaResult = null;
+        }
+        if (res.pendingKbApprovalCount !== undefined) {
+          state.pendingKbApprovalCount = res.pendingKbApprovalCount;
+        }
+        if (res.adminAlertCount !== undefined) {
+          state.adminAlertCount = res.adminAlertCount;
+        }
+        state.lastKbSyncedAt = new Date().toLocaleTimeString([], {
+          hour: 'numeric',
+          minute: '2-digit',
+          second: '2-digit'
+        });
+        updateNavBadges();
+        closeModal();
+        showToast(`Deleted Knowledge Base entry "${title}".`);
+        if (typeof onDeleted === 'function') {
+          onDeleted(res);
+        } else {
+          renderCurrentView();
+        }
+      } catch (err) {
+        confirmBtn.disabled = false;
+        confirmBtn.textContent = '🗑 Delete Entry';
+        const errBox = document.getElementById('delete-kb-err');
+        if (errBox) {
+          errBox.textContent = err.message;
+          errBox.classList.remove('hidden');
+        } else {
+          showToast(err.message);
+        }
+      }
+    };
+  }
+}
+
 // =========================================================
 // VIEW 1: ASK PRESTON NATURAL-LANGUAGE KNOWLEDGE BASE
 // =========================================================
@@ -1630,6 +1711,7 @@ function renderAskView(stage) {
               <div style="display:flex; gap:0.45rem; flex-wrap:wrap; align-items:center;">
                 ${livePrimary?.id ? `<button type="button" class="btn btn-secondary btn-sm btn-attach-files" data-id="${escapeHtml(livePrimary.id)}">📎 Add Files</button>` : ''}
                 ${livePrimary?.id ? `<button type="button" class="btn btn-secondary btn-sm btn-suggest-edit" data-id="${escapeHtml(livePrimary.id)}">✎ Suggest Edit</button>` : ''}
+                ${isAdmin && livePrimary?.id ? `<button type="button" class="btn btn-danger-outline btn-sm btn-delete-kb-article" data-id="${escapeHtml(livePrimary.id)}">🗑 Delete</button>` : ''}
                 <button type="button" id="btn-fav-qa" class="fav-star-btn ${fav ? 'favorited' : ''}">
                   ${fav ? '★ Favorited' : '☆ Favorite Answer'}
                 </button>
@@ -1838,6 +1920,7 @@ function renderAskView(stage) {
                   <button type="button" class="btn btn-secondary btn-sm btn-attach-files" data-id="${escapeHtml(art.id)}">📎 Add Files</button>
                   <button type="button" class="btn btn-secondary btn-sm btn-suggest-edit" data-id="${escapeHtml(art.id)}">✎ Suggest Edit</button>
                   <button type="button" class="btn btn-secondary btn-sm btn-read-article" data-id="${escapeHtml(art.id)}">Read Full Guide</button>
+                  ${isAdmin ? `<button type="button" class="btn btn-danger-outline btn-sm btn-delete-kb-article" data-id="${escapeHtml(art.id)}">🗑 Delete</button>` : ''}
                 </div>
               </div>
             </article>
@@ -2112,6 +2195,7 @@ function renderAskView(stage) {
           <button type="button" class="btn btn-secondary btn-sm btn-download-kb-guide-md" data-art-id="${escapeHtml(art.id)}">⬇ Download Guide (.md)</button>
           <button type="button" id="btn-modal-attach-files" class="btn btn-secondary btn-sm">📎 Add Files</button>
           <button type="button" id="btn-modal-suggest-edit" class="btn btn-secondary btn-sm">✎ Suggest Edit to This Guide</button>
+          ${isAdmin ? `<button type="button" id="btn-modal-delete-kb" class="btn btn-danger-outline btn-sm">🗑 Delete Entry</button>` : ''}
         </div>
       </div>
       <div class="matched-emp-box" style="color:var(--text-primary); background:var(--brand-cobalt-soft);">
@@ -2149,6 +2233,11 @@ function renderAskView(stage) {
     if (modalSugBtn) {
       modalSugBtn.onclick = () => openSuggestEditModal(art.id);
     }
+    const modalDelBtn = document.getElementById('btn-modal-delete-kb');
+    if (modalDelBtn) {
+      modalDelBtn.onclick = () =>
+        openDeleteKbArticleModal(art.id, { onDeleted: () => renderAskView(stage) });
+    }
   };
 
   stage.querySelectorAll('.btn-attach-files').forEach((btn) => {
@@ -2162,6 +2251,10 @@ function renderAskView(stage) {
   });
   stage.querySelectorAll('.btn-open-citation').forEach((btn) => {
     btn.onclick = () => openArticleModal(btn.dataset.articleId);
+  });
+  stage.querySelectorAll('.btn-delete-kb-article').forEach((btn) => {
+    btn.onclick = () =>
+      openDeleteKbArticleModal(btn.dataset.id, { onDeleted: () => renderAskView(stage) });
   });
 }
 
@@ -3760,6 +3853,63 @@ function renderAdminView(stage) {
           `).join('')}
         </section>
       </div>
+
+      <section class="surface-card" style="margin-top:1.15rem;">
+        <div class="card-header-row" style="gap:0.75rem;">
+          <div>
+            <h2 style="margin:0;">Manage &amp; Delete Live Knowledge Base Entries (${state.articles.length})</h2>
+            <p style="font-size:0.83rem; color:var(--text-secondary); margin:0.25rem 0 0;">
+              Deleting an entry permanently removes it (and any attached files) across all devices, user accounts, and guest sessions.
+            </p>
+          </div>
+          <div style="min-width:240px;">
+            <input type="search" id="admin-kb-manage-filter" value="${escapeHtml(state.adminKbFilter || '')}" placeholder="Filter entries by title or category..." />
+          </div>
+        </div>
+        <div class="table-wrap" style="margin-top:0.85rem;">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Title &amp; Source</th>
+                <th>Category</th>
+                <th>Updated</th>
+                <th>Files</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="admin-kb-manage-tbody">
+              ${state.articles
+                .filter((art) => {
+                  const q = String(state.adminKbFilter || '').trim().toLowerCase();
+                  if (!q) return true;
+                  return (
+                    String(art.title || '').toLowerCase().includes(q) ||
+                    String(art.category || '').toLowerCase().includes(q) ||
+                    String(art.source || '').toLowerCase().includes(q)
+                  );
+                })
+                .map((art) => {
+                  const attsCount = Array.isArray(art.attachments) ? art.attachments.length : 0;
+                  return `
+                    <tr>
+                      <td>
+                        <strong>${escapeHtml(art.title)}</strong>
+                        <div style="font-size:0.77rem; color:var(--text-muted);">${escapeHtml(art.source || '')}</div>
+                      </td>
+                      <td style="font-size:0.82rem;">${escapeHtml(art.category || '')}</td>
+                      <td style="font-size:0.82rem; white-space:nowrap;">${escapeHtml(getArticleDateLabel(art))}</td>
+                      <td style="font-size:0.82rem;">${attsCount > 0 ? `<span class="badge badge-ok">📎 ${attsCount}</span>` : '<span style="color:var(--text-muted);">0</span>'}</td>
+                      <td>
+                        <button type="button" class="btn btn-danger-outline btn-sm btn-admin-delete-kb" data-id="${escapeHtml(art.id)}">🗑 Delete</button>
+                      </td>
+                    </tr>
+                  `;
+                })
+                .join('')}
+            </tbody>
+          </table>
+        </div>
+      </section>
     `;
   } else {
     subHtml = `
@@ -4621,6 +4771,32 @@ function renderAdminView(stage) {
       );
     };
   }
+
+  const adminKbFilterInput = document.getElementById('admin-kb-manage-filter');
+  if (adminKbFilterInput) {
+    adminKbFilterInput.oninput = (e) => {
+      const pos = e.target.selectionStart || 0;
+      state.adminKbFilter = e.target.value;
+      renderAdminView(stage);
+      const nextInput = document.getElementById('admin-kb-manage-filter');
+      if (nextInput) {
+        nextInput.focus();
+        try {
+          nextInput.setSelectionRange(pos, pos);
+        } catch {}
+      }
+    };
+  }
+
+  stage.querySelectorAll('.btn-admin-delete-kb').forEach((btn) => {
+    btn.onclick = () =>
+      openDeleteKbArticleModal(btn.dataset.id, {
+        onDeleted: async () => {
+          state.adminOverview = await api('/api/admin/overview').catch(() => state.adminOverview);
+          renderAdminView(stage);
+        }
+      });
+  });
 
   const gwForm = document.getElementById('form-admin-gateways');
   if (gwForm) {

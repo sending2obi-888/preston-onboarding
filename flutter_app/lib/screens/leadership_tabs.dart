@@ -566,6 +566,8 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
   final String _role = OnboardingService.prestonRoles.first;
 
   final _inviteEmailCtrl = TextEditingController();
+  final _kbManageSearchCtrl = TextEditingController();
+  String _kbManageQuery = '';
   String? _inviteFeedback;
   Map<String, dynamic>? _lastRegistrationEmail;
 
@@ -1519,6 +1521,167 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
     );
   }
 
+  Future<void> _confirmDeleteKbEntry(Map<String, dynamic> art) async {
+    final title = (art['title'] ?? art['id'] ?? 'Knowledge Entry').toString();
+    final id = (art['id'] ?? '').toString();
+    if (id.isEmpty) return;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete Knowledge Entry?'),
+        content: Text(
+          'Permanently delete "$title" from the Knowledge Base & SOP Library?\n\n'
+          'This removes the entry and its attached files across all devices and user accounts (logged in or Guest).',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton.icon(
+            style: FilledButton.styleFrom(
+              backgroundColor: Colors.red.shade700,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            icon: const Icon(Icons.delete_forever_outlined, size: 18),
+            label: const Text('Delete Entry'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    try {
+      await _svc.adminDeleteKbArticle(id);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+                'Deleted "$title" and synced removal across all devices.'),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.toString())),
+        );
+      }
+    }
+  }
+
+  Widget _buildManageLiveKbCard(BuildContext context) {
+    final allArticles = _svc.articles;
+    final q = _kbManageQuery.trim().toLowerCase();
+    final filtered = q.isEmpty
+        ? allArticles
+        : allArticles.where((a) {
+            final title = (a['title'] ?? '').toString().toLowerCase();
+            final cat = (a['category'] ?? '').toString().toLowerCase();
+            final ans = (a['directAnswer'] ?? '').toString().toLowerCase();
+            return title.contains(q) || cat.contains(q) || ans.contains(q);
+          }).toList();
+
+    return Card(
+      margin: const EdgeInsets.only(bottom: 14),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.library_books_outlined,
+                    size: 20, color: Color(0xFF0F172A)),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Manage & Delete Live Knowledge Base Entries (${allArticles.length})',
+                    style: const TextStyle(
+                        fontSize: 16.5, fontWeight: FontWeight.w800),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'Admins can permanently remove outdated or duplicate Knowledge Base & SOP entries. Deletions sync automatically to all users and devices.',
+              style: TextStyle(fontSize: 12.5, color: Colors.black54),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _kbManageSearchCtrl,
+              onChanged: (v) => setState(() => _kbManageQuery = v),
+              decoration: InputDecoration(
+                hintText: 'Filter live KB entries by title or category...',
+                prefixIcon: const Icon(Icons.search, size: 19),
+                isDense: true,
+                border: const OutlineInputBorder(),
+                suffixIcon: _kbManageQuery.isNotEmpty
+                    ? IconButton(
+                        icon: const Icon(Icons.clear, size: 18),
+                        onPressed: () {
+                          _kbManageSearchCtrl.clear();
+                          setState(() => _kbManageQuery = '');
+                        },
+                      )
+                    : null,
+              ),
+            ),
+            const SizedBox(height: 10),
+            if (filtered.isEmpty)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 12),
+                child: Text(
+                  'No Knowledge Base entries match your filter.',
+                  style: TextStyle(fontSize: 13, color: Colors.black54),
+                ),
+              )
+            else
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 280),
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  itemCount: filtered.length,
+                  separatorBuilder: (_, _) => const Divider(height: 1),
+                  itemBuilder: (context, idx) {
+                    final art = filtered[idx];
+                    final uploaded =
+                        (art['uploadedDateLabel'] ?? '').toString();
+                    final cat = (art['category'] ?? 'General').toString();
+                    return ListTile(
+                      dense: true,
+                      contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 4, vertical: 2),
+                      title: Text(
+                        (art['title'] ?? '').toString(),
+                        style: const TextStyle(
+                            fontWeight: FontWeight.w700, fontSize: 13.5),
+                      ),
+                      subtitle: Text(
+                        uploaded.isNotEmpty ? '$cat • Updated $uploaded' : cat,
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                      trailing: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          foregroundColor: Colors.red.shade700,
+                        ),
+                        onPressed: () => _confirmDeleteKbEntry(art),
+                        icon: const Icon(Icons.delete_outline, size: 16),
+                        label: const Text('Delete'),
+                      ),
+                    );
+                  },
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -1538,6 +1701,7 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
           padding: const EdgeInsets.all(18),
           children: [
             _buildAdminAlertsCard(context),
+            _buildManageLiveKbCard(context),
             Card(
               child: Padding(
                 padding: const EdgeInsets.all(16),

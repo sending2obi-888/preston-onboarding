@@ -885,21 +885,33 @@ class OnboardingService extends ChangeNotifier {
     if (decoded == null || decoded['t'] != 'pwd_ready') return;
 
     final name = (decoded['name'] ?? '').toString().trim();
+    final username = (decoded['username'] ?? '').toString().trim();
     final email = (decoded['email'] ?? '').toString().trim().toLowerCase();
     final empNo = (decoded['empNo'] ?? '').toString().trim();
     final phone = (decoded['phone'] ?? '').toString().trim();
     final pwHash = (decoded['pwHash'] ?? '').toString().trim();
+    final isAdminAccount = decoded['roleType']?.toString() == 'admin';
     if (email.isEmpty || empNo.isEmpty || pwHash.isEmpty) return;
 
     final existingIdx = _localUsers.indexWhere(
       (u) =>
           (u['email'] ?? '').toString().trim().toLowerCase() == email ||
+          (username.isNotEmpty &&
+              (u['username'] ?? '').toString().trim().toLowerCase() ==
+                  username.toLowerCase()) ||
           _employeeNumbersMatch(
               (u['employeeNumber'] ?? '').toString(), empNo),
     );
     if (existingIdx >= 0) {
       _localUsers[existingIdx]['passwordHash'] = pwHash;
       _localUsers[existingIdx]['password'] = '';
+      if (username.isNotEmpty) {
+        _localUsers[existingIdx]['username'] = username;
+      }
+      if (isAdminAccount) {
+        _localUsers[existingIdx]['roleType'] = 'admin';
+        _localUsers[existingIdx]['onboardingCompleted'] = true;
+      }
       if (phone.isNotEmpty) {
         _localUsers[existingIdx]['phone'] = phone;
       }
@@ -908,17 +920,25 @@ class OnboardingService extends ChangeNotifier {
       _localUsers.insert(0, {
         'id': (decoded['id'] ?? 'u-${DateTime.now().millisecondsSinceEpoch}')
             .toString(),
-        'name': name.isNotEmpty ? name : email,
+        'name': name.isNotEmpty ? name : (username.isNotEmpty ? username : email),
+        'username': username,
         'email': email,
         'employeeNumber': empNo,
         'password': '',
         'passwordHash': pwHash,
         'phone': phone,
         'twoFactorEnabled': true,
-        'roleType': 'employee',
-        'jobRole': (decoded['role'] ?? 'Sales Consultant').toString(),
-        'location':
-            (decoded['loc'] ?? 'Preston Hyundai of Millsboro').toString(),
+        'roleType': isAdminAccount ? 'admin' : 'employee',
+        'jobRole': (decoded['role'] ??
+                (isAdminAccount
+                    ? 'Platform Administrator'
+                    : 'Sales Consultant'))
+            .toString(),
+        'location': (decoded['loc'] ??
+                (isAdminAccount
+                    ? 'PAG Corporate & Central BDC'
+                    : 'Preston Hyundai of Millsboro'))
+            .toString(),
         'startDate': '',
         'soldCarsBefore': false,
         'soldWhere': '',
@@ -929,7 +949,7 @@ class OnboardingService extends ChangeNotifier {
         'assignedMentorEmail':
             (decoded['mentorEmail'] ?? 'twhalen@prestonmotor.com').toString(),
         'status': 'active',
-        'onboardingCompleted': false,
+        'onboardingCompleted': isAdminAccount,
         'systemAccess': <String, dynamic>{},
         'certifications': <String>[],
       });
@@ -942,10 +962,12 @@ class OnboardingService extends ChangeNotifier {
     currentUser = null;
     await _prefs?.remove('pag_auth_token');
 
-    final displayIdent = name.isNotEmpty ? name : email;
+    final displayIdent =
+        username.isNotEmpty ? username : (name.isNotEmpty ? name : email);
     pendingPostPasswordLoginIdentifier = displayIdent;
-    pendingPostPasswordBanner =
-        'Password created for $displayIdent! Sign in below with your username ("$displayIdent") or email ("$email") and new password.';
+    pendingPostPasswordBanner = isAdminAccount
+        ? 'Administrator account ready for $displayIdent! Sign in below with your username ("$displayIdent") and password.'
+        : 'Password created for $displayIdent! Sign in below with your username ("$displayIdent") or email ("$email") and new password.';
     notifyListeners();
   }
 
@@ -1326,10 +1348,20 @@ class OnboardingService extends ChangeNotifier {
   bool _matchesUserIdentifier(Map<String, dynamic> u, String rawIdentifier) {
     final ident = rawIdentifier.trim().toLowerCase();
     if (ident.isEmpty) return false;
+    final username = (u['username'] ?? '').toString().trim().toLowerCase();
     final email = (u['email'] ?? '').toString().trim().toLowerCase();
     final name = (u['name'] ?? '').toString().trim().toLowerCase();
-    if (email == ident || name == ident) return true;
+    if ((username.isNotEmpty && username == ident) ||
+        email == ident ||
+        name == ident) {
+      return true;
+    }
     final identCompact = _compactAlnum(ident);
+    if (username.isNotEmpty &&
+        identCompact.length >= 2 &&
+        _compactAlnum(username) == identCompact) {
+      return true;
+    }
     if (identCompact.length >= 2 && _compactAlnum(name) == identCompact) {
       return true;
     }
@@ -1353,6 +1385,10 @@ class OnboardingService extends ChangeNotifier {
       if ((u['email'] ?? '').toString().trim().toLowerCase() == lower) return u;
     }
     for (final u in _localUsers) {
+      final uname = (u['username'] ?? '').toString().trim().toLowerCase();
+      if (uname.isNotEmpty && uname == lower) return u;
+    }
+    for (final u in _localUsers) {
       if ((u['name'] ?? '').toString().trim().toLowerCase() == lower) return u;
     }
     for (final u in _localUsers) {
@@ -1362,6 +1398,10 @@ class OnboardingService extends ChangeNotifier {
       }
     }
     if (compact.length >= 2) {
+      for (final u in _localUsers) {
+        final uname = (u['username'] ?? '').toString();
+        if (uname.isNotEmpty && _compactAlnum(uname) == compact) return u;
+      }
       for (final u in _localUsers) {
         if (_compactAlnum((u['name'] ?? '').toString()) == compact) return u;
       }
@@ -1396,10 +1436,31 @@ class OnboardingService extends ChangeNotifier {
     return null;
   }
 
+  Future<String> _hashPasswordSha256(String rawPw) async {
+    if (kIsWeb || rawPw.isEmpty) return '';
+    try {
+      final rng = Random.secure();
+      final saltBytes = List<int>.generate(16, (_) => rng.nextInt(256));
+      final saltHex =
+          saltBytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+      final digest = (await _filesChannel.invokeMethod<String>(
+            'sha256Hex',
+            {'input': '$saltHex:$rawPw'},
+          )) ??
+          '';
+      if (digest.length == 64) {
+        return 'sha256:$saltHex:${digest.toLowerCase()}';
+      }
+    } catch (_) {}
+    return '';
+  }
+
   Future<bool> _verifySha256PasswordHash(
       String password, String storedHash) async {
-    if (!storedHash.startsWith('sha256:')) return false;
-    final parts = storedHash.split(':');
+    final isColon = storedHash.startsWith('sha256:');
+    final isDollar = storedHash.startsWith(r'sha256$');
+    if (!isColon && !isDollar) return false;
+    final parts = storedHash.split(isColon ? ':' : r'$');
     if (parts.length != 3) return false;
     final salt = parts[1];
     final expected = parts[2].toLowerCase();
@@ -4171,6 +4232,202 @@ class OnboardingService extends ChangeNotifier {
     };
   }
 
+  Future<Map<String, dynamic>> adminCreateManualAdmin({
+    required String username,
+    required String password,
+    String? name,
+    String? email,
+    String? employeeNumber,
+    String? phone,
+  }) async {
+    if (currentUser?['roleType'] != 'admin') {
+      throw Exception('Administrator privileges required.');
+    }
+    final cleanUsername = username.trim();
+    if (cleanUsername.length < 2) {
+      throw Exception(
+          'Please enter a username (at least 2 characters) for the new Administrator.');
+    }
+    final pwErr = validatePasswordRules(password, label: 'Password');
+    if (pwErr != null) {
+      throw Exception(pwErr);
+    }
+
+    final cleanName =
+        (name ?? '').trim().isNotEmpty ? name!.trim() : cleanUsername;
+    final rawEmail = (email ?? '').trim().toLowerCase();
+    final emailRegex = RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$');
+    if (rawEmail.isNotEmpty && !emailRegex.hasMatch(rawEmail)) {
+      throw Exception(
+          'Please enter a valid email address or leave Email blank.');
+    }
+    final rawEmpNo = (employeeNumber ?? '').trim();
+    final cleanPhone = (phone ?? '').trim();
+
+    if (isOnlineBackend && !_token.startsWith('local-session:')) {
+      final res = await _apiCall(
+        '/api/admin/admins',
+        method: 'POST',
+        body: {
+          'username': cleanUsername,
+          'password': password,
+          'name': cleanName,
+          if (rawEmail.isNotEmpty) 'email': rawEmail,
+          if (rawEmpNo.isNotEmpty) 'employeeNumber': rawEmpNo,
+          if (cleanPhone.isNotEmpty) 'phone': cleanPhone,
+          'webAppUrl': effectiveWebAppUrl,
+        },
+      );
+      if (adminOverview != null && res['users'] is List) {
+        adminOverview = {
+          ...adminOverview!,
+          'users': List<Map<String, dynamic>>.from(res['users'] as List),
+          if (res['mentorCandidates'] is List)
+            'mentorCandidates':
+                List<Map<String, dynamic>>.from(res['mentorCandidates'] as List),
+          if (res['invites'] is List)
+            'invites': List<Map<String, dynamic>>.from(res['invites'] as List),
+        };
+      } else {
+        adminOverview = await _apiCall('/api/admin/overview');
+      }
+      notifyListeners();
+      return res;
+    }
+
+    final usernameConflict = _localUsers.indexWhere(
+      (u) =>
+          ((u['username'] ?? '').toString().trim().toLowerCase() ==
+                  cleanUsername.toLowerCase() &&
+              (u['username'] ?? '').toString().trim().isNotEmpty) ||
+          (u['email'] ?? '').toString().trim().toLowerCase() ==
+              cleanUsername.toLowerCase(),
+    );
+    if (usernameConflict >= 0) {
+      final cname = _localUsers[usernameConflict]['name'] ?? 'another user';
+      throw Exception('Username "$cleanUsername" is already assigned to $cname.');
+    }
+
+    String cleanEmail = rawEmail;
+    if (cleanEmail.isNotEmpty) {
+      final emailConflict = _localUsers.indexWhere(
+        (u) =>
+            (u['email'] ?? '').toString().trim().toLowerCase() == cleanEmail ||
+            ((u['username'] ?? '').toString().trim().toLowerCase() ==
+                    cleanEmail &&
+                (u['username'] ?? '').toString().trim().isNotEmpty),
+      );
+      if (emailConflict >= 0) {
+        final cname = _localUsers[emailConflict]['name'] ?? 'another user';
+        throw Exception('Email "$cleanEmail" is already assigned to $cname.');
+      }
+    } else if (emailRegex.hasMatch(cleanUsername)) {
+      cleanEmail = cleanUsername.toLowerCase();
+    } else {
+      var slug = cleanUsername
+          .toLowerCase()
+          .replaceAll(RegExp(r'[^a-z0-9._-]+'), '.')
+          .replaceAll(RegExp(r'^\.+|\.+$'), '');
+      if (slug.isEmpty) slug = 'admin';
+      var candidate = '$slug@admin.prestonmotor.com';
+      var suffix = 2;
+      while (_localUsers.any((u) =>
+          (u['email'] ?? '').toString().trim().toLowerCase() == candidate)) {
+        candidate = '$slug.$suffix@admin.prestonmotor.com';
+        suffix += 1;
+      }
+      cleanEmail = candidate;
+    }
+
+    String cleanEmpNo = rawEmpNo;
+    if (cleanEmpNo.isNotEmpty) {
+      final empConflict = _localUsers.indexWhere((u) =>
+          _employeeNumbersMatch(
+              (u['employeeNumber'] ?? '').toString(), cleanEmpNo));
+      if (empConflict >= 0) {
+        final cname = _localUsers[empConflict]['name'] ?? 'another user';
+        throw Exception(
+            'Employee Number "$cleanEmpNo" is already assigned to $cname.');
+      }
+    } else {
+      final rng = Random();
+      var generated = 'ADM-${1000 + rng.nextInt(9000)}';
+      while (_localUsers.any((u) => _employeeNumbersMatch(
+          (u['employeeNumber'] ?? '').toString(), generated))) {
+        generated = 'ADM-${1000 + rng.nextInt(9000)}';
+      }
+      cleanEmpNo = generated;
+    }
+
+    final hashed = await _hashPasswordSha256(password);
+    final creatorName =
+        (currentUser?['name'] ?? 'Obi Onyeador').toString();
+    final creatorEmail =
+        (currentUser?['email'] ?? 'oonyeador@prestonmotor.com').toString();
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+
+    final newAdmin = <String, dynamic>{
+      'id': 'u-adm-${DateTime.now().millisecondsSinceEpoch}',
+      'name': cleanName,
+      'username': cleanUsername,
+      'email': cleanEmail,
+      'employeeNumber': cleanEmpNo,
+      'password': hashed.isEmpty ? password : '',
+      'passwordHash': hashed,
+      'phone': cleanPhone,
+      'twoFactorEnabled': true,
+      'roleType': 'admin',
+      'jobRole': 'Platform Administrator',
+      'location': 'PAG Corporate & Central BDC',
+      'startDate': nowIso.substring(0, 10),
+      'soldCarsBefore': false,
+      'soldWhere': '',
+      'soldAtPrestonBefore': false,
+      'supervisorName': creatorName,
+      'assignedMentorName': creatorName,
+      'assignedMentorEmail': creatorEmail,
+      'status': 'active',
+      'onboardingCompleted': true,
+      'systemAccess': <String, dynamic>{},
+      'certifications': <String>[],
+    };
+    _localUsers.insert(0, newAdmin);
+
+    String signInUrl = effectiveWebAppUrl;
+    if (hashed.isNotEmpty) {
+      final syncPayload = jsonEncode({
+        't': 'pwd_ready',
+        'roleType': 'admin',
+        'name': cleanName,
+        'username': cleanUsername,
+        'email': cleanEmail,
+        'empNo': cleanEmpNo,
+        'phone': cleanPhone,
+        'pwHash': hashed,
+        'role': 'Platform Administrator',
+        'loc': 'PAG Corporate & Central BDC',
+      });
+      final syncB64 = base64Url
+          .encode(utf8.encode(syncPayload))
+          .replaceAll('=', '');
+      signInUrl =
+          '${effectiveWebAppUrl.replaceAll(RegExp(r'/+$'), '')}/?sync=${Uri.encodeComponent(syncB64)}';
+    }
+
+    _saveLocalState();
+    _buildLocalLeadershipViews();
+    notifyListeners();
+
+    final safeAdmin = Map<String, dynamic>.from(newAdmin)
+      ..remove('password')
+      ..remove('passwordHash');
+    return {
+      'ok': true,
+      'user': safeAdmin,
+      'signInUrl': signInUrl,
+    };
+  }
+
   Future<Map<String, dynamic>> fetchAdminUserDetail(String userId) async {
     if (isOnlineBackend && !_token.startsWith('local-session:')) {
       return await _apiCall('/api/admin/users/$userId');
@@ -4186,9 +4443,17 @@ class OnboardingService extends ChangeNotifier {
 
   Future<Map<String, dynamic>> adminUpdateUserCredentials({
     required String userId,
+    String? username,
     String? email,
     String? newPassword,
   }) async {
+    final cleanUsername = username?.trim();
+    if (cleanUsername != null &&
+        cleanUsername.isNotEmpty &&
+        cleanUsername.length < 2) {
+      throw Exception('Username must be at least 2 characters.');
+    }
+
     final cleanEmail = email?.trim().toLowerCase();
     if (cleanEmail != null) {
       final emailRegex = RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$');
@@ -4207,6 +4472,7 @@ class OnboardingService extends ChangeNotifier {
 
     if (isOnlineBackend && !_token.startsWith('local-session:')) {
       final body = <String, dynamic>{};
+      if (cleanUsername != null) body['username'] = cleanUsername;
       if (cleanEmail != null) body['email'] = cleanEmail;
       if (rawNewPw.isNotEmpty) body['newPassword'] = rawNewPw;
 
@@ -4236,6 +4502,26 @@ class OnboardingService extends ChangeNotifier {
     final idx = _localUsers.indexWhere((u) => u['id'] == userId);
     if (idx < 0) throw Exception('Employee record not found.');
 
+    if (cleanUsername != null) {
+      if (cleanUsername.isNotEmpty) {
+        final uConflict = _localUsers.indexWhere(
+          (u) =>
+              u['id'] != userId &&
+              (((u['username'] ?? '').toString().trim().toLowerCase() ==
+                          cleanUsername.toLowerCase() &&
+                      (u['username'] ?? '').toString().trim().isNotEmpty) ||
+                  (u['email'] ?? '').toString().trim().toLowerCase() ==
+                      cleanUsername.toLowerCase()),
+        );
+        if (uConflict >= 0) {
+          final cname = _localUsers[uConflict]['name'] ?? 'another user';
+          throw Exception(
+              'Username "$cleanUsername" is already assigned to another account ($cname).');
+        }
+      }
+      _localUsers[idx]['username'] = cleanUsername;
+    }
+
     final prevEmail = (_localUsers[idx]['email'] ?? '').toString().trim().toLowerCase();
     if (cleanEmail != null) {
       final conflictIdx = _localUsers.indexWhere(
@@ -4264,25 +4550,7 @@ class OnboardingService extends ChangeNotifier {
     }
 
     if (rawNewPw.isNotEmpty) {
-      String hashed = '';
-      if (!kIsWeb) {
-        try {
-          final rng = Random.secure();
-          final saltBytes =
-              List<int>.generate(16, (_) => rng.nextInt(256));
-          final saltHex = saltBytes
-              .map((b) => b.toRadixString(16).padLeft(2, '0'))
-              .join();
-          final digest = (await _filesChannel.invokeMethod<String>(
-                'sha256Hex',
-                {'input': '$saltHex:$rawNewPw'},
-              )) ??
-              '';
-          if (digest.length == 64) {
-            hashed = 'sha256\$$saltHex\$${digest.toLowerCase()}';
-          }
-        } catch (_) {}
-      }
+      final hashed = await _hashPasswordSha256(rawNewPw);
       if (hashed.isNotEmpty) {
         _localUsers[idx]['passwordHash'] = hashed;
         _localUsers[idx]['password'] = '';

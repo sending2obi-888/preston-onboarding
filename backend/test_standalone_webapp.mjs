@@ -920,6 +920,116 @@ async function runTests() {
     'Guest Device B automatically removes built-in KB entry deleted by Admin'
   );
 
+  // Verify Manual Admin Creation (POST /api/admin/admins) — selecting username & password
+  await importStandaloneWorkspaceJson(JSON.stringify(deviceAAfterDelJson));
+
+  // Non-admin employee must be blocked from creating Admins (403)
+  await assert.rejects(
+    () =>
+      standaloneApiRequest(
+        '/api/admin/admins',
+        {
+          method: 'POST',
+          body: { username: 'rogue_admin', password: `Rogue9-${crypto.randomBytes(4).toString('hex')}!` }
+        },
+        empLoginVerify.token
+      ),
+    /Admin permissions required/
+  );
+
+  // Weak password must be rejected
+  await assert.rejects(
+    () =>
+      standaloneApiRequest(
+        '/api/admin/admins',
+        {
+          method: 'POST',
+          body: { username: 'sarah_admin', password: 'weakpassword' }
+        },
+        activeAdminToken
+      ),
+    /must contain at least 8 characters total, 1 capital letter, 1 number, and 1 special character/
+  );
+
+  // Active Admin manually adds a new Admin with selected username & password (no email/empNo required!)
+  const secondAdminPw = `Admin2-${crypto.randomBytes(6).toString('hex')}!`;
+  const manualAdminRes = await standaloneApiRequest(
+    '/api/admin/admins',
+    {
+      method: 'POST',
+      body: {
+        username: 'sarah_admin',
+        password: secondAdminPw,
+        name: 'Sarah Jenkins'
+      }
+    },
+    activeAdminToken
+  );
+  assert.equal(manualAdminRes.ok, true);
+  assert.equal(manualAdminRes.user.username, 'sarah_admin');
+  assert.equal(manualAdminRes.user.name, 'Sarah Jenkins');
+  assert.equal(manualAdminRes.user.roleType, 'admin');
+  assert.equal(manualAdminRes.user.status, 'active');
+  assert.ok(manualAdminRes.signInUrl.includes('?sync='));
+
+  // Duplicate username rejected
+  await assert.rejects(
+    () =>
+      standaloneApiRequest(
+        '/api/admin/admins',
+        {
+          method: 'POST',
+          body: { username: 'SARAH_ADMIN', password: secondAdminPw }
+        },
+        activeAdminToken
+      ),
+    /already assigned/
+  );
+
+  // Newly created Admin immediately signs in with their selected username & password + accesses Admin Overview
+  const secondAdminLogin = await standaloneApiRequest('/api/auth/login', {
+    method: 'POST',
+    body: {
+      identifier: 'sarah_admin',
+      password: secondAdminPw
+    }
+  });
+  assert.equal(secondAdminLogin.requires2fa, true);
+
+  const secondAdmin2fa = await standaloneApiRequest('/api/auth/verify-2fa', {
+    method: 'POST',
+    body: {
+      challengeId: secondAdminLogin.challengeId,
+      code: secondAdminLogin.outboxVerificationCode
+    }
+  });
+  assert.equal(secondAdmin2fa.user.roleType, 'admin');
+  assert.equal(secondAdmin2fa.user.username, 'sarah_admin');
+
+  const secondAdminOverview = await standaloneApiRequest(
+    '/api/admin/overview',
+    { method: 'GET' },
+    secondAdmin2fa.token
+  );
+  assert.ok(secondAdminOverview.users.some((u) => u.username === 'sarah_admin' && u.roleType === 'admin'));
+
+  // Verify cross-device ?sync= link allows the newly created Admin to sign in on a separate fresh browser/device too!
+  await resetStandaloneWorkspace();
+  const adminSyncUrl = new URL(manualAdminRes.signInUrl);
+  const importedSecondAdmin = await importUrlClaimFromSearch(adminSyncUrl.search);
+  assert.equal(importedSecondAdmin.imported, true);
+  assert.equal(importedSecondAdmin.user.username, 'sarah_admin');
+  assert.equal(importedSecondAdmin.user.roleType, 'admin');
+
+  const crossDeviceAdminLogin = await standaloneApiRequest('/api/auth/login', {
+    method: 'POST',
+    body: {
+      identifier: 'sarah_admin',
+      password: secondAdminPw
+    }
+  });
+  assert.equal(crossDeviceAdminLogin.requires2fa, true);
+
   console.log('ALL GITHUB PAGES STANDALONE WEB APP E2E TESTS PASSED!');
 }
 

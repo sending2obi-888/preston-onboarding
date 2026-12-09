@@ -224,10 +224,12 @@ function compactAlnumWeb(val) {
 export function matchesUserIdentifier(userObj, rawIdentifier) {
   const ident = String(rawIdentifier || '').trim().toLowerCase();
   if (!ident || !userObj) return false;
+  const username = String(userObj.username || '').trim().toLowerCase();
   const email = String(userObj.email || '').trim().toLowerCase();
   const name = String(userObj.name || '').trim().toLowerCase();
-  if (email === ident || name === ident) return true;
+  if ((username && username === ident) || email === ident || name === ident) return true;
   const identCompact = compactAlnumWeb(ident);
+  if (username && identCompact.length >= 2 && compactAlnumWeb(username) === identCompact) return true;
   if (identCompact.length >= 2 && compactAlnumWeb(name) === identCompact) return true;
   if (!ident.includes('@') && email.includes('@')) {
     const localPart = email.split('@')[0];
@@ -246,6 +248,11 @@ async function findUserInStoreByIdentifier(store, rawIdentifier) {
   const byEmail = store.users.find((u) => String(u.email || '').trim().toLowerCase() === lower);
   if (byEmail) return byEmail;
 
+  const byExactUsername = store.users.find(
+    (u) => u.username && String(u.username).trim().toLowerCase() === lower
+  );
+  if (byExactUsername) return byExactUsername;
+
   if (lower.includes('@')) {
     const emailDigest = await sha256Hex(lower);
     const byAltEmailHash = store.users.find(
@@ -261,6 +268,11 @@ async function findUserInStoreByIdentifier(store, rawIdentifier) {
   if (byEmpNo) return byEmpNo;
 
   if (compact.length >= 2) {
+    const byCompactUsername = store.users.find(
+      (u) => u.username && compactAlnumWeb(u.username) === compact
+    );
+    if (byCompactUsername) return byCompactUsername;
+
     const byCompactName = store.users.find((u) => compactAlnumWeb(u.name) === compact);
     if (byCompactName) return byCompactName;
   }
@@ -2243,9 +2255,12 @@ function upsertClaimInStore(store, decoded) {
   if (!decoded || (decoded.t !== 'emp' && decoded.t !== 'pwd_ready') || !decoded.email || !decoded.empNo || !decoded.name) {
     return { changed: false, user: null };
   }
+  const cleanUsername = String(decoded.username || '').trim();
+  const isAdminAccount = decoded.roleType === 'admin';
   let existing = store.users.find(
     (u) =>
       String(u.email || '').toLowerCase() === String(decoded.email).trim().toLowerCase() ||
+      (cleanUsername && u.username && String(u.username).trim().toLowerCase() === cleanUsername.toLowerCase()) ||
       employeeNumbersMatch(u.employeeNumber, decoded.empNo)
   );
   let changed = false;
@@ -2255,15 +2270,16 @@ function upsertClaimInStore(store, decoded) {
     existing = {
       id: randomUuid(),
       name: String(decoded.name).trim(),
+      username: cleanUsername,
       email: String(decoded.email).trim().toLowerCase(),
       employeeNumber: String(decoded.empNo).trim(),
       passwordHash: decoded.t === 'pwd_ready' && decoded.pwHash ? String(decoded.pwHash) : '',
       phone: String(decoded.phone || '').trim(),
       twoFactorEnabled: true,
-      roleType: 'employee',
-      jobRole: decoded.role || 'Sales Consultant',
-      location: decoded.loc || 'Preston Hyundai of Millsboro',
-      startDate: '',
+      roleType: isAdminAccount ? 'admin' : 'employee',
+      jobRole: decoded.role || (isAdminAccount ? 'Platform Administrator' : 'Sales Consultant'),
+      location: decoded.loc || (isAdminAccount ? 'PAG Corporate & Central BDC' : 'Preston Hyundai of Millsboro'),
+      startDate: isAdminAccount ? now.slice(0, 10) : '',
       soldCarsBefore: false,
       soldWhere: '',
       soldAtPrestonBefore: false,
@@ -2273,20 +2289,36 @@ function upsertClaimInStore(store, decoded) {
       assignedMentorEmail: decoded.mentorEmail || 'twhalen@prestonmotor.com',
       managerWelcomeSent: false,
       status: decoded.t === 'pwd_ready' && decoded.pwHash ? 'active' : 'pending_claim',
-      onboardingCompleted: false,
-      systemAccess: buildPendingSystems(),
+      onboardingCompleted: isAdminAccount ? true : false,
+      systemAccess: isAdminAccount
+        ? buildProvisionedSystems(String(decoded.empNo).trim(), cleanUsername || String(decoded.email).trim().toLowerCase())
+        : buildPendingSystems(),
       metrics: buildDefaultMetrics(),
       createdAt: now,
       updatedAt: now
     };
     store.users.push(existing);
     changed = true;
-  } else if (decoded.t === 'pwd_ready' && decoded.pwHash && existing.passwordHash !== decoded.pwHash) {
-    existing.passwordHash = String(decoded.pwHash);
+  } else if (decoded.t === 'pwd_ready' && decoded.pwHash) {
+    if (existing.passwordHash !== decoded.pwHash) {
+      existing.passwordHash = String(decoded.pwHash);
+      changed = true;
+    }
+    if (cleanUsername && existing.username !== cleanUsername) {
+      existing.username = cleanUsername;
+      changed = true;
+    }
+    if (isAdminAccount && existing.roleType !== 'admin') {
+      existing.roleType = 'admin';
+      existing.onboardingCompleted = true;
+      changed = true;
+    }
     if (decoded.phone) existing.phone = String(decoded.phone).trim();
-    existing.status = 'active';
-    existing.updatedAt = now;
-    changed = true;
+    if (existing.status !== 'active') {
+      existing.status = 'active';
+      changed = true;
+    }
+    if (changed) existing.updatedAt = now;
   }
 
   return { changed, user: existing };
@@ -4160,6 +4192,25 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
     const prevEmail = String(raw.email || '').trim().toLowerCase();
     let emailChanged = false;
 
+    if (body.username !== undefined && body.username !== null) {
+      const cleanUsername = String(body.username).trim();
+      if (cleanUsername) {
+        if (cleanUsername.length < 2) {
+          throw HttpError(400, 'Username must be at least 2 characters.');
+        }
+        const uConflict = store.users.find(
+          (u) =>
+            u.id !== targetId &&
+            ((u.username && String(u.username).trim().toLowerCase() === cleanUsername.toLowerCase()) ||
+              String(u.email || '').trim().toLowerCase() === cleanUsername.toLowerCase())
+        );
+        if (uConflict) {
+          throw HttpError(400, `Username "${cleanUsername}" is already assigned to another account (${uConflict.name}).`);
+        }
+      }
+      raw.username = cleanUsername;
+    }
+
     if (body.email !== undefined && body.email !== null) {
       const cleanEmail = String(body.email).trim().toLowerCase();
       if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
@@ -4302,6 +4353,169 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
       pendingKbApprovalCount: listPendingKb(store).length,
       adminAlerts,
       kbEditSuggestions: adminAlerts.pendingKbEditSuggestions,
+      adminAlertCount: adminAlerts.totalAlertCount
+    };
+  }
+
+  if (pathname === '/api/admin/admins' && method === 'POST') {
+    const adminUser = sanitizeUser(requireAdmin());
+    const cleanUsername = String(body.username || '').trim();
+    if (cleanUsername.length < 2) {
+      throw HttpError(400, 'Please enter a username (at least 2 characters) for the new Administrator.');
+    }
+    const pwCheck = validatePasswordPolicy(body.password, 'Password');
+    if (!pwCheck.ok) {
+      throw HttpError(400, pwCheck.error);
+    }
+
+    const usernameConflict = store.users.find(
+      (u) =>
+        (u.username && String(u.username).trim().toLowerCase() === cleanUsername.toLowerCase()) ||
+        String(u.email || '').trim().toLowerCase() === cleanUsername.toLowerCase()
+    );
+    if (usernameConflict) {
+      throw HttpError(400, `Username "${cleanUsername}" is already assigned to ${usernameConflict.name}.`);
+    }
+
+    const cleanName = String(body.name || '').trim() || cleanUsername;
+    const rawEmail = String(body.email || '').trim().toLowerCase();
+    let cleanEmail = '';
+    if (rawEmail) {
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+        throw HttpError(400, 'Please enter a valid email address or leave Email blank.');
+      }
+      const emailConflict = store.users.find(
+        (u) =>
+          String(u.email || '').trim().toLowerCase() === rawEmail ||
+          (u.username && String(u.username).trim().toLowerCase() === rawEmail)
+      );
+      if (emailConflict) {
+        throw HttpError(400, `Email "${rawEmail}" is already assigned to ${emailConflict.name}.`);
+      }
+      cleanEmail = rawEmail;
+    } else if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanUsername)) {
+      cleanEmail = cleanUsername.toLowerCase();
+    } else {
+      const slug =
+        cleanUsername
+          .toLowerCase()
+          .replace(/[^a-z0-9._-]+/g, '.')
+          .replace(/^\.+|\.+$/g, '') || 'admin';
+      let candidate = `${slug}@admin.prestonmotor.com`;
+      let suffix = 2;
+      while (store.users.some((u) => String(u.email || '').trim().toLowerCase() === candidate)) {
+        candidate = `${slug}.${suffix}@admin.prestonmotor.com`;
+        suffix += 1;
+      }
+      cleanEmail = candidate;
+    }
+
+    let cleanEmpNo = String(body.employeeNumber || '').trim();
+    if (cleanEmpNo) {
+      const empConflict = store.users.find((u) => employeeNumbersMatch(u.employeeNumber, cleanEmpNo));
+      if (empConflict) {
+        throw HttpError(400, `Employee Number "${cleanEmpNo}" is already assigned to ${empConflict.name}.`);
+      }
+    } else {
+      let generated = `ADM-${Math.floor(1000 + Math.random() * 9000)}`;
+      while (store.users.some((u) => employeeNumbersMatch(u.employeeNumber, generated))) {
+        generated = `ADM-${Math.floor(1000 + Math.random() * 9000)}`;
+      }
+      cleanEmpNo = generated;
+    }
+
+    const now = new Date().toISOString();
+    const pwHash = await hashPasswordWeb(String(body.password));
+    const cleanPhone = String(body.phone || '').trim();
+    const cleanLoc = String(body.location || '').trim() || 'PAG Corporate & Central BDC';
+    const cleanJobRole = String(body.jobRole || '').trim() || 'Platform Administrator';
+
+    const newAdmin = {
+      id: randomUuid(),
+      name: cleanName,
+      username: cleanUsername,
+      email: cleanEmail,
+      employeeNumber: cleanEmpNo,
+      passwordHash: pwHash,
+      phone: cleanPhone,
+      twoFactorEnabled: true,
+      roleType: 'admin',
+      jobRole: cleanJobRole,
+      location: cleanLoc,
+      startDate: now.slice(0, 10),
+      soldCarsBefore: false,
+      soldWhere: '',
+      soldAtPrestonBefore: false,
+      supervisorName: adminUser.name,
+      supervisorEmail: adminUser.email,
+      assignedMentorName: adminUser.name,
+      assignedMentorEmail: adminUser.email,
+      managerWelcomeSent: true,
+      status: 'active',
+      onboardingCompleted: true,
+      systemAccess: buildProvisionedSystems(cleanEmpNo, cleanUsername),
+      metrics: {
+        ...buildDefaultMetrics(),
+        createdManuallyByAdmin: adminUser.name,
+        createdManuallyAt: now
+      },
+      createdAt: now,
+      updatedAt: now
+    };
+    store.users.push(newAdmin);
+
+    const webAppUrl = String(body.webAppUrl || store.settings.public_web_app_url || DEFAULT_PUBLIC_WEB_APP_URL)
+      .trim()
+      .replace(/\/+$/, '');
+    const syncToken = encodeClaimToken({
+      t: 'pwd_ready',
+      roleType: 'admin',
+      name: newAdmin.name,
+      username: newAdmin.username,
+      email: newAdmin.email,
+      empNo: newAdmin.employeeNumber,
+      phone: newAdmin.phone,
+      pwHash: newAdmin.passwordHash,
+      role: newAdmin.jobRole,
+      loc: newAdmin.location,
+      supName: newAdmin.supervisorName,
+      mentorName: newAdmin.assignedMentorName,
+      mentorEmail: newAdmin.assignedMentorEmail
+    });
+    const signInUrl = `${webAppUrl}/?sync=${encodeURIComponent(syncToken)}`;
+    const mobileSignInUrl = `prestononboarding://login-ready?sync=${encodeURIComponent(syncToken)}`;
+
+    if (rawEmail) {
+      await dispatchStandaloneEmail(store, {
+        toEmail: newAdmin.email,
+        subject: `Preston Automotive Onboarding: Your Administrator Account Has Been Created`,
+        body:
+          `Hello ${newAdmin.name},\n\n` +
+          `${adminUser.name} has created an active Administrator account for you on the Preston Automotive Group Onboarding & Workforce Platform.\n\n` +
+          `• Login Username: ${newAdmin.username}\n` +
+          `• Employee #: #${newAdmin.employeeNumber}\n` +
+          `• Sign In URL: ${signInUrl}\n\n` +
+          `Use the password provided by ${adminUser.name} to sign in directly.\n\n` +
+          `— Preston Automotive Group`,
+        category: 'admin_manual_created',
+        metadata: { userId: newAdmin.id, username: newAdmin.username, createdBy: adminUser.name }
+      });
+    }
+
+    saveStore(store);
+    const adminAlerts = computeStandaloneAdminAlerts(store);
+    return {
+      ok: true,
+      user: sanitizeUser(newAdmin),
+      signInUrl,
+      mobileSignInUrl,
+      users: listAllUsersForAdmin(store),
+      mentorCandidates: listMentorCandidates(store),
+      managerHub: computeManagerWorkflowHub(store),
+      analytics: computeWorkforceAnalytics(store),
+      invites: store.adminInvites,
+      outbox: store.outboxMessages.slice(0, 60),
+      adminAlerts,
       adminAlertCount: adminAlerts.totalAlertCount
     };
   }

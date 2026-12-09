@@ -563,12 +563,16 @@ async function bootstrapSession() {
       params.get('sync')
   );
 
+  let importedSyncUser = null;
   if (state.apiMode === 'standalone' && (params.get('claim') || params.get('sync') || params.get('inviteClaim'))) {
-    await importUrlClaimFromSearch(window.location.search).catch(() => {});
+    const imported = await importUrlClaimFromSearch(window.location.search).catch(() => null);
+    if (params.get('sync') && imported?.user) {
+      importedSyncUser = imported.user;
+    }
   }
 
-  // If opening a dedicated New Hire password-creation link (or activation/invite link), sign out any prior session so the link always opens cleanly
-  if (state.token && (isPasswordCreationLink || params.get('newEmployee') === '1' || params.get('adminInvite'))) {
+  // If opening a dedicated New Hire password-creation link (or activation/invite/sync link), sign out any prior session so the link always opens cleanly
+  if (state.token && (isPasswordCreationLink || params.get('newEmployee') === '1' || params.get('adminInvite') || params.get('sync'))) {
     state.token = '';
     state.user = null;
     localStorage.removeItem('pag_onboarding_token');
@@ -588,6 +592,16 @@ async function bootstrapSession() {
       return;
     }
     showAuthScreen();
+    if (importedSyncUser) {
+      const loginInput = document.getElementById('login-email');
+      const displayIdent = importedSyncUser.username || importedSyncUser.name || importedSyncUser.email || '';
+      if (loginInput && displayIdent) loginInput.value = displayIdent;
+      setAuthSuccess(
+        importedSyncUser.roleType === 'admin'
+          ? `Administrator account synced for "${displayIdent}"! Enter your password below to sign in.`
+          : `Account synced for "${displayIdent}"! Enter your password below to sign in.`
+      );
+    }
     return;
   }
 
@@ -3729,21 +3743,68 @@ function renderAdminView(stage) {
 
         <section class="surface-card">
           <span class="section-eyebrow">Admin Delegation</span>
-          <h2>Invite Another Administrator by Email</h2>
-          <p style="font-size:0.85rem; color:var(--text-secondary);">Sends an invitation email with a unique activation link so the invited leader can create their own Admin account.</p>
+          <h2>Manually Add Another Administrator</h2>
+          <p style="font-size:0.85rem; color:var(--text-secondary);">Create an active Administrator account immediately by choosing their login username and password.</p>
 
-          <form id="form-admin-invite-send" style="margin-top:0.9rem;">
-            <div class="form-group">
-              <label>New Admin Email Address</label>
-              <input type="email" id="inv-admin-email" required placeholder="leader@prestonmotor.com" />
+          <form id="form-admin-create-manual" style="margin-top:0.85rem;">
+            <div class="form-row-2">
+              <div class="form-group">
+                <label for="manual-admin-username">New Admin Username *</label>
+                <input type="text" id="manual-admin-username" required autocomplete="off" placeholder="e.g. sjenkins or sarah.admin" />
+              </div>
+              <div class="form-group">
+                <label for="manual-admin-name">Full Name <span style="font-weight:400; color:var(--text-muted);">(Optional)</span></label>
+                <input type="text" id="manual-admin-name" autocomplete="off" placeholder="Defaults to Username if blank" />
+              </div>
             </div>
-            <button type="submit" class="btn btn-primary btn-sm">Send Admin Invite Email</button>
+            <div class="form-row-2">
+              <div class="form-group">
+                <div class="label-split-row">
+                  <label for="manual-admin-password">New Admin Password *</label>
+                  <button type="button" id="btn-toggle-manual-admin-pw" class="inline-link-btn">Show</button>
+                </div>
+                <input type="password" id="manual-admin-password" required minlength="8" autocomplete="new-password" placeholder="Set Admin password" />
+              </div>
+              <div class="form-group">
+                <label for="manual-admin-password-confirm">Confirm Password *</label>
+                <input type="password" id="manual-admin-password-confirm" required minlength="8" autocomplete="new-password" placeholder="Re-enter password" />
+              </div>
+            </div>
+            <div class="form-row-2">
+              <div class="form-group">
+                <label for="manual-admin-email">Email Address <span style="font-weight:400; color:var(--text-muted);">(Optional)</span></label>
+                <input type="email" id="manual-admin-email" autocomplete="off" placeholder="Optional — leader@prestonmotor.com" />
+              </div>
+              <div class="form-group">
+                <label for="manual-admin-empno">Employee # <span style="font-weight:400; color:var(--text-muted);">(Optional)</span></label>
+                <input type="text" id="manual-admin-empno" autocomplete="off" placeholder="Auto-assigned ADM-####" />
+              </div>
+            </div>
+            <p style="font-size:0.78rem; color:var(--text-secondary); margin:-0.2rem 0 0.75rem;">
+              <strong>Password Rules:</strong> At least 8 characters total, 1 capital letter, 1 number, and 1 special character.
+            </p>
+            <button type="submit" class="btn btn-primary btn-sm">Create Admin Account</button>
+          </form>
+
+          <div id="latest-manual-admin-callout" class="matched-emp-box hidden" style="margin-top:0.9rem;"></div>
+
+          <hr style="border:none; border-top:1px solid var(--border-subtle); margin:1.35rem 0 1.1rem;" />
+
+          <h3 style="margin-bottom:0.25rem;">Or Invite Administrator by Email Link</h3>
+          <p style="font-size:0.82rem; color:var(--text-secondary); margin-bottom:0.7rem;">Sends an invitation email with an activation code so the recipient chooses their own password.</p>
+          <form id="form-admin-invite-send">
+            <div style="display:flex; gap:0.55rem; align-items:flex-end; flex-wrap:wrap;">
+              <div class="form-group" style="flex:1; min-width:210px; margin-bottom:0;">
+                <input type="email" id="inv-admin-email" required placeholder="leader@prestonmotor.com" />
+              </div>
+              <button type="submit" class="btn btn-secondary btn-sm">Send Admin Invite Email</button>
+            </div>
           </form>
 
           <div id="latest-invite-callout" class="matched-emp-box hidden" style="margin-top:0.9rem;"></div>
 
-          <h3 style="margin-top:1.35rem;">Issued Admin Invitations</h3>
-          ${adm.invites.length === 0 ? '<p style="font-size:0.84rem; color:var(--text-muted);">No additional admin invites sent yet.</p>' : `
+          ${adm.invites.length > 0 ? `
+            <h4 style="margin-top:1.1rem; font-size:0.88rem;">Issued Admin Invitations</h4>
             <div class="table-wrap">
               <table class="data-table">
                 <thead><tr><th>Email</th><th>Invite Code</th><th>Status</th></tr></thead>
@@ -3758,20 +3819,20 @@ function renderAdminView(stage) {
                 </tbody>
               </table>
             </div>
-          `}
+          ` : ''}
         </section>
       </div>
 
       <section class="surface-card">
         <h2>Employee &amp; Admin Directory — Search History &amp; AI Coaching Inspector</h2>
-        <p class="stage-subtitle" style="margin-bottom:0.95rem;">Click <strong>Inspect</strong> on any user to view their Name, Email, Assigned Mentor, Employee Number, every Knowledge Base search query, and AI Role-Play coaching feedback—or click <strong>Resend Welcome</strong> to resend their Welcome Email &amp; Web App link.</p>
+        <p class="stage-subtitle" style="margin-bottom:0.95rem;">Click <strong>Inspect</strong> on any user to view their Name, Email, Assigned Mentor, Employee Number, every Knowledge Base search query, and AI Role-Play coaching feedback—or click <strong>Edit Login</strong> to change any user's Username, Email, or Password.</p>
         <div id="directory-resend-callout" class="matched-emp-box hidden" style="margin-bottom:1rem;"></div>
         <div class="table-wrap">
           <table class="data-table">
             <thead>
               <tr>
                 <th>Emp #</th>
-                <th>Name &amp; Email</th>
+                <th>Name, Username &amp; Email</th>
                 <th>Assigned Mentor</th>
                 <th>Location &amp; Role</th>
                 <th>Status</th>
@@ -3785,7 +3846,11 @@ function renderAdminView(stage) {
                 <tr>
                   <td class="mono-text"><strong>#${escapeHtml(u.employeeNumber)}</strong></td>
                   <td>
-                    <strong>${escapeHtml(u.name)}</strong>
+                    <div style="display:flex; align-items:center; gap:0.4rem; flex-wrap:wrap;">
+                      <strong>${escapeHtml(u.name)}</strong>
+                      ${u.roleType === 'admin' ? '<span class="badge badge-info" style="font-size:0.7rem;">Admin</span>' : ''}
+                    </div>
+                    ${u.username ? `<div style="font-size:0.78rem; color:var(--brand-cobalt); font-weight:600;">Username: <code class="mono-text">${escapeHtml(u.username)}</code></div>` : ''}
                     <div style="font-size:0.79rem; color:var(--text-secondary);">${escapeHtml(u.email)}</div>
                   </td>
                   <td>${escapeHtml(u.assignedMentorName || '—')}</td>
@@ -3801,7 +3866,7 @@ function renderAdminView(stage) {
                   <td>
                     <div style="display:flex; gap:0.45rem; flex-wrap:wrap; align-items:center;">
                       <button type="button" class="btn btn-secondary btn-sm btn-inspect-user" data-uid="${escapeHtml(u.id)}">Inspect</button>
-                      <button type="button" class="btn btn-secondary btn-sm btn-edit-credentials" data-uid="${escapeHtml(u.id)}" data-name="${escapeHtml(u.name)}" data-email="${escapeHtml(u.email)}" data-empno="${escapeHtml(u.employeeNumber)}" data-status="${escapeHtml(u.status)}">Edit Login</button>
+                      <button type="button" class="btn btn-secondary btn-sm btn-edit-credentials" data-uid="${escapeHtml(u.id)}" data-name="${escapeHtml(u.name)}" data-username="${escapeHtml(u.username || '')}" data-email="${escapeHtml(u.email)}" data-empno="${escapeHtml(u.employeeNumber)}" data-status="${escapeHtml(u.status)}">Edit Login</button>
                       <button type="button" class="btn btn-secondary btn-sm btn-resend-welcome" data-uid="${escapeHtml(u.id)}" data-name="${escapeHtml(u.name)}" data-email="${escapeHtml(u.email)}" data-empno="${escapeHtml(u.employeeNumber)}">Resend Welcome</button>
                       ${u.id !== state.user?.id ? `
                         <button type="button" class="btn btn-danger-outline btn-sm btn-delete-user" data-uid="${escapeHtml(u.id)}" data-name="${escapeHtml(u.name)}" data-empno="${escapeHtml(u.employeeNumber)}">Delete</button>
@@ -4291,6 +4356,97 @@ function renderAdminView(stage) {
     };
   }
 
+  const toggleManualAdminPwBtn = document.getElementById('btn-toggle-manual-admin-pw');
+  if (toggleManualAdminPwBtn) {
+    toggleManualAdminPwBtn.onclick = () => {
+      const pwInput = document.getElementById('manual-admin-password');
+      const pwConfirm = document.getElementById('manual-admin-password-confirm');
+      if (!pwInput) return;
+      const show = pwInput.type === 'password';
+      pwInput.type = show ? 'text' : 'password';
+      if (pwConfirm) pwConfirm.type = show ? 'text' : 'password';
+      toggleManualAdminPwBtn.textContent = show ? 'Hide' : 'Show';
+    };
+  }
+
+  const manualAdminForm = document.getElementById('form-admin-create-manual');
+  if (manualAdminForm) {
+    manualAdminForm.onsubmit = async (e) => {
+      e.preventDefault();
+      const username = document.getElementById('manual-admin-username').value.trim();
+      const name = document.getElementById('manual-admin-name').value.trim();
+      const password = document.getElementById('manual-admin-password').value;
+      const confirmPw = document.getElementById('manual-admin-password-confirm').value;
+      const email = document.getElementById('manual-admin-email').value.trim().toLowerCase();
+      const employeeNumber = document.getElementById('manual-admin-empno').value.trim();
+
+      if (username.length < 2) {
+        showToast('Please enter a username (at least 2 characters) for the new Administrator.', 'error');
+        return;
+      }
+      if (password !== confirmPw) {
+        showToast('Password and Confirm Password do not match.', 'error');
+        return;
+      }
+      const pwCheck = validatePasswordPolicy(password, 'Password');
+      if (!pwCheck.ok) {
+        showToast(pwCheck.error, 'error');
+        return;
+      }
+
+      const submitBtn = manualAdminForm.querySelector('button[type="submit"]');
+      if (submitBtn) submitBtn.disabled = true;
+      try {
+        const res = await api('/api/admin/admins', {
+          method: 'POST',
+          body: JSON.stringify({
+            username,
+            password,
+            name: name || username,
+            email: email || undefined,
+            employeeNumber: employeeNumber || undefined,
+            webAppUrl: getWebAppBaseUrl()
+          })
+        });
+        if (res.users) state.adminOverview.users = res.users;
+        if (res.mentorCandidates) state.adminOverview.mentorCandidates = res.mentorCandidates;
+        if (res.invites) state.adminOverview.invites = res.invites;
+        if (res.outbox) state.adminOverview.outbox = res.outbox;
+        if (res.managerHub) state.managerHub = res.managerHub;
+        if (res.analytics) state.analytics = res.analytics;
+
+        renderAdminView(stage);
+
+        const created = res.user;
+        const signInUrl = res.signInUrl || getWebAppBaseUrl();
+        const callout = document.getElementById('latest-manual-admin-callout');
+        if (callout && created) {
+          callout.innerHTML =
+            `<strong>Active Administrator Account Created!</strong><br/>` +
+            `Name: <strong>${escapeHtml(created.name)}</strong> • Emp #: <code class="mono-text">#${escapeHtml(created.employeeNumber)}</code><br/>` +
+            `Login Username: <code class="mono-text">${escapeHtml(created.username || username)}</code><br/>` +
+            `<span style="font-size:0.8rem; color:var(--text-secondary);">Share their chosen username &amp; password (and the Sign-In Link below if signing in from a separate browser or device):</span><br/>` +
+            `<code class="mono-text" style="word-break:break-all; font-size:0.76rem;">${escapeHtml(signInUrl)}</code>` +
+            `<div style="display:flex; gap:0.5rem; flex-wrap:wrap; margin-top:0.65rem;">` +
+            `<button type="button" id="btn-copy-manual-admin-link" class="btn btn-secondary btn-sm">Copy Cross-Device Sign-In Link</button>` +
+            `</div>`;
+          callout.classList.remove('hidden');
+          const copyBtn = document.getElementById('btn-copy-manual-admin-link');
+          if (copyBtn) {
+            copyBtn.onclick = async () => {
+              await navigator.clipboard?.writeText(signInUrl).catch(() => {});
+              showToast('Copied Admin Sign-In Link to clipboard!');
+            };
+          }
+        }
+        showToast(`Created Administrator "${created?.username || username}"!`);
+      } catch (err) {
+        if (submitBtn) submitBtn.disabled = false;
+        showToast(err.message, 'error');
+      }
+    };
+  }
+
   const inviteForm = document.getElementById('form-admin-invite-send');
   if (inviteForm) {
     inviteForm.onsubmit = async (e) => {
@@ -4441,8 +4597,8 @@ function renderAdminView(stage) {
     };
   });
 
-  function openEditUserCredentialsModal({ userId, name, email, empNo, status }) {
-    openModal(`Edit User Email & Password: ${name}`, `
+  function openEditUserCredentialsModal({ userId, name, username, email, empNo, status }) {
+    openModal(`Edit User Login Credentials: ${name}`, `
       <div style="padding:0.75rem 0.9rem; background:var(--bg-surface-subtle); border-radius:8px; font-size:0.85rem; margin-bottom:1rem; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
         <div><strong>${escapeHtml(name)}</strong> • <code class="mono-text">#${escapeHtml(empNo)}</code></div>
         <span class="badge ${status === 'active' ? 'badge-ok' : 'badge-warn'}">${status === 'active' ? 'Active' : 'Pending Claim'}</span>
@@ -4451,9 +4607,15 @@ function renderAdminView(stage) {
       <div id="admin-cred-error" class="alert-box alert-error hidden" style="margin-bottom:0.9rem;"></div>
 
       <form id="form-admin-edit-credentials">
-        <div class="form-group">
-          <label for="admin-cred-email">Email Address *</label>
-          <input type="email" id="admin-cred-email" required value="${escapeHtml(email || '')}" placeholder="employee@prestonmotor.com" />
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="admin-cred-username">Login Username <span style="font-weight:400; color:var(--text-muted);">(Optional)</span></label>
+            <input type="text" id="admin-cred-username" value="${escapeHtml(username || '')}" placeholder="e.g. sjenkins" autocomplete="off" />
+          </div>
+          <div class="form-group">
+            <label for="admin-cred-email">Email Address *</label>
+            <input type="email" id="admin-cred-email" required value="${escapeHtml(email || '')}" placeholder="employee@prestonmotor.com" />
+          </div>
         </div>
         <div class="form-row-2">
           <div class="form-group">
@@ -4467,11 +4629,11 @@ function renderAdminView(stage) {
         </div>
         <p style="font-size:0.8rem; color:var(--text-secondary); margin:0.15rem 0 1rem; line-height:1.45;">
           <strong>Password Rules:</strong> At least 8 characters total, 1 capital letter, 1 number, and 1 special character.
-          ${status !== 'active' ? ' Setting a password on a <strong>Pending Claim</strong> employee activates their login immediately.' : ' Leave the password fields blank to update only their email address.'}
+          ${status !== 'active' ? ' Setting a password on a <strong>Pending Claim</strong> employee activates their login immediately.' : ' Leave the password fields blank to update only their username or email address.'}
         </p>
         <div style="display:flex; justify-content:flex-end; gap:0.55rem;">
           <button type="button" id="btn-cancel-admin-cred" class="btn btn-secondary">Cancel</button>
-          <button type="submit" id="btn-save-admin-cred" class="btn btn-primary">Save Email &amp; Password</button>
+          <button type="submit" id="btn-save-admin-cred" class="btn btn-primary">Save Login Credentials</button>
         </div>
       </form>
     `);
@@ -4494,10 +4656,15 @@ function renderAdminView(stage) {
     document.getElementById('form-admin-edit-credentials').onsubmit = async (ev) => {
       ev.preventDefault();
       setCredErr('');
+      const nextUsername = document.getElementById('admin-cred-username').value.trim();
       const nextEmail = document.getElementById('admin-cred-email').value.trim().toLowerCase();
       const nextPw = document.getElementById('admin-cred-password').value;
       const confirmPw = document.getElementById('admin-cred-password-confirm').value;
 
+      if (nextUsername && nextUsername.length < 2) {
+        setCredErr('Username must be at least 2 characters (or leave blank).');
+        return;
+      }
       if (!nextEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail)) {
         setCredErr('Please enter a valid email address.');
         return;
@@ -4517,7 +4684,7 @@ function renderAdminView(stage) {
       const saveBtn = document.getElementById('btn-save-admin-cred');
       if (saveBtn) saveBtn.disabled = true;
       try {
-        const payload = { email: nextEmail };
+        const payload = { username: nextUsername, email: nextEmail };
         if (nextPw) payload.newPassword = nextPw;
         const res = await api(`/api/admin/users/${encodeURIComponent(userId)}`, {
           method: 'PATCH',
@@ -4529,6 +4696,7 @@ function renderAdminView(stage) {
         state.adminOverview = await api('/api/admin/overview');
         closeModal();
         const changedParts = [];
+        if (nextUsername !== String(username || '').trim()) changedParts.push('username');
         if (nextEmail !== String(email || '').trim().toLowerCase()) changedParts.push('email');
         if (nextPw) changedParts.push('password');
         showToast(
@@ -4550,6 +4718,7 @@ function renderAdminView(stage) {
       openEditUserCredentialsModal({
         userId: btn.dataset.uid,
         name: btn.dataset.name,
+        username: btn.dataset.username,
         email: btn.dataset.email,
         empNo: btn.dataset.empno,
         status: btn.dataset.status
@@ -4566,6 +4735,7 @@ function renderAdminView(stage) {
         <div class="grid-2" style="margin-bottom:1rem;">
           <div style="padding:0.85rem; background:var(--bg-surface-subtle); border-radius:8px; font-size:0.86rem;">
             <div><strong>Name:</strong> ${escapeHtml(u.name)}</div>
+            ${u.username ? `<div><strong>Username:</strong> <code class="mono-text">${escapeHtml(u.username)}</code></div>` : ''}
             <div><strong>Email:</strong> ${escapeHtml(u.email)}</div>
             <div><strong>Employee Number:</strong> <code class="mono-text">#${escapeHtml(u.employeeNumber)}</code></div>
             <div><strong>Assigned Mentor:</strong> ${escapeHtml(u.assignedMentorName || 'Unassigned')}</div>

@@ -87,10 +87,12 @@ function compactAlnum(val) {
 export function matchesUserIdentifier(userRow, rawIdentifier) {
   const ident = String(rawIdentifier || '').trim().toLowerCase();
   if (!ident || !userRow) return false;
+  const username = String(userRow.username || '').trim().toLowerCase();
   const email = String(userRow.email || '').trim().toLowerCase();
   const name = String(userRow.name || '').trim().toLowerCase();
-  if (email === ident || name === ident) return true;
+  if ((username && username === ident) || email === ident || name === ident) return true;
   const identCompact = compactAlnum(ident);
+  if (username && identCompact.length >= 2 && compactAlnum(username) === identCompact) return true;
   if (identCompact.length >= 2 && compactAlnum(name) === identCompact) return true;
   if (!ident.includes('@') && email.includes('@')) {
     const localPart = email.split('@')[0];
@@ -128,6 +130,7 @@ export class OnboardingDatabase {
       CREATE TABLE IF NOT EXISTS users (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
+        username TEXT DEFAULT '',
         email TEXT NOT NULL UNIQUE,
         employee_number TEXT NOT NULL UNIQUE,
         password_hash TEXT DEFAULT '',
@@ -360,6 +363,13 @@ export class OnboardingDatabase {
       );
     `);
 
+    const userCols = new Set(
+      this.db.prepare('PRAGMA table_info(users)').all().map((c) => c.name)
+    );
+    if (!userCols.has('username')) {
+      this.db.exec("ALTER TABLE users ADD COLUMN username TEXT DEFAULT '';");
+    }
+
     // Ensure existing SQLite databases gain approval & multi-category columns cleanly
     const kbCols = new Set(
       this.db.prepare('PRAGMA table_info(custom_kb_articles)').all().map((c) => c.name)
@@ -402,6 +412,7 @@ export class OnboardingDatabase {
     return {
       id: row.id,
       name: row.name,
+      username: row.username || '',
       email: row.email,
       employeeNumber: row.employee_number,
       phone: row.phone || '',
@@ -441,6 +452,11 @@ export class OnboardingDatabase {
     const compact = compactAlnum(clean);
     const allRows = this.db.prepare('SELECT * FROM users').all();
 
+    const exactUsername = allRows.find(
+      (r) => r.username && String(r.username).trim().toLowerCase() === lower
+    );
+    if (exactUsername) return exactUsername;
+
     const exactName = allRows.find((r) => String(r.name || '').trim().toLowerCase() === lower);
     if (exactName) return exactName;
 
@@ -448,6 +464,11 @@ export class OnboardingDatabase {
     if (byEmpNo) return byEmpNo;
 
     if (compact.length >= 2) {
+      const compactUsername = allRows.find(
+        (r) => r.username && compactAlnum(r.username) === compact
+      );
+      if (compactUsername) return compactUsername;
+
       const compactName = allRows.find((r) => compactAlnum(r.name) === compact);
       if (compactName) return compactName;
     }
@@ -918,6 +939,145 @@ export class OnboardingDatabase {
     }
 
     this.db.prepare('UPDATE admin_invites SET status = \'accepted\', accepted_at = ? WHERE id = ?').run(now, inv.id);
+    return this.sanitizeUser(this.getUserById(userId));
+  }
+
+  createManualAdmin({
+    username,
+    password,
+    name = '',
+    email = '',
+    employeeNumber = '',
+    phone = '',
+    location = 'PAG Corporate & Central BDC',
+    jobRole = 'Platform Administrator',
+    createdByUser = null
+  }) {
+    const cleanUsername = String(username || '').trim();
+    if (cleanUsername.length < 2) {
+      throw new Error('Please enter a username (at least 2 characters) for the new Administrator.');
+    }
+    const pwCheck = validatePasswordPolicy(password, 'Password');
+    if (!pwCheck.ok) {
+      throw new Error(pwCheck.error);
+    }
+
+    const usernameConflict = this.db
+      .prepare(
+        "SELECT id, name, username, email FROM users WHERE (username != '' AND lower(username) = lower(?)) OR lower(email) = lower(?) LIMIT 1"
+      )
+      .get(cleanUsername, cleanUsername);
+    if (usernameConflict) {
+      throw new Error(`Username "${cleanUsername}" is already assigned to ${usernameConflict.name}.`);
+    }
+
+    const cleanName = String(name || '').trim() || cleanUsername;
+    const rawEmail = String(email || '').trim().toLowerCase();
+    let cleanEmail = '';
+
+    if (rawEmail) {
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+        throw new Error('Please enter a valid email address or leave Email blank.');
+      }
+      const emailConflict = this.db
+        .prepare(
+          "SELECT id, name FROM users WHERE lower(email) = lower(?) OR (username != '' AND lower(username) = lower(?)) LIMIT 1"
+        )
+        .get(rawEmail, rawEmail);
+      if (emailConflict) {
+        throw new Error(`Email "${rawEmail}" is already assigned to ${emailConflict.name}.`);
+      }
+      cleanEmail = rawEmail;
+    } else if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanUsername)) {
+      cleanEmail = cleanUsername.toLowerCase();
+    } else {
+      const slug =
+        cleanUsername
+          .toLowerCase()
+          .replace(/[^a-z0-9._-]+/g, '.')
+          .replace(/^\.+|\.+$/g, '') || 'admin';
+      let candidate = `${slug}@admin.prestonmotor.com`;
+      let suffix = 2;
+      while (this.getUserByEmail(candidate)) {
+        candidate = `${slug}.${suffix}@admin.prestonmotor.com`;
+        suffix += 1;
+      }
+      cleanEmail = candidate;
+    }
+
+    let cleanEmpNo = String(employeeNumber || '').trim();
+    if (cleanEmpNo) {
+      const empConflict = this.db
+        .prepare('SELECT id, name FROM users WHERE lower(employee_number) = lower(?) LIMIT 1')
+        .get(cleanEmpNo);
+      if (empConflict) {
+        throw new Error(`Employee Number "${cleanEmpNo}" is already assigned to ${empConflict.name}.`);
+      }
+    } else {
+      let generated = `ADM-${Math.floor(1000 + Math.random() * 9000)}`;
+      while (
+        this.db.prepare('SELECT id FROM users WHERE lower(employee_number) = lower(?) LIMIT 1').get(generated)
+      ) {
+        generated = `ADM-${Math.floor(1000 + Math.random() * 9000)}`;
+      }
+      cleanEmpNo = generated;
+    }
+
+    const now = new Date().toISOString();
+    const userId = crypto.randomUUID();
+    const creatorName = createdByUser?.name || 'Obi Onyeador';
+    const creatorEmail = createdByUser?.email || 'oonyeador@prestonmotor.com';
+    const cleanLoc = String(location || '').trim() || 'PAG Corporate & Central BDC';
+    const cleanJobRole = String(jobRole || '').trim() || 'Platform Administrator';
+    const systemAccess = {
+      crm: {
+        label: 'CDK Modern Retail CRM & VinSolutions',
+        status: 'Provisioned',
+        username: cleanUsername,
+        loginUrl: 'https://launch.cdkunify.com',
+        provisionedAt: now
+      },
+      dms: {
+        label: 'CDK Drive / Dealertrack DMS',
+        status: 'Provisioned',
+        username: `PAG-${cleanEmpNo}`,
+        loginUrl: 'https://www.dealertrack.com',
+        provisionedAt: now
+      }
+    };
+    const metrics = {
+      createdManuallyByAdmin: creatorName,
+      createdManuallyAt: now
+    };
+
+    this.db.prepare(`
+      INSERT INTO users (
+        id, name, username, email, employee_number, password_hash, phone, two_factor_enabled,
+        role_type, job_role, location, start_date, supervisor_name, supervisor_email,
+        assigned_mentor_name, assigned_mentor_email, status, onboarding_completed,
+        system_access_json, metrics_json, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 'admin', ?, ?, ?, ?, ?, ?, ?, 'active', 1, ?, ?, ?, ?)
+    `).run(
+      userId,
+      cleanName,
+      cleanUsername,
+      cleanEmail,
+      cleanEmpNo,
+      hashPassword(password),
+      String(phone || '').trim(),
+      cleanJobRole,
+      cleanLoc,
+      now.slice(0, 10),
+      creatorName,
+      creatorEmail,
+      creatorName,
+      creatorEmail,
+      JSON.stringify(systemAccess),
+      JSON.stringify(metrics),
+      now,
+      now
+    );
+
     return this.sanitizeUser(this.getUserById(userId));
   }
 
@@ -2086,6 +2246,7 @@ export class OnboardingDatabase {
   updateUserAdminFields(
     userId,
     {
+      username,
       email,
       newPassword,
       password,
@@ -2104,6 +2265,25 @@ export class OnboardingDatabase {
     if (!raw) throw new Error('User not found.');
     const user = this.sanitizeUser(raw);
     const nowIso = new Date().toISOString();
+
+    let nextUsername = raw.username || '';
+    if (username !== undefined && username !== null) {
+      const cleanUsername = String(username).trim();
+      if (cleanUsername) {
+        if (cleanUsername.length < 2) {
+          throw new Error('Username must be at least 2 characters.');
+        }
+        const uConflict = this.db
+          .prepare(
+            "SELECT id, name FROM users WHERE ((username != '' AND lower(username) = lower(?)) OR lower(email) = lower(?)) AND id != ? LIMIT 1"
+          )
+          .get(cleanUsername, cleanUsername, userId);
+        if (uConflict) {
+          throw new Error(`Username "${cleanUsername}" is already assigned to another account (${uConflict.name}).`);
+        }
+      }
+      nextUsername = cleanUsername;
+    }
 
     let nextEmail = raw.email;
     let emailChanged = false;
@@ -2174,11 +2354,12 @@ export class OnboardingDatabase {
 
     this.db.prepare(`
       UPDATE users
-      SET email = ?, password_hash = ?, status = ?,
+      SET username = ?, email = ?, password_hash = ?, status = ?,
           assigned_mentor_name = ?, assigned_mentor_email = ?, supervisor_name = ?,
           location = ?, job_role = ?, system_access_json = ?, metrics_json = ?, updated_at = ?
       WHERE id = ?
     `).run(
+      nextUsername,
       nextEmail,
       nextPasswordHash,
       nextStatus,

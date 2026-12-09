@@ -1681,6 +1681,65 @@ export const server = http.createServer(async (req, res) => {
       });
     }
 
+    if (pathname === '/api/admin/admins' && req.method === 'POST') {
+      const user = requireAdmin(req, res);
+      if (!user) return;
+      const body = await readJsonBody(req);
+      const createdAdmin = db.createManualAdmin({
+        username: body.username,
+        password: body.password,
+        name: body.name,
+        email: body.email,
+        employeeNumber: body.employeeNumber,
+        phone: body.phone,
+        location: body.location,
+        jobRole: body.jobRole,
+        createdByUser: user
+      });
+
+      const configuredWebUrl = (db.getSetting('public_web_app_url') || process.env.PUBLIC_WEB_APP_URL || '')
+        .trim()
+        .replace(/\/+$/, '');
+      const providedWebUrl = body.webAppUrl ? String(body.webAppUrl).trim().replace(/\/+$/, '') : '';
+      const appOrigin =
+        configuredWebUrl ||
+        providedWebUrl ||
+        `${req.headers['x-forwarded-proto'] || 'http'}://${req.headers.host || `localhost:${PORT}`}`;
+
+      const hasExplicitEmail = Boolean(body.email && String(body.email).trim());
+      if (hasExplicitEmail) {
+        await dispatchEmail(db, {
+          toEmail: createdAdmin.email,
+          subject: `Preston Automotive Onboarding: Your Administrator Account Has Been Created`,
+          body:
+            `Hello ${createdAdmin.name},\n\n` +
+            `${user.name} has created an active Administrator account for you on the Preston Automotive Group Onboarding & Workforce Platform.\n\n` +
+            `• Login Username: ${createdAdmin.username || createdAdmin.email}\n` +
+            `• Employee #: #${createdAdmin.employeeNumber}\n` +
+            `• Sign In URL: ${appOrigin}\n\n` +
+            `Use the password provided by ${user.name} to sign in directly.\n\n` +
+            `— Preston Automotive Group`,
+          category: 'admin_manual_created',
+          metadata: { userId: createdAdmin.id, username: createdAdmin.username, createdBy: user.name }
+        });
+      }
+
+      const adminAlerts = db.getAdminAlertsSummary();
+      return sendJson(res, 201, {
+        ok: true,
+        user: createdAdmin,
+        signInUrl: appOrigin,
+        users: db.listAllUsersForAdmin(),
+        mentorCandidates: db.listMentorCandidates(),
+        managerHub: db.getManagerWorkflowHub(),
+        analytics: db.computeWorkforceAnalytics(),
+        invites: db.listAdminInvites(),
+        outbox: db.listOutboxMessages(60),
+        adminAlerts,
+        adminAlertCount: adminAlerts.totalAlertCount
+      });
+    }
+
     if (pathname === '/api/admin/invites' && req.method === 'POST') {
       const user = requireAdmin(req, res);
       if (!user) return;

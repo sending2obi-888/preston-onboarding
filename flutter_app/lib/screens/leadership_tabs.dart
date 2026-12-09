@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import '../services/onboarding_service.dart';
 
@@ -566,6 +567,14 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
   final String _role = OnboardingService.prestonRoles.first;
 
   final _inviteEmailCtrl = TextEditingController();
+  final _manualAdminUsernameCtrl = TextEditingController();
+  final _manualAdminNameCtrl = TextEditingController();
+  final _manualAdminEmailCtrl = TextEditingController();
+  final _manualAdminPwCtrl = TextEditingController();
+  final _manualAdminConfirmPwCtrl = TextEditingController();
+  bool _obscureManualAdminPw = true;
+  bool _creatingManualAdmin = false;
+  Map<String, dynamic>? _lastCreatedManualAdmin;
   final _kbManageSearchCtrl = TextEditingController();
   String _kbManageQuery = '';
   String? _inviteFeedback;
@@ -684,6 +693,84 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
         ],
       ),
     );
+  }
+
+  Future<void> _createManualAdmin() async {
+    final username = _manualAdminUsernameCtrl.text.trim();
+    final name = _manualAdminNameCtrl.text.trim();
+    final email = _manualAdminEmailCtrl.text.trim();
+    final pw = _manualAdminPwCtrl.text;
+    final confirmPw = _manualAdminConfirmPwCtrl.text;
+
+    if (username.length < 2) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+              'Please enter a username (at least 2 characters) for the new Administrator.'),
+        ),
+      );
+      return;
+    }
+    if (pw != confirmPw) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Password and Confirm Password do not match.'),
+        ),
+      );
+      return;
+    }
+    final pwErr = OnboardingService.validatePasswordRules(pw, label: 'Password');
+    if (pwErr != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(pwErr)),
+      );
+      return;
+    }
+
+    setState(() => _creatingManualAdmin = true);
+    try {
+      final res = await _svc.adminCreateManualAdmin(
+        username: username,
+        password: pw,
+        name: name.isNotEmpty ? name : username,
+        email: email.isNotEmpty ? email : null,
+      );
+      final created = Map<String, dynamic>.from(res['user'] as Map);
+      setState(() {
+        _lastCreatedManualAdmin = {
+          'name': created['name'],
+          'username': created['username'] ?? username,
+          'email': created['email'],
+          'employeeNumber': created['employeeNumber'],
+          'signInUrl': res['signInUrl'] ?? _svc.effectiveWebAppUrl,
+        };
+        _manualAdminUsernameCtrl.clear();
+        _manualAdminNameCtrl.clear();
+        _manualAdminEmailCtrl.clear();
+        _manualAdminPwCtrl.clear();
+        _manualAdminConfirmPwCtrl.clear();
+      });
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+                'Created active Administrator "${created['username'] ?? username}"!'),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(e.toString().replaceFirst('Exception: ', '')),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _creatingManualAdmin = false);
+      }
+    }
   }
 
   Future<void> _sendAdminInvite() async {
@@ -806,6 +893,8 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
   }
 
   Future<void> _showEditCredentialsDialog(Map<String, dynamic> u) async {
+    final usernameCtrl =
+        TextEditingController(text: (u['username'] ?? '').toString());
     final emailCtrl =
         TextEditingController(text: (u['email'] ?? '').toString());
     final pwCtrl = TextEditingController();
@@ -841,7 +930,7 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
                     ),
                     child: Text(
                       isActive
-                          ? 'Status: Active — leave password blank to update only email.'
+                          ? 'Status: Active — leave password blank to update only username/email.'
                           : 'Status: Pending Claim — setting a password activates login immediately.',
                       style: TextStyle(
                         fontSize: 12.5,
@@ -872,6 +961,15 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
                       ),
                     ),
                   ],
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: usernameCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Login Username (Optional)',
+                      hintText: 'e.g. sjenkins',
+                      prefixIcon: Icon(Icons.badge_outlined),
+                    ),
+                  ),
                   const SizedBox(height: 12),
                   TextField(
                     controller: emailCtrl,
@@ -931,12 +1029,20 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
               onPressed: isSaving
                   ? null
                   : () async {
+                      final nextUsername = usernameCtrl.text.trim();
                       final nextEmail = emailCtrl.text.trim().toLowerCase();
                       final nextPw = pwCtrl.text;
                       final confirmPw = confirmPwCtrl.text;
                       final emailRegex =
                           RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$');
 
+                      if (nextUsername.isNotEmpty && nextUsername.length < 2) {
+                        setDialogState(() {
+                          dialogError =
+                              'Username must be at least 2 characters (or leave blank).';
+                        });
+                        return;
+                      }
                       if (nextEmail.isEmpty ||
                           !emailRegex.hasMatch(nextEmail)) {
                         setDialogState(() {
@@ -971,6 +1077,7 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
                       try {
                         await _svc.adminUpdateUserCredentials(
                           userId: userId,
+                          username: nextUsername,
                           email: nextEmail,
                           newPassword: nextPw.isNotEmpty ? nextPw : null,
                         );
@@ -978,6 +1085,10 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
                         Navigator.pop(dialogContext);
                         if (!mounted) return;
                         final changed = <String>[];
+                        if (nextUsername !=
+                            (u['username'] ?? '').toString().trim()) {
+                          changed.add('username');
+                        }
                         if (nextEmail !=
                             (u['email'] ?? '')
                                 .toString()
@@ -1841,7 +1952,163 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     const Text(
-                      'Invite New Administrator by Email',
+                      'Manually Add Another Administrator',
+                      style:
+                          TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+                    ),
+                    const SizedBox(height: 4),
+                    const Text(
+                      'Create an active Administrator account immediately by choosing their login username and password.',
+                      style: TextStyle(fontSize: 12.5, color: Colors.black54),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: _manualAdminUsernameCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'New Admin Username *',
+                        hintText: 'e.g. sjenkins or sarah.admin',
+                        prefixIcon: Icon(Icons.badge_outlined),
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _manualAdminNameCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Full Name (Optional)',
+                              hintText: 'Defaults to Username',
+                              border: OutlineInputBorder(),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: TextField(
+                            controller: _manualAdminEmailCtrl,
+                            keyboardType: TextInputType.emailAddress,
+                            decoration: const InputDecoration(
+                              labelText: 'Email (Optional)',
+                              hintText: 'leader@prestonmotor.com',
+                              border: OutlineInputBorder(),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: _manualAdminPwCtrl,
+                      obscureText: _obscureManualAdminPw,
+                      decoration: InputDecoration(
+                        labelText: 'New Admin Password *',
+                        prefixIcon: const Icon(Icons.lock_outline),
+                        border: const OutlineInputBorder(),
+                        suffixIcon: IconButton(
+                          tooltip: _obscureManualAdminPw
+                              ? 'Show password'
+                              : 'Hide password',
+                          icon: Icon(
+                            _obscureManualAdminPw
+                                ? Icons.visibility_outlined
+                                : Icons.visibility_off_outlined,
+                          ),
+                          onPressed: () => setState(() =>
+                              _obscureManualAdminPw = !_obscureManualAdminPw),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: _manualAdminConfirmPwCtrl,
+                      obscureText: _obscureManualAdminPw,
+                      decoration: const InputDecoration(
+                        labelText: 'Confirm Password *',
+                        prefixIcon: Icon(Icons.verified_user_outlined),
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    const Text(
+                      'Password Rules: At least 8 characters total, 1 capital letter, 1 number, and 1 special character.',
+                      style: TextStyle(fontSize: 12, color: Colors.black54),
+                    ),
+                    const SizedBox(height: 12),
+                    FilledButton.icon(
+                      onPressed:
+                          _creatingManualAdmin ? null : _createManualAdmin,
+                      icon:
+                          const Icon(Icons.admin_panel_settings_outlined, size: 18),
+                      label: Text(_creatingManualAdmin
+                          ? 'Creating Admin...'
+                          : 'Create Admin Account'),
+                    ),
+                    if (_lastCreatedManualAdmin != null) ...[
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFDCFCE7),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: const Color(0xFF86EFAC)),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Active Administrator Created: ${_lastCreatedManualAdmin!['name']} (#${_lastCreatedManualAdmin!['employeeNumber']})',
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.w800, fontSize: 13.5),
+                            ),
+                            const SizedBox(height: 4),
+                            SelectableText(
+                              'Login Username: ${_lastCreatedManualAdmin!['username']}\nCross-Device Sign-In Link: ${_lastCreatedManualAdmin!['signInUrl']}',
+                              style:
+                                  const TextStyle(fontSize: 12.5, height: 1.4),
+                            ),
+                            const SizedBox(height: 8),
+                            Align(
+                              alignment: Alignment.centerRight,
+                              child: OutlinedButton.icon(
+                                onPressed: () async {
+                                  final link =
+                                      (_lastCreatedManualAdmin!['signInUrl'] ??
+                                              '')
+                                          .toString();
+                                  await Clipboard.setData(
+                                      ClipboardData(text: link));
+                                  if (context.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(
+                                        content: Text(
+                                            'Copied Cross-Device Sign-In Link!'),
+                                      ),
+                                    );
+                                  }
+                                },
+                                icon: const Icon(Icons.copy, size: 16),
+                                label: const Text('Copy Sign-In Link'),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Text(
+                      'Or Invite Administrator by Email Link',
                       style:
                           TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
                     ),
@@ -1883,6 +2150,8 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
             ...users.map((u) {
               final isSelf = u['id'] == _svc.currentUser?['id'];
               final isActive = u['status'] == 'active';
+              final isAdminRole = u['roleType'] == 'admin';
+              final uname = (u['username'] ?? '').toString().trim();
               return Card(
                 margin: const EdgeInsets.only(bottom: 8),
                 child: Padding(
@@ -1900,6 +2169,25 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
                                   const TextStyle(fontWeight: FontWeight.w700),
                             ),
                           ),
+                          if (isAdminRole) ...[
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 8, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFDBEAFE),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: const Text(
+                                'Admin',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: Color(0xFF1E40AF),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                          ],
                           Container(
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 8, vertical: 3),
@@ -1924,7 +2212,7 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        '${u['email']}\nMentor: ${u['assignedMentorName']} • Searches: ${u['searchCount'] ?? 0} • Coaching: ${u['coachingSessionCount'] ?? 0}',
+                        '${uname.isNotEmpty ? 'Username: $uname • ' : ''}${u['email']}\nMentor: ${u['assignedMentorName']} • Searches: ${u['searchCount'] ?? 0} • Coaching: ${u['coachingSessionCount'] ?? 0}',
                         style: const TextStyle(
                             fontSize: 13, color: Colors.black87),
                       ),

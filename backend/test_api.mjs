@@ -662,6 +662,39 @@ assert.ok(
   'Device 2 automatically removes built-in KB entry deleted by Admin on Device 1'
 );
 
+// Verify Manual Admin Creation (createManualAdmin with selected username & password)
+assert.throws(
+  () => testDb.createManualAdmin({ username: 'a', password: 'Valid9!Password' }),
+  /at least 2 characters/
+);
+assert.throws(
+  () => testDb.createManualAdmin({ username: 'co_admin_sarah', password: 'weakpassword' }),
+  /must contain at least 8 characters total, 1 capital letter, 1 number, and 1 special character/
+);
+
+const newAdminPw = `CoAdmin9-${crypto.randomBytes(6).toString('hex')}!`;
+const createdManualAdmin = testDb.createManualAdmin({
+  username: 'co_admin_sarah',
+  password: newAdminPw
+});
+assert.equal(createdManualAdmin.username, 'co_admin_sarah');
+assert.equal(createdManualAdmin.name, 'co_admin_sarah');
+assert.equal(createdManualAdmin.roleType, 'admin');
+assert.equal(createdManualAdmin.status, 'active');
+assert.equal(createdManualAdmin.onboardingCompleted, true);
+assert.match(createdManualAdmin.employeeNumber, /^ADM-\d{4}$/);
+
+// Duplicate username must be rejected
+assert.throws(
+  () => testDb.createManualAdmin({ username: 'CO_ADMIN_SARAH', password: newAdminPw }),
+  /already assigned/
+);
+
+// New Admin can immediately be looked up by exact username and verified with chosen password
+const rawManualAdmin = testDb.getUserByIdentifier('co_admin_sarah');
+assert.ok(rawManualAdmin && rawManualAdmin.id === createdManualAdmin.id);
+assert.equal(verifyPassword(newAdminPw, rawManualAdmin.password_hash), true);
+
 try { fs.unlinkSync(tmpDbPath2); } catch {}
 console.log('ALL BACKEND TESTS PASSED SUCCESSFULLY!');
 try { fs.unlinkSync(tmpDbPath); } catch {}

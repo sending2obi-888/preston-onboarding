@@ -693,7 +693,81 @@ assert.throws(
 // New Admin can immediately be looked up by exact username and verified with chosen password
 const rawManualAdmin = testDb.getUserByIdentifier('co_admin_sarah');
 assert.ok(rawManualAdmin && rawManualAdmin.id === createdManualAdmin.id);
+assert.ok(
+  rawManualAdmin.password_hash.startsWith('sha256:'),
+  'Manual Admin password hash uses portable salted sha256:<salt>:<digest> format'
+);
 assert.equal(verifyPassword(newAdminPw, rawManualAdmin.password_hash), true);
+
+// =========================================================
+// MULTI-INSTANCE ENCRYPTED CLOUD DIRECTORY SYNC E2E TESTS
+// =========================================================
+const {
+  sealDirectoryPayload,
+  unsealDirectoryPayload,
+  mergeDirectoryCloudPayloads,
+  createEmptyCloudDirectoryState,
+  isCloudSyncableUser,
+  buildUserDeletionTombstones
+} = await import('../web_app/engine/cloud_directory_sync.mjs');
+
+// 1. Export directory payload from Instance 1 (testDb), seal -> verify zero plaintext -> unseal
+const dirExport1 = testDb.exportDirectoryCloudPayload();
+const exportedSarah = dirExport1.users.find((u) => u.username === 'co_admin_sarah');
+assert.ok(exportedSarah, 'Manually created Admin is automatically included in Cloud Directory export');
+assert.equal(exportedSarah.roleType, 'admin');
+assert.equal(exportedSarah.status, 'active');
+assert.ok(exportedSarah.passwordHash.startsWith('sha256:'));
+assert.equal(isCloudSyncableUser(exportedSarah), true);
+
+const sealedDir = await sealDirectoryPayload(dirExport1);
+assert.ok(sealedDir.startsWith('v1:'), 'Directory payload is encrypted with v1:<nonce>:<mac>:<cipher>');
+assert.ok(!sealedDir.includes('co_admin_sarah'), 'Encrypted seal hides admin username in transit/at rest');
+assert.ok(!sealedDir.includes(newAdminPw), 'Plaintext password never appears anywhere');
+
+// Tampering with 1 hex digit of MAC or ciphertext must fail authentication and return null
+const sealParts = sealedDir.split(':');
+const flippedMacChar = sealParts[2][0] === 'a' ? 'b' : 'a';
+const tamperedSeal = `${sealParts[0]}:${sealParts[1]}:${flippedMacChar}${sealParts[2].slice(1)}:${sealParts[3]}`;
+assert.equal(await unsealDirectoryPayload(tamperedSeal), null, 'Tampered MAC is rejected');
+
+const unsealedDir = await unsealDirectoryPayload(sealedDir);
+assert.ok(unsealedDir && Array.isArray(unsealedDir.users));
+const cloudDirState1 = mergeDirectoryCloudPayloads(createEmptyCloudDirectoryState(), unsealedDir);
+assert.equal(cloudDirState1.changed, true);
+
+// 2. Sync encrypted Cloud Directory state onto completely separate Instance 2 (device2Db)
+assert.equal(device2Db.getUserByIdentifier('co_admin_sarah'), null, 'Instance 2 does not have Sarah before sync');
+const device2DirChanged = device2Db.mergeDirectoryCloudPayload(cloudDirState1.state);
+assert.equal(device2DirChanged, true, 'Instance 2 merges newly created Admin from Cloud Directory');
+
+const device2OverviewUsers = device2Db.listAllUsersForAdmin();
+assert.ok(
+  device2OverviewUsers.some((u) => u.username === 'co_admin_sarah' && u.roleType === 'admin' && u.status === 'active'),
+  'Instance 2 Admin Portal overview immediately lists co_admin_sarah'
+);
+const device2SarahRaw = device2Db.getUserByIdentifier('co_admin_sarah');
+assert.ok(device2SarahRaw, 'co_admin_sarah can be looked up by username on Instance 2');
+assert.equal(
+  verifyPassword(newAdminPw, device2SarahRaw.password_hash),
+  true,
+  'co_admin_sarah can immediately sign in on Instance 2 with her chosen password'
+);
+
+// 3. Delete co_admin_sarah on Instance 1 -> sync deletion tombstones -> removed on Instance 2
+const actingObi = testDb.listActiveAdmins().find((u) => u.id !== createdManualAdmin.id);
+const deletedSarah = testDb.deleteUserByAdmin(createdManualAdmin.id, actingObi);
+const sarahTombstones = buildUserDeletionTombstones(deletedSarah, new Date(Date.now() + 5000).toISOString());
+const cloudDirAfterDel = mergeDirectoryCloudPayloads(cloudDirState1.state, {
+  deletedUserKeys: sarahTombstones
+});
+assert.equal(cloudDirAfterDel.changed, true);
+assert.equal(device2Db.mergeDirectoryCloudPayload(cloudDirAfterDel.state), true);
+assert.equal(
+  device2Db.getUserByIdentifier('co_admin_sarah'),
+  null,
+  'Deleted Admin is removed across synced instances via deletion tombstones'
+);
 
 try { fs.unlinkSync(tmpDbPath2); } catch {}
 console.log('ALL BACKEND TESTS PASSED SUCCESSFULLY!');

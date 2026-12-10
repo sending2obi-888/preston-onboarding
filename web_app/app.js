@@ -328,11 +328,53 @@ async function syncKnowledgeBaseNow({ forceRender = false, showToastOnSync = fal
   }
 }
 
+async function syncAdminDirectoryNow({ forceRender = false } = {}) {
+  try {
+    if (!state.token || !state.user) {
+      // Pre-warm directory sync on open login screens so newly created Admins can sign in immediately
+      await api('/api/meta').catch(() => {});
+      return;
+    }
+    if (state.user.roleType === 'admin') {
+      const prevCount = state.adminOverview?.users?.length || 0;
+      const prevSig = JSON.stringify(
+        (state.adminOverview?.users || []).map(
+          (u) => `${u.id}:${u.username || ''}:${u.email}:${u.status}:${u.roleType}:${u.updatedAt || ''}`
+        )
+      );
+      const nextOverview = await api('/api/admin/overview');
+      state.adminOverview = nextOverview;
+      if (nextOverview.adminAlertCount !== undefined) {
+        state.adminAlertCount = nextOverview.adminAlertCount;
+        updateNavBadges();
+      }
+      const nextSig = JSON.stringify(
+        (nextOverview?.users || []).map(
+          (u) => `${u.id}:${u.username || ''}:${u.email}:${u.status}:${u.roleType}:${u.updatedAt || ''}`
+        )
+      );
+      const dirChanged = prevCount !== (nextOverview?.users?.length || 0) || prevSig !== nextSig;
+      if ((forceRender || dirChanged) && state.currentView === 'admin') {
+        if (isUserActivelyEditingKbForm()) {
+          pendingDeferredKbRender = true;
+        } else {
+          renderCurrentView();
+        }
+      }
+    } else if (state.user.roleType === 'manager' && state.currentView === 'manager') {
+      state.managerHub = await api('/api/manager/hub').catch(() => state.managerHub);
+      if (!isUserActivelyEditingKbForm()) renderCurrentView();
+    }
+  } catch {
+    // Silent background directory sync tolerance
+  }
+}
+
 function startLiveKbSyncListeners() {
   if (kbLiveSyncInitialized) return;
   kbLiveSyncInitialized = true;
 
-  // 1a. Live Cross-Device Cloud SSE stream (delivers updates across ALL devices, accounts & guests in <300ms)
+  // 1a. Live Cross-Device Cloud SSE stream (delivers KB + Admin Directory updates across ALL devices in <300ms)
   startStandaloneCloudKbLiveStream();
 
   // 1b. Live Server-Sent Events (SSE) push when connected to Node.js backend
@@ -345,6 +387,10 @@ function startLiveKbSyncListeners() {
       kbEventSource.onmessage = (ev) => {
         try {
           const msg = JSON.parse(ev.data || '{}');
+          if (msg.type === 'dir_sync') {
+            syncAdminDirectoryNow({ forceRender: false });
+            return;
+          }
           if (msg.type === 'kb_sync' && Array.isArray(msg.articles)) {
             const prevSig = computeArticlesSignature(state.articles);
             state.articles = msg.articles;
@@ -372,14 +418,22 @@ function startLiveKbSyncListeners() {
       const bc = new BroadcastChannel('pag_kb_live_sync');
       bc.onmessage = () => syncKnowledgeBaseNow({ forceRender: false });
     } catch {}
+    try {
+      const dirBc = new BroadcastChannel('pag_dir_live_sync');
+      dirBc.onmessage = () => syncAdminDirectoryNow({ forceRender: false });
+    } catch {}
   }
   window.addEventListener('storage', (e) => {
     if (!e.key || e.key === 'pag_gh_webapp_db_v1') {
       syncKnowledgeBaseNow({ forceRender: false });
+      syncAdminDirectoryNow({ forceRender: false });
     }
   });
   window.addEventListener('pag-kb-sync', () => {
     syncKnowledgeBaseNow({ forceRender: false });
+  });
+  window.addEventListener('pag-dir-sync', () => {
+    syncAdminDirectoryNow({ forceRender: false });
   });
   document.addEventListener('focusout', () => {
     setTimeout(() => {
@@ -391,14 +445,19 @@ function startLiveKbSyncListeners() {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
       syncKnowledgeBaseNow({ forceRender: false });
+      syncAdminDirectoryNow({ forceRender: false });
     }
   });
   window.addEventListener('focus', () => {
     syncKnowledgeBaseNow({ forceRender: false });
+    syncAdminDirectoryNow({ forceRender: false });
   });
   setInterval(() => {
     if (document.visibilityState === 'visible') {
       syncKnowledgeBaseNow({ forceRender: false });
+      if (state.currentView === 'admin' || !state.token) {
+        syncAdminDirectoryNow({ forceRender: false });
+      }
     }
   }, 8000);
 }

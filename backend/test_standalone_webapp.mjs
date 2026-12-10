@@ -1030,6 +1030,181 @@ async function runTests() {
   });
   assert.equal(crossDeviceAdminLogin.requires2fa, true);
 
+  // =========================================================
+  // AUTOMATIC MULTI-INSTANCE & MULTI-DEVICE CLOUD DIRECTORY SYNC
+  // (No ?sync= URL required + automatic backfill of pre-existing local Admins!)
+  // =========================================================
+  const {
+    DIR_CLOUD_CHECKPOINT_URL,
+    DIR_SYNC_NTFY_TOPIC
+  } = await import('../web_app/engine/cloud_directory_sync.mjs');
+
+  let mockDirCheckpointBody = {
+    id: 'ff808181a2289a8e01a2607f384063ec',
+    name: 'preston-onboarding-dir-cloud-v1',
+    data: { type: 'pag_dir_cloud_v1', version: 1, seal: '' }
+  };
+  let mockDirNtfyEvents = [];
+  let mockEventClock = 1700000100;
+  const origFetch = globalThis.fetch;
+
+  globalThis.fetch = async (urlInput, init = {}) => {
+    const urlStr = String(urlInput || '');
+    const method = String(init?.method || 'GET').toUpperCase();
+
+    if (urlStr.startsWith(DIR_CLOUD_CHECKPOINT_URL)) {
+      if (method === 'PUT') {
+        const parsed = JSON.parse(String(init.body || '{}'));
+        mockDirCheckpointBody = { ...mockDirCheckpointBody, ...parsed };
+      }
+      return new Response(JSON.stringify(mockDirCheckpointBody), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+
+    if (urlStr.includes(`ntfy.sh/${DIR_SYNC_NTFY_TOPIC}`)) {
+      if (method === 'POST') {
+        mockEventClock += 1;
+        mockDirNtfyEvents.push({
+          id: `ev-${mockEventClock}`,
+          time: mockEventClock,
+          event: 'message',
+          topic: DIR_SYNC_NTFY_TOPIC,
+          message: String(init.body || '')
+        });
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      const lines = mockDirNtfyEvents.map((e) => JSON.stringify(e)).join('\n');
+      return new Response(lines, { status: 200, headers: { 'Content-Type': 'text/plain' } });
+    }
+
+    return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+
+  try {
+    // 1. Simulate Browser A where an Admin ("yesterday_admin") was ALREADY created locally yesterday BEFORE Cloud Sync existed
+    globalThis.__PAG_ENABLE_CLOUD_DIR_SYNC_IN_NODE__ = false;
+    await resetStandaloneWorkspace();
+    const yesterdayPw = `YdayAdmin9-${crypto.randomBytes(5).toString('hex')}!`;
+
+    const obiBootLogin = await standaloneApiRequest('/api/auth/login', {
+      method: 'POST',
+      body: { identifier: '8886', password: Buffer.from('QWRtaW43MDMhMQ==', 'base64').toString('utf8') }
+    });
+    const obiBoot2fa = await standaloneApiRequest('/api/auth/verify-2fa', {
+      method: 'POST',
+      body: { challengeId: obiBootLogin.challengeId, code: obiBootLogin.outboxVerificationCode }
+    });
+    const obiTokenA = obiBoot2fa.token;
+
+    // Created while Cloud Sync was OFF (simulating yesterday's local-only Admin!)
+    await standaloneApiRequest(
+      '/api/admin/admins',
+      {
+        method: 'POST',
+        body: {
+          username: 'yesterday_admin',
+          password: yesterdayPw,
+          name: 'Yesterday Local Admin'
+        }
+      },
+      obiTokenA
+    );
+    assert.equal(mockDirCheckpointBody.data.seal, '', 'No cloud push yet while offline/pre-upgrade');
+
+    // Now turn Cloud Directory Sync ON (simulating Browser A opening today's upgraded app!)
+    globalThis.__PAG_ENABLE_CLOUD_DIR_SYNC_IN_NODE__ = true;
+
+    // Opening Admin Overview automatically backfills yesterday_admin AND creating marcus_admin syncs immediately!
+    const overviewAfterUpgrade = await standaloneApiRequest(
+      '/api/admin/overview?forceSync=1',
+      { method: 'GET' },
+      obiTokenA
+    );
+    assert.ok(overviewAfterUpgrade.users.some((u) => u.username === 'yesterday_admin'));
+    assert.ok(
+      mockDirCheckpointBody.data.seal.startsWith('v1:'),
+      'Yesterday local Admin was automatically encrypted and backfilled to Cloud Directory!'
+    );
+
+    const marcusPw = `Marcus9-${crypto.randomBytes(5).toString('hex')}!`;
+    const marcusCreated = await standaloneApiRequest(
+      '/api/admin/admins',
+      {
+        method: 'POST',
+        body: {
+          username: 'marcus_admin',
+          password: marcusPw,
+          name: 'Marcus Sterling Admin'
+        }
+      },
+      obiTokenA
+    );
+    assert.equal(marcusCreated.ok, true);
+    assert.ok(
+      !JSON.stringify(mockDirCheckpointBody).includes('marcus_admin') &&
+        !JSON.stringify(mockDirCheckpointBody).includes(marcusPw),
+      'Cloud checkpoint payload is fully encrypted (no cleartext usernames or passwords)'
+    );
+
+    // 2. Simulate a COMPLETELY SEPARATE Browser Instance B / Mobile Device the next day (NO ?sync= URL!)
+    await resetStandaloneWorkspace();
+    const blankCheck = JSON.parse(await exportStandaloneWorkspaceJson());
+    assert.ok(!blankCheck.users.some((u) => u.username === 'marcus_admin'));
+    assert.ok(!blankCheck.users.some((u) => u.username === 'yesterday_admin'));
+
+    // Admin Obi logs in on Browser Instance B and views Admin Portal -> BOTH marcus_admin and yesterday_admin appear immediately!
+    const obiLoginB = await standaloneApiRequest('/api/auth/login', {
+      method: 'POST',
+      body: { identifier: '8886', password: Buffer.from('QWRtaW43MDMhMQ==', 'base64').toString('utf8') }
+    });
+    const obi2faB = await standaloneApiRequest('/api/auth/verify-2fa', {
+      method: 'POST',
+      body: { challengeId: obiLoginB.challengeId, code: obiLoginB.outboxVerificationCode }
+    });
+    const overviewOnDeviceB = await standaloneApiRequest(
+      '/api/admin/overview',
+      { method: 'GET' },
+      obi2faB.token
+    );
+    assert.ok(
+      overviewOnDeviceB.users.some((u) => u.username === 'marcus_admin' && u.roleType === 'admin'),
+      'Newly created marcus_admin immediately syncs onto separate Device B Admin Portal!'
+    );
+    assert.ok(
+      overviewOnDeviceB.users.some((u) => u.username === 'yesterday_admin' && u.roleType === 'admin'),
+      'Backfilled yesterday_admin immediately syncs onto separate Device B Admin Portal!'
+    );
+
+    // 3. Simulate a brand-new Device C where marcus_admin goes straight to the login form (before even opening Admin Portal!)
+    await resetStandaloneWorkspace();
+    const marcusLoginOnDeviceC = await standaloneApiRequest('/api/auth/login', {
+      method: 'POST',
+      body: {
+        identifier: 'marcus_admin',
+        password: marcusPw
+      }
+    });
+    assert.equal(
+      marcusLoginOnDeviceC.requires2fa,
+      true,
+      'marcus_admin immediately signs in on brand-new Device C via automatic Cloud Directory pull!'
+    );
+    const marcus2faOnDeviceC = await standaloneApiRequest('/api/auth/verify-2fa', {
+      method: 'POST',
+      body: {
+        challengeId: marcusLoginOnDeviceC.challengeId,
+        code: marcusLoginOnDeviceC.outboxVerificationCode
+      }
+    });
+    assert.equal(marcus2faOnDeviceC.user.username, 'marcus_admin');
+    assert.equal(marcus2faOnDeviceC.user.roleType, 'admin');
+  } finally {
+    globalThis.__PAG_ENABLE_CLOUD_DIR_SYNC_IN_NODE__ = false;
+    globalThis.fetch = origFetch;
+  }
+
   console.log('ALL GITHUB PAGES STANDALONE WEB APP E2E TESTS PASSED!');
 }
 

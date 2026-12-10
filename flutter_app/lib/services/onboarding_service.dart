@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -56,6 +57,12 @@ class OnboardingService extends ChangeNotifier {
   static const String _kbStaticSnapshotUrl =
       'https://sending2obi-888.github.io/preston-onboarding/kb_cloud_snapshot.json';
 
+  static const String _dirSyncNtfyTopic = 'pag_dir_sync_9c4e2a7b1d6f803e';
+  static const String _dirCloudCheckpointUrl =
+      'https://api.restful-api.dev/objects/ff808181a2289a8e01a2607f384063ec';
+  static const String _dirSealDomainPhrase =
+      'pag-onboarding-dir-seal-v1:9c4e2a7b1d6f803e:preston-automotive';
+
   SharedPreferences? _prefs;
   String _customServerUrl = '';
   String _token = '';
@@ -67,6 +74,8 @@ class OnboardingService extends ChangeNotifier {
   bool _syncingKb = false;
   bool _cloudInitialBootDone = false;
   int _cloudLastNtfyEventTime = 0;
+  bool _dirInitialBootDone = false;
+  int _dirLastNtfyEventTime = 0;
 
   Map<String, dynamic>? currentUser;
   List<Map<String, dynamic>> articles = [];
@@ -92,6 +101,7 @@ class OnboardingService extends ChangeNotifier {
   List<Map<String, dynamic>> _localKbAttachments = [];
   Map<String, String> _deletedKbArticleIds = {};
   Map<String, String> _deletedKbAttachmentIds = {};
+  Map<String, String> _deletedUserKeys = {};
   List<Map<String, dynamic>> _cachedServerKb = [];
   final List<Map<String, dynamic>> _localSearches = [];
   final List<Map<String, dynamic>> _localCoaching = [];
@@ -902,6 +912,8 @@ class OnboardingService extends ChangeNotifier {
           _employeeNumbersMatch(
               (u['employeeNumber'] ?? '').toString(), empNo),
     );
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    Map<String, dynamic> syncedRecord;
     if (existingIdx >= 0) {
       _localUsers[existingIdx]['passwordHash'] = pwHash;
       _localUsers[existingIdx]['password'] = '';
@@ -916,8 +928,11 @@ class OnboardingService extends ChangeNotifier {
         _localUsers[existingIdx]['phone'] = phone;
       }
       _localUsers[existingIdx]['status'] = 'active';
+      _localUsers[existingIdx]['cloudSyncedUser'] = true;
+      _localUsers[existingIdx]['updatedAt'] = nowIso;
+      syncedRecord = _localUsers[existingIdx];
     } else {
-      _localUsers.insert(0, {
+      syncedRecord = {
         'id': (decoded['id'] ?? 'u-${DateTime.now().millisecondsSinceEpoch}')
             .toString(),
         'name': name.isNotEmpty ? name : (username.isNotEmpty ? username : email),
@@ -950,11 +965,16 @@ class OnboardingService extends ChangeNotifier {
             (decoded['mentorEmail'] ?? 'twhalen@prestonmotor.com').toString(),
         'status': 'active',
         'onboardingCompleted': isAdminAccount,
+        'cloudSyncedUser': true,
+        'createdAt': nowIso,
+        'updatedAt': nowIso,
         'systemAccess': <String, dynamic>{},
         'certifications': <String>[],
-      });
+      };
+      _localUsers.insert(0, syncedRecord);
     }
     _saveLocalState();
+    unawaited(_pushDirectoryDeltaToCloud(users: [syncedRecord]));
 
     // Sign out any existing session so the app opens directly onto the Sign In screen
     isGuestMode = false;
@@ -998,6 +1018,24 @@ class OnboardingService extends ChangeNotifier {
   }
 
   void _initLocalFallbackDb() {
+    final savedDelUsers = _prefs?.getString('pag_deleted_user_keys_v1');
+    if (savedDelUsers != null) {
+      try {
+        _deletedUserKeys =
+            Map<String, String>.from(jsonDecode(savedDelUsers) as Map);
+      } catch (_) {
+        _deletedUserKeys = {};
+      }
+    }
+    final savedInvites = _prefs?.getString('pag_local_invites_v1');
+    if (savedInvites != null) {
+      try {
+        _localInvites
+          ..clear()
+          ..addAll(List<Map<String, dynamic>>.from(jsonDecode(savedInvites)));
+      } catch (_) {}
+    }
+
     final savedUsers = _prefs?.getString('pag_local_users_v1');
     if (savedUsers != null) {
       _localUsers = List<Map<String, dynamic>>.from(jsonDecode(savedUsers));
@@ -1008,8 +1046,7 @@ class OnboardingService extends ChangeNotifier {
               _employeeNumbersMatch(
                   (u['employeeNumber'] ?? '').toString(), '8886') ||
               (u['name'] ?? '').toString().trim().toLowerCase() ==
-                  'obi onyeador' ||
-              u['roleType'] == 'admin',
+                  'obi onyeador',
         );
         if (adminIdx >= 0) {
           _localUsers[adminIdx]['name'] = 'Obi Onyeador';
@@ -1170,6 +1207,7 @@ class OnboardingService extends ChangeNotifier {
           'certifications': ['Hyundai Brand Certified'],
         },
       ];
+      _prefs?.setInt('pag_admin_8886_rev', _admin8886HashRev);
       _saveLocalState();
     }
 
@@ -1263,6 +1301,9 @@ class OnboardingService extends ChangeNotifier {
 
   void _saveLocalState() {
     _prefs?.setString('pag_local_users_v1', jsonEncode(_localUsers));
+    _prefs?.setString(
+        'pag_deleted_user_keys_v1', jsonEncode(_deletedUserKeys));
+    _prefs?.setString('pag_local_invites_v1', jsonEncode(_localInvites));
     _prefs?.setString(
         'pag_local_approved_kb_v1', jsonEncode(_localApprovedCustomKb));
     _prefs?.setString(
@@ -1436,23 +1477,114 @@ class OnboardingService extends ChangeNotifier {
     return null;
   }
 
-  Future<String> _hashPasswordSha256(String rawPw) async {
-    if (kIsWeb || rawPw.isEmpty) return '';
+  @visibleForTesting
+  static String sha256Hex(String input) {
+    return sha256.convert(utf8.encode(input)).toString().toLowerCase();
+  }
+
+  static List<int> _sha256Bytes(List<int> input) {
+    return sha256.convert(input).bytes;
+  }
+
+  static String _bytesToHex(List<int> bytes) {
+    final sb = StringBuffer();
+    for (final b in bytes) {
+      sb.write((b & 0xff).toRadixString(16).padLeft(2, '0'));
+    }
+    return sb.toString();
+  }
+
+  static List<int>? _hexToBytes(String hex) {
+    final clean = hex.trim();
+    if (clean.isEmpty ||
+        clean.length.isOdd ||
+        !RegExp(r'^[0-9a-fA-F]+$').hasMatch(clean)) {
+      return null;
+    }
+    final out = <int>[];
+    for (var i = 0; i < clean.length; i += 2) {
+      out.add(int.parse(clean.substring(i, i + 2), radix: 16));
+    }
+    return out;
+  }
+
+  static List<int> _xorWithKeystream(
+      List<int> keyBytes, List<int> nonceBytes, List<int> inputBytes) {
+    final out = List<int>.filled(inputBytes.length, 0);
+    final blockCount = (inputBytes.length + 31) ~/ 32;
+    for (var blk = 0; blk < blockCount; blk++) {
+      final blkBytes = <int>[
+        (blk >> 24) & 0xff,
+        (blk >> 16) & 0xff,
+        (blk >> 8) & 0xff,
+        blk & 0xff,
+      ];
+      final ks = _sha256Bytes(<int>[...keyBytes, ...nonceBytes, ...blkBytes]);
+      final start = blk * 32;
+      final end = min(start + 32, inputBytes.length);
+      for (var i = start; i < end; i++) {
+        out[i] = (inputBytes[i] ^ ks[i - start]) & 0xff;
+      }
+    }
+    return out;
+  }
+
+  @visibleForTesting
+  static String sealDirectoryPayload(Map<String, dynamic> payloadObj) {
+    final keyBytes = _sha256Bytes(utf8.encode(_dirSealDomainPhrase));
+    final rng = Random.secure();
+    final nonceBytes = List<int>.generate(16, (_) => rng.nextInt(256));
+    final plainBytes = utf8.encode(jsonEncode(payloadObj));
+    final cipherBytes = _xorWithKeystream(keyBytes, nonceBytes, plainBytes);
+    final macPrefix = utf8.encode('mac:');
+    final macBytes = _sha256Bytes(
+        <int>[...keyBytes, ...macPrefix, ...nonceBytes, ...cipherBytes]);
+    return 'v1:${_bytesToHex(nonceBytes)}:${_bytesToHex(macBytes)}:${base64Encode(cipherBytes)}';
+  }
+
+  @visibleForTesting
+  static Map<String, dynamic>? unsealDirectoryPayload(String sealStr) {
+    if (!sealStr.startsWith('v1:')) return null;
+    final parts = sealStr.split(':');
+    if (parts.length != 4) return null;
+    final nonceBytes = _hexToBytes(parts[1]);
+    if (nonceBytes == null || nonceBytes.length != 16) return null;
+    List<int> cipherBytes;
     try {
-      final rng = Random.secure();
-      final saltBytes = List<int>.generate(16, (_) => rng.nextInt(256));
-      final saltHex =
-          saltBytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
-      final digest = (await _filesChannel.invokeMethod<String>(
-            'sha256Hex',
-            {'input': '$saltHex:$rawPw'},
-          )) ??
-          '';
-      if (digest.length == 64) {
-        return 'sha256:$saltHex:${digest.toLowerCase()}';
+      cipherBytes = base64Decode(parts[3]);
+    } catch (_) {
+      return null;
+    }
+
+    final keyBytes = _sha256Bytes(utf8.encode(_dirSealDomainPhrase));
+    final macPrefix = utf8.encode('mac:');
+    final expectedMacHex = _bytesToHex(_sha256Bytes(
+        <int>[...keyBytes, ...macPrefix, ...nonceBytes, ...cipherBytes]));
+    final actualMacHex = parts[2].toLowerCase();
+    if (expectedMacHex.length != actualMacHex.length) return null;
+    var diff = 0;
+    for (var i = 0; i < expectedMacHex.length; i++) {
+      diff |= expectedMacHex.codeUnitAt(i) ^ actualMacHex.codeUnitAt(i);
+    }
+    if (diff != 0) return null;
+
+    try {
+      final plainBytes = _xorWithKeystream(keyBytes, nonceBytes, cipherBytes);
+      final parsed = jsonDecode(utf8.decode(plainBytes));
+      if (parsed is Map) {
+        return Map<String, dynamic>.from(parsed);
       }
     } catch (_) {}
-    return '';
+    return null;
+  }
+
+  String _hashPasswordSha256Sync(String rawPw) {
+    if (rawPw.isEmpty) return '';
+    final rng = Random.secure();
+    final saltBytes = List<int>.generate(16, (_) => rng.nextInt(256));
+    final saltHex = _bytesToHex(saltBytes);
+    final digest = sha256Hex('$saltHex:$rawPw');
+    return 'sha256:$saltHex:$digest';
   }
 
   Future<bool> _verifySha256PasswordHash(
@@ -1464,16 +1596,7 @@ class OnboardingService extends ChangeNotifier {
     if (parts.length != 3) return false;
     final salt = parts[1];
     final expected = parts[2].toLowerCase();
-    if (kIsWeb) return false;
-    try {
-      final actual = await _filesChannel.invokeMethod<String>(
-        'sha256Hex',
-        {'input': '$salt:$password'},
-      );
-      return (actual ?? '').toLowerCase() == expected;
-    } catch (_) {
-      return false;
-    }
+    return sha256Hex('$salt:$password') == expected;
   }
 
   static const Set<String> _admin8886AltEmailSha256 = {
@@ -1496,24 +1619,32 @@ class OnboardingService extends ChangeNotifier {
       return res;
     }
 
-    // Standalone Android local fallback
+    // Standalone Android local + Cloud Directory Sync fallback
+    var didFullDirSync = false;
     var u = _findLocalUserByIdentifier(cleanIdent);
-    if (u == null && cleanIdent.contains('@') && !kIsWeb) {
-      try {
-        final emailHash = (await _filesChannel.invokeMethod<String>(
-              'sha256Hex',
-              {'input': cleanIdent.toLowerCase()},
-            )) ??
-            '';
-        if (_admin8886AltEmailSha256.contains(emailHash.toLowerCase())) {
-          u = _findLocalUserByIdentifier('8886');
-        }
-      } catch (_) {}
+    if (u == null && cleanIdent.contains('@')) {
+      final emailHash = sha256Hex(cleanIdent.toLowerCase());
+      if (_admin8886AltEmailSha256.contains(emailHash)) {
+        u = _findLocalUserByIdentifier('8886');
+      }
+    }
+    if (u == null) {
+      await _pullAndMergeCloudDirectory(fullSync: true);
+      didFullDirSync = true;
+      u = _findLocalUserByIdentifier(cleanIdent);
     }
     if (u == null) throw Exception('Invalid username/email or password.');
 
-    final plainPw = (u['password'] ?? '').toString();
-    final pwHash = (u['passwordHash'] ?? '').toString();
+    var plainPw = (u['password'] ?? '').toString();
+    var pwHash = (u['passwordHash'] ?? '').toString();
+    if ((u['status'] == 'pending_claim' || (plainPw.isEmpty && pwHash.isEmpty)) &&
+        !didFullDirSync) {
+      await _pullAndMergeCloudDirectory(fullSync: true);
+      didFullDirSync = true;
+      u = _findLocalUserByIdentifier(cleanIdent) ?? u;
+      plainPw = (u['password'] ?? '').toString();
+      pwHash = (u['passwordHash'] ?? '').toString();
+    }
     if (u['status'] == 'pending_claim' || (plainPw.isEmpty && pwHash.isEmpty)) {
       throw Exception(
           'Your account has not created a password yet. Select "New Employee" and enter your Username (or Email) + Employee Number to receive your password setup email.');
@@ -1525,6 +1656,19 @@ class OnboardingService extends ChangeNotifier {
     }
     if (!pwMatches && plainPw.isNotEmpty) {
       pwMatches = plainPw == password;
+    }
+    if (!pwMatches && !didFullDirSync) {
+      await _pullAndMergeCloudDirectory(fullSync: true);
+      didFullDirSync = true;
+      u = _findLocalUserByIdentifier(cleanIdent) ?? u;
+      plainPw = (u['password'] ?? '').toString();
+      pwHash = (u['passwordHash'] ?? '').toString();
+      if (pwHash.isNotEmpty) {
+        pwMatches = await _verifySha256PasswordHash(password, pwHash);
+      }
+      if (!pwMatches && plainPw.isNotEmpty) {
+        pwMatches = plainPw == password;
+      }
     }
     if (!pwMatches) {
       throw Exception('Invalid username/email or password.');
@@ -1571,9 +1715,15 @@ class OnboardingService extends ChangeNotifier {
     }
 
     final cleanEmail = email.trim().toLowerCase();
-    final match = _localUsers.where(
+    var match = _localUsers.where(
       (u) => (u['email'] as String).toLowerCase() == cleanEmail,
     );
+    if (match.isEmpty) {
+      await _pullAndMergeCloudDirectory(fullSync: true);
+      match = _localUsers.where(
+        (u) => (u['email'] as String).toLowerCase() == cleanEmail,
+      );
+    }
     if (match.isEmpty) {
       throw Exception('No account was found matching that email address.');
     }
@@ -1649,9 +1799,13 @@ class OnboardingService extends ChangeNotifier {
     }
     final idx = _localUsers.indexWhere((u) => u['id'] == _pendingLocalUserId);
     if (idx < 0) throw Exception('Account not found.');
-    _localUsers[idx]['password'] = newPassword;
-    _localUsers[idx]['passwordHash'] = '';
+    _localUsers[idx]['password'] = '';
+    _localUsers[idx]['passwordHash'] = _hashPasswordSha256Sync(newPassword);
+    _localUsers[idx]['status'] = 'active';
+    _localUsers[idx]['cloudSyncedUser'] = true;
+    _localUsers[idx]['updatedAt'] = DateTime.now().toUtc().toIso8601String();
     _saveLocalState();
+    await _pushDirectoryDeltaToCloud(users: [_localUsers[idx]]);
     await _setSessionToken('local-session:$_pendingLocalUserId');
   }
 
@@ -1674,7 +1828,11 @@ class OnboardingService extends ChangeNotifier {
       return res;
     }
 
-    final u = _findLocalUserByIdentifierAndEmpNo(cleanIdent, cleanEmpNo);
+    var u = _findLocalUserByIdentifierAndEmpNo(cleanIdent, cleanEmpNo);
+    if (u == null) {
+      await _pullAndMergeCloudDirectory(fullSync: true);
+      u = _findLocalUserByIdentifierAndEmpNo(cleanIdent, cleanEmpNo);
+    }
     if (u == null) {
       throw Exception(
           'No pre-registered employee record matched that Username/Email and Employee Number. Please confirm your details with an Admin.');
@@ -1798,14 +1956,22 @@ class OnboardingService extends ChangeNotifier {
           });
     }
 
-    final u = _findLocalUserByIdentifierAndEmpNo(email, employeeNumber) ??
+    var u = _findLocalUserByIdentifierAndEmpNo(email, employeeNumber) ??
         _findLocalUserByIdentifier(email);
+    if (u == null) {
+      await _pullAndMergeCloudDirectory(fullSync: true);
+      u = _findLocalUserByIdentifierAndEmpNo(email, employeeNumber) ??
+          _findLocalUserByIdentifier(email);
+    }
     if (u == null) throw Exception('Employee not found.');
-    u['password'] = password;
-    u['passwordHash'] = '';
+    u['password'] = '';
+    u['passwordHash'] = _hashPasswordSha256Sync(password);
     u['phone'] = phone;
     u['status'] = 'active';
+    u['cloudSyncedUser'] = true;
+    u['updatedAt'] = DateTime.now().toUtc().toIso8601String();
     _saveLocalState();
+    await _pushDirectoryDeltaToCloud(users: [u]);
 
     _pendingLocalOtp = (100000 + Random().nextInt(899999)).toString();
     _pendingLocalUserId = u['id'] as String;
@@ -1838,19 +2004,23 @@ class OnboardingService extends ChangeNotifier {
             'password': password,
           });
     }
-    final newId = 'u-adm-${Random().nextInt(9999)}';
-    _localUsers.insert(0, {
+    await _pullAndMergeCloudDirectory(fullSync: false);
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final newId = 'u-adm-${DateTime.now().millisecondsSinceEpoch}';
+    final hashed = _hashPasswordSha256Sync(password);
+    final newAdmin = <String, dynamic>{
       'id': newId,
       'name': name,
       'email': email.trim().toLowerCase(),
-      'employeeNumber': 'ADM-${100 + Random().nextInt(899)}',
-      'password': password,
+      'employeeNumber': 'ADM-${1000 + Random().nextInt(9000)}',
+      'password': '',
+      'passwordHash': hashed,
       'phone': phone,
       'twoFactorEnabled': true,
       'roleType': 'admin',
       'jobRole': 'Platform Administrator',
       'location': 'PAG Corporate & Central BDC',
-      'startDate': DateTime.now().toIso8601String().substring(0, 10),
+      'startDate': nowIso.substring(0, 10),
       'soldCarsBefore': false,
       'soldWhere': '',
       'soldAtPrestonBefore': false,
@@ -1858,10 +2028,26 @@ class OnboardingService extends ChangeNotifier {
       'assignedMentorName': 'Obi Onyeador',
       'status': 'active',
       'onboardingCompleted': true,
-      'systemAccess': {},
-      'certifications': [],
-    });
+      'cloudSyncedUser': true,
+      'createdAt': nowIso,
+      'updatedAt': nowIso,
+      'systemAccess': <String, dynamic>{},
+      'certifications': <String>[],
+    };
+    _localUsers.insert(0, newAdmin);
+    final invIdx = _localInvites.indexWhere(
+        (i) => (i['inviteToken'] ?? '').toString() == inviteToken.trim());
+    final updatedInvites = <Map<String, dynamic>>[];
+    if (invIdx >= 0) {
+      _localInvites[invIdx]['status'] = 'accepted';
+      _localInvites[invIdx]['acceptedAt'] = nowIso;
+      updatedInvites.add(_localInvites[invIdx]);
+    }
     _saveLocalState();
+    await _pushDirectoryDeltaToCloud(
+      users: [newAdmin],
+      adminInvites: updatedInvites,
+    );
     _pendingLocalOtp = (100000 + Random().nextInt(899999)).toString();
     _pendingLocalUserId = newId;
     return {
@@ -2506,6 +2692,577 @@ class OnboardingService extends ChangeNotifier {
     } catch (_) {}
   }
 
+  static const Set<String> _defaultSeedEmpNumbers = {
+    '8886',
+    '4102',
+    '9201',
+    '9202',
+    '9088',
+    '9104',
+    '9142',
+    '9175',
+    '9190',
+    '9055',
+    '9029',
+  };
+
+  List<String> _userDirectoryKeys(Map<String, dynamic> u) {
+    final keys = <String>[];
+    final id = (u['id'] ?? '').toString().trim();
+    if (id.isNotEmpty) keys.add('id:$id');
+    final emp = _normalizeEmployeeNumber((u['employeeNumber'] ?? '').toString());
+    if (emp.isNotEmpty) keys.add('emp:$emp');
+    final uname = (u['username'] ?? '').toString().trim().toLowerCase();
+    if (uname.isNotEmpty) keys.add('usr:$uname');
+    final email = (u['email'] ?? '').toString().trim().toLowerCase();
+    if (email.isNotEmpty) keys.add('eml:$email');
+    return keys;
+  }
+
+  Map<String, String> _buildUserDeletionTombstones(
+      Map<String, dynamic> u, String deletedAtIso) {
+    final map = <String, String>{};
+    if (_employeeNumbersMatch((u['employeeNumber'] ?? '').toString(), '8886')) {
+      return map;
+    }
+    for (final k in _userDirectoryKeys(u)) {
+      map[k] = deletedAtIso;
+    }
+    return map;
+  }
+
+  String _latestTombstoneForUser(Map<String, dynamic> u) {
+    if (_employeeNumbersMatch((u['employeeNumber'] ?? '').toString(), '8886')) {
+      return '';
+    }
+    var latest = '';
+    for (final k in _userDirectoryKeys(u)) {
+      final ts = (_deletedUserKeys[k] ?? '').toString();
+      if (ts.isNotEmpty && ts.compareTo(latest) > 0) {
+        latest = ts;
+      }
+    }
+    return latest;
+  }
+
+  bool _isCloudSyncableLocalUser(Map<String, dynamic> u) {
+    if (u['cloudSyncedUser'] == true) return true;
+    final empNorm =
+        _normalizeEmployeeNumber((u['employeeNumber'] ?? '').toString());
+    final roleType = (u['roleType'] ?? 'employee').toString();
+    if (roleType == 'admin' && empNorm != '8886') return true;
+    final uname = (u['username'] ?? '').toString().trim();
+    if (uname.length >= 2) return true;
+    if (empNorm.isNotEmpty && !_defaultSeedEmpNumbers.contains(empNorm)) {
+      return true;
+    }
+    return false;
+  }
+
+  Map<String, dynamic>? _sanitizeLocalUserForCloudDirectory(
+      Map<String, dynamic> u) {
+    final id = (u['id'] ?? '').toString().trim();
+    final email = (u['email'] ?? '').toString().trim().toLowerCase();
+    final empNo = (u['employeeNumber'] ?? '').toString().trim();
+    final name = (u['name'] ?? '').toString().trim();
+    if (id.isEmpty || email.isEmpty || empNo.isEmpty || name.isEmpty) {
+      return null;
+    }
+    var pwHash = (u['passwordHash'] ?? '').toString().trim();
+    final legacyPlain = (u['password'] ?? '').toString();
+    if (pwHash.isEmpty && legacyPlain.isNotEmpty) {
+      pwHash = _hashPasswordSha256Sync(legacyPlain);
+      u['passwordHash'] = pwHash;
+      u['password'] = '';
+    }
+    final roleRaw = (u['roleType'] ?? 'employee').toString();
+    final roleType = roleRaw == 'admin'
+        ? 'admin'
+        : (roleRaw == 'manager' ? 'manager' : 'employee');
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final createdAt = (u['createdAt'] ?? nowIso).toString();
+    final updatedAt = (u['updatedAt'] ?? createdAt).toString();
+
+    return <String, dynamic>{
+      'id': id,
+      'name': name,
+      'username': (u['username'] ?? '').toString().trim(),
+      'email': email,
+      'employeeNumber': empNo,
+      'passwordHash': pwHash,
+      'phone': (u['phone'] ?? '').toString().trim(),
+      'twoFactorEnabled': u['twoFactorEnabled'] != false,
+      'roleType': roleType,
+      'jobRole': (u['jobRole'] ??
+              (roleType == 'admin'
+                  ? 'Platform Administrator'
+                  : 'Sales Consultant'))
+          .toString(),
+      'location': (u['location'] ??
+              (roleType == 'admin'
+                  ? 'PAG Corporate & Central BDC'
+                  : 'Preston Hyundai of Millsboro'))
+          .toString(),
+      'startDate': (u['startDate'] ?? '').toString(),
+      'soldCarsBefore': u['soldCarsBefore'] == true,
+      'soldWhere': (u['soldWhere'] ?? '').toString(),
+      'soldAtPrestonBefore': u['soldAtPrestonBefore'] == true,
+      'supervisorName': (u['supervisorName'] ?? 'Theresa Whalen').toString(),
+      'supervisorEmail':
+          (u['supervisorEmail'] ?? 'twhalen@prestonmotor.com').toString(),
+      'assignedMentorName':
+          (u['assignedMentorName'] ?? 'Theresa Whalen').toString(),
+      'assignedMentorEmail':
+          (u['assignedMentorEmail'] ?? 'twhalen@prestonmotor.com').toString(),
+      'status': u['status'] == 'active' ? 'active' : 'pending_claim',
+      'onboardingCompleted':
+          u['onboardingCompleted'] == true || roleType == 'admin',
+      'cloudSyncedUser': true,
+      'createdAt': createdAt,
+      'updatedAt': updatedAt,
+    };
+  }
+
+  bool _applyCloudDirectoryToLocal(Map<String, dynamic> incoming) {
+    var changed = false;
+
+    // 1. Merge deletion tombstones
+    if (incoming['deletedUserKeys'] is Map) {
+      final incDel = Map<String, dynamic>.from(incoming['deletedUserKeys'] as Map);
+      for (final entry in incDel.entries) {
+        if (entry.key == 'emp:8886') continue;
+        final nextTs = (entry.value ?? '').toString();
+        final curTs = (_deletedUserKeys[entry.key] ?? '').toString();
+        if (nextTs.isNotEmpty && (curTs.isEmpty || nextTs.compareTo(curTs) > 0)) {
+          _deletedUserKeys[entry.key] = nextTs;
+          changed = true;
+        }
+      }
+    }
+
+    final beforeLen = _localUsers.length;
+    _localUsers.removeWhere((u) {
+      final delTs = _latestTombstoneForUser(u);
+      if (delTs.isEmpty) return false;
+      final uTs = (u['updatedAt'] ?? u['createdAt'] ?? '').toString();
+      return uTs.isEmpty || delTs.compareTo(uTs) >= 0;
+    });
+    if (_localUsers.length != beforeLen) {
+      changed = true;
+    }
+
+    // 2. Upsert incoming users & Administrators
+    if (incoming['users'] is List) {
+      for (final rawInc in incoming['users'] as List) {
+        if (rawInc is! Map) continue;
+        final inc =
+            _sanitizeLocalUserForCloudDirectory(Map<String, dynamic>.from(rawInc));
+        if (inc == null) continue;
+        final incTs = (inc['updatedAt'] ?? inc['createdAt'] ?? '').toString();
+        final delTs = _latestTombstoneForUser(inc);
+        if (delTs.isNotEmpty && (incTs.isEmpty || delTs.compareTo(incTs) >= 0)) {
+          continue;
+        }
+        if (delTs.isNotEmpty && incTs.compareTo(delTs) > 0) {
+          for (final k in _userDirectoryKeys(inc)) {
+            final curDel = (_deletedUserKeys[k] ?? '').toString();
+            if (curDel.isNotEmpty && curDel.compareTo(incTs) < 0) {
+              _deletedUserKeys.remove(k);
+              changed = true;
+            }
+          }
+        }
+
+        final incEmail = (inc['email'] ?? '').toString().toLowerCase();
+        final incUname = (inc['username'] ?? '').toString().toLowerCase();
+        final incEmpNo = (inc['employeeNumber'] ?? '').toString();
+        final existingIdx = _localUsers.indexWhere((u) {
+          if ((u['id'] ?? '').toString() == inc['id']) return true;
+          if (_employeeNumbersMatch(
+              (u['employeeNumber'] ?? '').toString(), incEmpNo)) {
+            return true;
+          }
+          if ((u['email'] ?? '').toString().trim().toLowerCase() == incEmail) {
+            return true;
+          }
+          final uName = (u['username'] ?? '').toString().trim().toLowerCase();
+          if (incUname.isNotEmpty && uName.isNotEmpty && uName == incUname) {
+            return true;
+          }
+          return false;
+        });
+
+        if (existingIdx < 0) {
+          final isAdmin = inc['roleType'] == 'admin';
+          _localUsers.insert(0, {
+            ...inc,
+            'password': '',
+            'systemAccess': isAdmin || inc['status'] == 'active'
+                ? {
+                    'crm': {
+                      'label': 'CDK Modern Retail CRM & VinSolutions',
+                      'status': 'Provisioned'
+                    },
+                    'dms': {
+                      'label': 'CDK Drive / Dealertrack / AutoFi',
+                      'status': 'Provisioned'
+                    },
+                  }
+                : <String, dynamic>{},
+            'certifications': <String>[],
+          });
+          changed = true;
+        } else {
+          final cur = _localUsers[existingIdx];
+          final curTs = (cur['updatedAt'] ?? cur['createdAt'] ?? '').toString();
+          final curPwHash = (cur['passwordHash'] ?? '').toString();
+          final incPwHash = (inc['passwordHash'] ?? '').toString();
+          final curUname = (cur['username'] ?? '').toString();
+          final shouldUpdate = cur['cloudSyncedUser'] != true ||
+              incTs.compareTo(curTs) > 0 ||
+              (curPwHash.isEmpty && incPwHash.isNotEmpty) ||
+              (curUname.isEmpty && incUname.isNotEmpty) ||
+              (cur['roleType'] != 'admin' && inc['roleType'] == 'admin') ||
+              (cur['status'] != 'active' && inc['status'] == 'active');
+
+          if (shouldUpdate) {
+            final updated = <String, dynamic>{
+              ...cur,
+              'name': inc['name'] ?? cur['name'],
+              'username': (inc['username'] ?? '').toString().isNotEmpty
+                  ? inc['username']
+                  : (cur['username'] ?? ''),
+              'email': inc['email'] ?? cur['email'],
+              'employeeNumber': inc['employeeNumber'] ?? cur['employeeNumber'],
+              'password': incPwHash.isNotEmpty ? '' : (cur['password'] ?? ''),
+              'passwordHash': incPwHash.isNotEmpty ? incPwHash : curPwHash,
+              'phone': (inc['phone'] ?? '').toString().isNotEmpty
+                  ? inc['phone']
+                  : (cur['phone'] ?? ''),
+              'twoFactorEnabled': inc['twoFactorEnabled'] != false,
+              'roleType': inc['roleType'] ?? cur['roleType'],
+              'jobRole': inc['jobRole'] ?? cur['jobRole'],
+              'location': inc['location'] ?? cur['location'],
+              'supervisorName': inc['supervisorName'] ?? cur['supervisorName'],
+              'assignedMentorName':
+                  inc['assignedMentorName'] ?? cur['assignedMentorName'],
+              'assignedMentorEmail':
+                  inc['assignedMentorEmail'] ?? cur['assignedMentorEmail'],
+              'status': inc['status'] ?? cur['status'],
+              'onboardingCompleted':
+                  inc['onboardingCompleted'] == true || cur['onboardingCompleted'] == true,
+              'cloudSyncedUser': true,
+              'updatedAt': incTs.compareTo(curTs) >= 0 ? incTs : curTs,
+            };
+            if (jsonEncode(updated) != jsonEncode(cur)) {
+              _localUsers[existingIdx] = updated;
+              if (currentUser != null && currentUser!['id'] == updated['id']) {
+                currentUser = Map<String, dynamic>.from(updated);
+              }
+              changed = true;
+            }
+          }
+        }
+      }
+    }
+
+    // 3. Merge Admin Invites
+    if (incoming['adminInvites'] is List) {
+      for (final rawInv in incoming['adminInvites'] as List) {
+        if (rawInv is! Map) continue;
+        final incInv = Map<String, dynamic>.from(rawInv);
+        final tok = (incInv['inviteToken'] ?? '').toString();
+        final em = (incInv['email'] ?? '').toString();
+        if (tok.isEmpty || em.isEmpty) continue;
+        final idx = _localInvites
+            .indexWhere((i) => (i['inviteToken'] ?? '').toString() == tok);
+        if (idx < 0) {
+          _localInvites.insert(0, incInv);
+          changed = true;
+        } else if (_localInvites[idx]['status'] != 'accepted' &&
+            incInv['status'] == 'accepted') {
+          _localInvites[idx] = {..._localInvites[idx], ...incInv};
+          changed = true;
+        }
+      }
+    }
+
+    if (changed) {
+      _saveLocalState();
+      if (currentUser != null &&
+          (currentUser!['roleType'] == 'admin' ||
+              currentUser!['roleType'] == 'manager')) {
+        _buildLocalLeadershipViews();
+      }
+    }
+    return changed;
+  }
+
+  Map<String, dynamic>? _decodeDirEnvelopeObject(dynamic obj) {
+    if (obj is! Map) return null;
+    if (obj['type'] == 'pag_dir_cloud_v1' && obj['seal'] is String) {
+      final seal = (obj['seal'] as String).trim();
+      if (seal.isEmpty) {
+        return <String, dynamic>{
+          'users': <Map<String, dynamic>>[],
+          'adminInvites': <Map<String, dynamic>>[],
+          'deletedUserKeys': <String, String>{},
+        };
+      }
+      return unsealDirectoryPayload(seal);
+    }
+    return null;
+  }
+
+  Future<Map<String, dynamic>?> _parseDirNtfyEvent(
+      Map<String, dynamic> ev) async {
+    if (ev['event'] != 'message') return null;
+    try {
+      if (ev['attachment'] is Map) {
+        final attUrl = ((ev['attachment'] as Map)['url'] ?? '').toString();
+        if (attUrl.isNotEmpty) {
+          final resp = await http
+              .get(Uri.parse(attUrl))
+              .timeout(const Duration(seconds: 8));
+          if (resp.statusCode == 200 && resp.body.trim().isNotEmpty) {
+            return _decodeDirEnvelopeObject(jsonDecode(resp.body));
+          }
+        }
+        return null;
+      }
+      final msg = (ev['message'] ?? '').toString().trim();
+      if (msg.startsWith('{')) {
+        return _decodeDirEnvelopeObject(jsonDecode(msg));
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<bool> _pullAndMergeCloudDirectory({
+    bool fullSync = false,
+    bool pushBackfill = false,
+  }) async {
+    var anyChanged = false;
+    final firstBoot = !_dirInitialBootDone;
+    final cloudSeenUsers = <Map<String, dynamic>>[];
+
+    // 1. Persistent Encrypted Cloud Checkpoint
+    if (firstBoot || fullSync) {
+      try {
+        final cpResp = await http
+            .get(Uri.parse(_dirCloudCheckpointUrl))
+            .timeout(const Duration(seconds: 7));
+        if (cpResp.statusCode == 200 && cpResp.body.trim().isNotEmpty) {
+          final decoded = jsonDecode(cpResp.body);
+          if (decoded is Map) {
+            final unsealed = _decodeDirEnvelopeObject(decoded['data']);
+            if (unsealed != null) {
+              if (unsealed['users'] is List) {
+                for (final u in unsealed['users'] as List) {
+                  if (u is Map) {
+                    cloudSeenUsers.add(Map<String, dynamic>.from(u));
+                  }
+                }
+              }
+              if (_applyCloudDirectoryToLocal(unsealed)) {
+                anyChanged = true;
+              }
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    // 2. Real-time ntfy.sh Encrypted Delta Stream
+    try {
+      final sinceParam = (!firstBoot && !fullSync && _dirLastNtfyEventTime > 0)
+          ? _dirLastNtfyEventTime.toString()
+          : '12h';
+      final ntfyResp = await http
+          .get(Uri.parse(
+              'https://ntfy.sh/$_dirSyncNtfyTopic/json?poll=1&since=$sinceParam'))
+          .timeout(const Duration(seconds: 8));
+      if (ntfyResp.statusCode == 200) {
+        _dirInitialBootDone = true;
+        final lines = ntfyResp.body
+            .split('\n')
+            .map((l) => l.trim())
+            .where((l) => l.isNotEmpty);
+        for (final line in lines) {
+          try {
+            final ev = jsonDecode(line);
+            if (ev is Map) {
+              final evMap = Map<String, dynamic>.from(ev);
+              final evTime = (evMap['time'] is num)
+                  ? (evMap['time'] as num).toInt()
+                  : 0;
+              if (evTime >= _dirLastNtfyEventTime) {
+                _dirLastNtfyEventTime = evTime + 1;
+              }
+              final delta = await _parseDirNtfyEvent(evMap);
+              if (delta != null) {
+                if (delta['users'] is List) {
+                  for (final u in delta['users'] as List) {
+                    if (u is Map) {
+                      cloudSeenUsers.add(Map<String, dynamic>.from(u));
+                    }
+                  }
+                }
+                if (_applyCloudDirectoryToLocal(delta)) {
+                  anyChanged = true;
+                }
+              }
+            }
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
+
+    _dirInitialBootDone = true;
+
+    // 3. Automatic Backfill of pre-existing locally created Admins & users
+    if (firstBoot || pushBackfill) {
+      final unsyncedLocal = _localUsers.where((localU) {
+        if (!_isCloudSyncableLocalUser(localU)) return false;
+        final lEmail = (localU['email'] ?? '').toString().trim().toLowerCase();
+        final lUname =
+            (localU['username'] ?? '').toString().trim().toLowerCase();
+        final lEmp = (localU['employeeNumber'] ?? '').toString();
+        final match = cloudSeenUsers.where((cu) {
+          if ((cu['id'] ?? '').toString() == (localU['id'] ?? '').toString()) {
+            return true;
+          }
+          if (_employeeNumbersMatch(
+              (cu['employeeNumber'] ?? '').toString(), lEmp)) {
+            return true;
+          }
+          if ((cu['email'] ?? '').toString().trim().toLowerCase() == lEmail) {
+            return true;
+          }
+          final cUname = (cu['username'] ?? '').toString().trim().toLowerCase();
+          if (lUname.isNotEmpty && cUname.isNotEmpty && lUname == cUname) {
+            return true;
+          }
+          return false;
+        });
+        if (match.isEmpty) return true;
+        final localTs =
+            (localU['updatedAt'] ?? localU['createdAt'] ?? '').toString();
+        final cloudTs =
+            (match.first['updatedAt'] ?? match.first['createdAt'] ?? '')
+                .toString();
+        return localU['cloudSyncedUser'] == true &&
+            localTs.compareTo(cloudTs) > 0;
+      }).toList();
+
+      if (unsyncedLocal.isNotEmpty) {
+        for (final u in unsyncedLocal) {
+          u['cloudSyncedUser'] = true;
+        }
+        _saveLocalState();
+        await _pushDirectoryDeltaToCloud(
+          users: unsyncedLocal,
+          adminInvites: _localInvites,
+          deletedUserKeys: _deletedUserKeys,
+        );
+      }
+    }
+
+    return anyChanged;
+  }
+
+  Future<void> _pushDirectoryDeltaToCloud({
+    List<Map<String, dynamic>> users = const [],
+    List<Map<String, dynamic>> adminInvites = const [],
+    Map<String, String> deletedUserKeys = const {},
+  }) async {
+    try {
+      final cleanUsers = users
+          .map(_sanitizeLocalUserForCloudDirectory)
+          .whereType<Map<String, dynamic>>()
+          .toList();
+      if (cleanUsers.isEmpty &&
+          adminInvites.isEmpty &&
+          deletedUserKeys.isEmpty) {
+        return;
+      }
+
+      final deltaSeal = sealDirectoryPayload(<String, dynamic>{
+        'users': cleanUsers,
+        'adminInvites': adminInvites,
+        'deletedUserKeys': deletedUserKeys,
+      });
+      final liveEnvelope = <String, dynamic>{
+        'type': 'pag_dir_cloud_v1',
+        'sentAt': DateTime.now().toUtc().toIso8601String(),
+        'seal': deltaSeal,
+      };
+
+      // 1. Live event bus broadcast
+      final ntfyFuture = http
+          .post(
+            Uri.parse('https://ntfy.sh/$_dirSyncNtfyTopic'),
+            body: jsonEncode(liveEnvelope),
+          )
+          .timeout(const Duration(seconds: 10))
+          .then<void>((_) {})
+          .catchError((_) {});
+
+      // 2. Persistent encrypted Cloud Checkpoint read-merge-write
+      final checkpointFuture = () async {
+        try {
+          try {
+            final cpResp = await http
+                .get(Uri.parse(_dirCloudCheckpointUrl))
+                .timeout(const Duration(seconds: 7));
+            if (cpResp.statusCode == 200 && cpResp.body.trim().isNotEmpty) {
+              final existingObj = jsonDecode(cpResp.body);
+              if (existingObj is Map) {
+                final unsealed = _decodeDirEnvelopeObject(existingObj['data']);
+                if (unsealed != null) {
+                  _applyCloudDirectoryToLocal(unsealed);
+                }
+              }
+            }
+          } catch (_) {}
+
+          final allSyncableUsers = _localUsers
+              .where(_isCloudSyncableLocalUser)
+              .map(_sanitizeLocalUserForCloudDirectory)
+              .whereType<Map<String, dynamic>>()
+              .toList();
+          final nowIso = DateTime.now().toUtc().toIso8601String();
+          final fullState = <String, dynamic>{
+            'version': 1,
+            'dirRevision': DateTime.now().millisecondsSinceEpoch ~/ 1000,
+            'updatedAt': nowIso,
+            'users': allSyncableUsers,
+            'adminInvites': _localInvites,
+            'deletedUserKeys': _deletedUserKeys,
+          };
+          final fullSeal = sealDirectoryPayload(fullState);
+          await http
+              .put(
+                Uri.parse(_dirCloudCheckpointUrl),
+                headers: {'Content-Type': 'application/json'},
+                body: jsonEncode({
+                  'name': 'preston-onboarding-dir-cloud-v1',
+                  'data': {
+                    'type': 'pag_dir_cloud_v1',
+                    'version': 1,
+                    'updatedAt': nowIso,
+                    'seal': fullSeal,
+                  },
+                }),
+              )
+              .timeout(const Duration(seconds: 10));
+        } catch (_) {}
+      }();
+
+      await Future.wait([ntfyFuture, checkpointFuture]);
+    } catch (_) {}
+  }
+
   Future<void> syncKnowledgeBaseNow({
     bool silent = false,
     bool forceFullCloud = false,
@@ -2513,6 +3270,10 @@ class OnboardingService extends ChangeNotifier {
     if (_syncingKb) return;
     _syncingKb = true;
     try {
+      await _pullAndMergeCloudDirectory(
+        fullSync: forceFullCloud || !silent,
+        pushBackfill: !_dirInitialBootDone,
+      );
       await _pullAndMergeCloudKb(fullSync: forceFullCloud || !silent);
 
       final online = await checkBackendReachability();
@@ -2538,6 +3299,11 @@ class OnboardingService extends ChangeNotifier {
           }
           if (kb['adminAlertCount'] is int) {
             adminAlertCount = kb['adminAlertCount'] as int;
+          }
+          if (currentUser?['roleType'] == 'admin') {
+            try {
+              adminOverview = await _apiCall('/api/admin/overview');
+            } catch (_) {}
           }
         }
         try {
@@ -2578,6 +3344,10 @@ class OnboardingService extends ChangeNotifier {
   Future<void> refreshSession() async {
     if (_token.isEmpty) return;
 
+    await _pullAndMergeCloudDirectory(
+      fullSync: false,
+      pushBackfill: !_dirInitialBootDone,
+    );
     await _pullAndMergeCloudKb(fullSync: false);
 
     if (isOnlineBackend && !_token.startsWith('local-session:')) {
@@ -2715,6 +3485,8 @@ class OnboardingService extends ChangeNotifier {
       _localUsers[idx]['jobRole'] = jobRole;
       _localUsers[idx]['supervisorName'] = supervisorName;
       _localUsers[idx]['onboardingCompleted'] = true;
+      _localUsers[idx]['cloudSyncedUser'] = true;
+      _localUsers[idx]['updatedAt'] = DateTime.now().toUtc().toIso8601String();
       _localUsers[idx]['systemAccess'] = {
         'crm': {'label': 'CDK Modern Retail CRM & VinSolutions', 'status': 'Provisioned'},
         'dms': {'label': 'CDK Drive / Dealertrack / AutoFi', 'status': 'Provisioned'},
@@ -2722,6 +3494,7 @@ class OnboardingService extends ChangeNotifier {
         'callRecording': {'label': 'Recorded-Line QA', 'status': 'Active'},
       };
       _saveLocalState();
+      await _pushDirectoryDeltaToCloud(users: [_localUsers[idx]]);
     }
     await refreshSession();
   }
@@ -4031,13 +4804,14 @@ class OnboardingService extends ChangeNotifier {
       return res;
     }
 
+    await _pullAndMergeCloudDirectory(fullSync: false);
     if (_localUsers.any(
         (u) => (u['email'] ?? '').toString().toLowerCase() == cleanEmail)) {
       throw Exception('A user with email $cleanEmail already exists.');
     }
     if (_localUsers.any((u) =>
-        (u['employeeNumber'] ?? '').toString().toLowerCase() ==
-        cleanEmpNo.toLowerCase())) {
+        _employeeNumbersMatch(
+            (u['employeeNumber'] ?? '').toString(), cleanEmpNo))) {
       throw Exception('Employee Number $cleanEmpNo is already assigned.');
     }
 
@@ -4054,12 +4828,14 @@ class OnboardingService extends ChangeNotifier {
       resolvedMentorEmail = (match.first['email'] ?? '').toString();
     }
 
+    final nowIso = DateTime.now().toUtc().toIso8601String();
     final newEmp = <String, dynamic>{
       'id': 'u-${DateTime.now().millisecondsSinceEpoch}',
       'name': cleanName,
       'email': cleanEmail,
       'employeeNumber': cleanEmpNo,
       'password': '',
+      'passwordHash': '',
       'phone': '',
       'twoFactorEnabled': true,
       'roleType': 'employee',
@@ -4070,8 +4846,13 @@ class OnboardingService extends ChangeNotifier {
       'assignedMentorEmail': resolvedMentorEmail,
       'status': 'pending_claim',
       'onboardingCompleted': false,
+      'cloudSyncedUser': true,
+      'createdAt': nowIso,
+      'updatedAt': nowIso,
     };
-
+    for (final k in _userDirectoryKeys(newEmp)) {
+      _deletedUserKeys.remove(k);
+    }
     _localUsers.insert(0, newEmp);
 
     final claimPayload = base64UrlEncode(utf8.encode(jsonEncode({
@@ -4116,6 +4897,7 @@ class OnboardingService extends ChangeNotifier {
     });
 
     _saveLocalState();
+    await _pushDirectoryDeltaToCloud(users: [newEmp]);
     _buildLocalLeadershipViews();
     notifyListeners();
 
@@ -4215,20 +4997,43 @@ class OnboardingService extends ChangeNotifier {
   }
 
   Future<Map<String, dynamic>> adminInviteNewAdmin(String email) async {
+    final cleanEmail = email.trim().toLowerCase();
     if (isOnlineBackend && !_token.startsWith('local-session:')) {
-      final res =
-          await _apiCall('/api/admin/invites', method: 'POST', body: {'email': email});
+      final res = await _apiCall('/api/admin/invites',
+          method: 'POST', body: {'email': cleanEmail});
       adminOverview = await _apiCall('/api/admin/overview');
       notifyListeners();
       return res;
     }
-    final code = 'PAG-ADM-${1000 + Random().nextInt(8999)}';
-    _localInvites.insert(0, {'email': email, 'inviteToken': code, 'status': 'pending'});
+    await _pullAndMergeCloudDirectory(fullSync: false);
+    final code = 'PAG-ADM-${100000 + Random().nextInt(899999)}';
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final inviterName = (currentUser?['name'] ?? 'Obi Onyeador').toString();
+    final invite = <String, dynamic>{
+      'id': 'inv-${DateTime.now().millisecondsSinceEpoch}',
+      'email': cleanEmail,
+      'inviteToken': code,
+      'invitedByName': inviterName,
+      'status': 'pending',
+      'createdAt': nowIso,
+      'acceptedAt': '',
+    };
+    _localInvites.insert(0, invite);
+    _saveLocalState();
+    await _pushDirectoryDeltaToCloud(adminInvites: [invite]);
     _buildLocalLeadershipViews();
     notifyListeners();
+    final inviteClaim = base64UrlEncode(utf8.encode(jsonEncode({
+      't': 'adm',
+      'email': cleanEmail,
+      'inviteToken': code,
+      'invitedByName': inviterName,
+    }))).replaceAll('=', '');
+    final webUrl = effectiveWebAppUrl.replaceAll(RegExp(r'/+$'), '');
     return {
-      'invite': {'email': email, 'inviteToken': code},
-      'inviteUrl': 'preston-onboarding://invite?code=$code',
+      'invite': invite,
+      'inviteUrl':
+          '$webUrl/?adminInvite=${Uri.encodeComponent(code)}&email=${Uri.encodeComponent(cleanEmail)}&inviteClaim=${Uri.encodeComponent(inviteClaim)}',
     };
   }
 
@@ -4295,6 +5100,8 @@ class OnboardingService extends ChangeNotifier {
       return res;
     }
 
+    await _pullAndMergeCloudDirectory(fullSync: false);
+
     final usernameConflict = _localUsers.indexWhere(
       (u) =>
           ((u['username'] ?? '').toString().trim().toLowerCase() ==
@@ -4359,7 +5166,7 @@ class OnboardingService extends ChangeNotifier {
       cleanEmpNo = generated;
     }
 
-    final hashed = await _hashPasswordSha256(password);
+    final hashed = _hashPasswordSha256Sync(password);
     final creatorName =
         (currentUser?['name'] ?? 'Obi Onyeador').toString();
     final creatorEmail =
@@ -4372,7 +5179,7 @@ class OnboardingService extends ChangeNotifier {
       'username': cleanUsername,
       'email': cleanEmail,
       'employeeNumber': cleanEmpNo,
-      'password': hashed.isEmpty ? password : '',
+      'password': '',
       'passwordHash': hashed,
       'phone': cleanPhone,
       'twoFactorEnabled': true,
@@ -4388,9 +5195,15 @@ class OnboardingService extends ChangeNotifier {
       'assignedMentorEmail': creatorEmail,
       'status': 'active',
       'onboardingCompleted': true,
+      'cloudSyncedUser': true,
+      'createdAt': nowIso,
+      'updatedAt': nowIso,
       'systemAccess': <String, dynamic>{},
       'certifications': <String>[],
     };
+    for (final k in _userDirectoryKeys(newAdmin)) {
+      _deletedUserKeys.remove(k);
+    }
     _localUsers.insert(0, newAdmin);
 
     String signInUrl = effectiveWebAppUrl;
@@ -4415,6 +5228,7 @@ class OnboardingService extends ChangeNotifier {
     }
 
     _saveLocalState();
+    await _pushDirectoryDeltaToCloud(users: [newAdmin]);
     _buildLocalLeadershipViews();
     notifyListeners();
 
@@ -4550,22 +5364,19 @@ class OnboardingService extends ChangeNotifier {
     }
 
     if (rawNewPw.isNotEmpty) {
-      final hashed = await _hashPasswordSha256(rawNewPw);
-      if (hashed.isNotEmpty) {
-        _localUsers[idx]['passwordHash'] = hashed;
-        _localUsers[idx]['password'] = '';
-      } else {
-        _localUsers[idx]['passwordHash'] = '';
-        _localUsers[idx]['password'] = rawNewPw;
-      }
+      _localUsers[idx]['passwordHash'] = _hashPasswordSha256Sync(rawNewPw);
+      _localUsers[idx]['password'] = '';
       _localUsers[idx]['status'] = 'active';
     }
+    _localUsers[idx]['cloudSyncedUser'] = true;
+    _localUsers[idx]['updatedAt'] = DateTime.now().toUtc().toIso8601String();
 
     if (currentUser != null && currentUser!['id'] == userId) {
       currentUser = Map<String, dynamic>.from(_localUsers[idx]);
     }
 
     _saveLocalState();
+    await _pushDirectoryDeltaToCloud(users: [_localUsers[idx]]);
     _buildLocalLeadershipViews();
     notifyListeners();
     return {
@@ -4607,6 +5418,19 @@ class OnboardingService extends ChangeNotifier {
 
     final idx = _localUsers.indexWhere((u) => u['id'] == userId);
     if (idx < 0) throw Exception('Employee record not found.');
+    final target = _localUsers[idx];
+    final activeAdminsCount = _localUsers
+        .where((u) => u['roleType'] == 'admin' && u['status'] == 'active')
+        .length;
+    if (target['roleType'] == 'admin' &&
+        target['status'] == 'active' &&
+        activeAdminsCount <= 1) {
+      throw Exception('Cannot delete the only active Administrator account.');
+    }
+    final delNow = DateTime.now().toUtc().toIso8601String();
+    final tombstones = _buildUserDeletionTombstones(target, delNow);
+    _deletedUserKeys.addAll(tombstones);
+
     _localUsers.removeAt(idx);
     _localSearches.removeWhere((s) => s['userId'] == userId);
     _localCoaching.removeWhere((c) => c['userId'] == userId);
@@ -4614,6 +5438,7 @@ class OnboardingService extends ChangeNotifier {
     pendingKbApprovalCount =
         currentUser?['roleType'] == 'admin' ? _localPendingKb.length : 0;
     _saveLocalState();
+    await _pushDirectoryDeltaToCloud(deletedUserKeys: tombstones);
     _buildLocalLeadershipViews();
     notifyListeners();
   }

@@ -26,6 +26,17 @@ import {
   fetchAttachmentDataUrlFromCloudUrl,
   isCloudKbSyncDisabled
 } from './cloud_kb_sync.mjs';
+import {
+  isCloudDirectorySyncDisabled,
+  isCloudSyncableUser,
+  sanitizeUserForCloudDirectory,
+  buildUserDeletionTombstones,
+  userDirectoryKeys,
+  dirEmpNumbersMatch,
+  publishDirectoryCloudDelta,
+  pullDirectoryCloudState,
+  subscribeDirectoryCloudSse
+} from './cloud_directory_sync.mjs';
 
 const STORAGE_KEY = 'pag_gh_webapp_db_v1';
 const IDB_NAME = 'pag_kb_files_idb_v1';
@@ -1197,6 +1208,9 @@ async function loadStore() {
           if (!parsed.deletedKbAttachmentIds || typeof parsed.deletedKbAttachmentIds !== 'object') {
             parsed.deletedKbAttachmentIds = {};
           }
+          if (!parsed.deletedUserKeys || typeof parsed.deletedUserKeys !== 'object') {
+            parsed.deletedUserKeys = {};
+          }
           if (ensureAdmin8886InStore(parsed)) {
             localStorage.setItem(STORAGE_KEY, JSON.stringify(parsed));
           }
@@ -1226,6 +1240,9 @@ async function loadStore() {
   if (!memoryFallbackStore.deletedKbAttachmentIds || typeof memoryFallbackStore.deletedKbAttachmentIds !== 'object') {
     memoryFallbackStore.deletedKbAttachmentIds = {};
   }
+  if (!memoryFallbackStore.deletedUserKeys || typeof memoryFallbackStore.deletedUserKeys !== 'object') {
+    memoryFallbackStore.deletedUserKeys = {};
+  }
   ensureAdmin8886InStore(memoryFallbackStore);
   return memoryFallbackStore;
 }
@@ -1244,6 +1261,12 @@ let cloudLastNtfyEventTime = 0;
 let cloudActivePullPromise = null;
 let cloudSseHandle = null;
 
+let dirInitialBootDone = false;
+let dirLastPullAtMs = 0;
+let dirLastNtfyEventTime = 0;
+let dirActivePullPromise = null;
+let dirSseHandle = null;
+
 function emitGlobalKbSyncSignal(reason = 'kb_updated') {
   try {
     if (typeof BroadcastChannel !== 'undefined') {
@@ -1254,6 +1277,276 @@ function emitGlobalKbSyncSignal(reason = 'kb_updated') {
     if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
       window.dispatchEvent(new CustomEvent('pag-kb-sync', { detail: { reason } }));
     }
+  } catch {}
+}
+
+function emitGlobalDirectorySyncSignal(reason = 'dir_updated') {
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const bc = new BroadcastChannel('pag_dir_live_sync');
+      bc.postMessage({ type: 'dir_sync', reason, updatedAt: new Date().toISOString() });
+      bc.close();
+    }
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('pag-dir-sync', { detail: { reason } }));
+    }
+  } catch {}
+}
+
+function getLatestDirTombstoneForUser(deletedUserKeys, u) {
+  if (!deletedUserKeys || typeof deletedUserKeys !== 'object' || !u) return '';
+  if (dirEmpNumbersMatch(u.employeeNumber, '8886')) return '';
+  let latest = '';
+  for (const k of userDirectoryKeys(u)) {
+    const ts = String(deletedUserKeys[k] || '');
+    if (ts && ts > latest) latest = ts;
+  }
+  return latest;
+}
+
+function applyCloudDirectoryPayloadIntoStore(store, incomingDirPayload) {
+  if (!store || !incomingDirPayload || typeof incomingDirPayload !== 'object') return false;
+  if (!store.deletedUserKeys || typeof store.deletedUserKeys !== 'object') {
+    store.deletedUserKeys = {};
+  }
+  let changed = false;
+
+  // 1. Apply deletion tombstones
+  if (incomingDirPayload.deletedUserKeys && typeof incomingDirPayload.deletedUserKeys === 'object') {
+    for (const [k, ts] of Object.entries(incomingDirPayload.deletedUserKeys)) {
+      if (k === 'emp:8886') continue;
+      const nextTs = String(ts || '');
+      const curTs = String(store.deletedUserKeys[k] || '');
+      if (nextTs && (!curTs || nextTs > curTs)) {
+        store.deletedUserKeys[k] = nextTs;
+        changed = true;
+      }
+    }
+  }
+
+  const removedIds = new Set();
+  store.users = (store.users || []).filter((u) => {
+    const delTs = getLatestDirTombstoneForUser(store.deletedUserKeys, u);
+    const uTs = String(u.updatedAt || u.createdAt || '');
+    if (delTs && (!uTs || delTs >= uTs)) {
+      removedIds.add(u.id);
+      changed = true;
+      return false;
+    }
+    return true;
+  });
+  if (removedIds.size > 0) {
+    store.sessions = (store.sessions || []).filter((s) => !removedIds.has(s.userId));
+    store.otpChallenges = (store.otpChallenges || []).filter((c) => !removedIds.has(c.userId));
+  }
+
+  // 2. Upsert incoming synced users & Administrators
+  if (Array.isArray(incomingDirPayload.users)) {
+    for (const rawInc of incomingDirPayload.users) {
+      const inc = sanitizeUserForCloudDirectory(rawInc);
+      if (!inc) continue;
+      const incTs = String(inc.updatedAt || inc.createdAt || '');
+      const delTs = getLatestDirTombstoneForUser(store.deletedUserKeys, inc);
+      if (delTs && (!incTs || delTs >= incTs)) continue;
+
+      if (delTs && incTs > delTs) {
+        for (const k of userDirectoryKeys(inc)) {
+          if (store.deletedUserKeys[k] && store.deletedUserKeys[k] < incTs) {
+            delete store.deletedUserKeys[k];
+            changed = true;
+          }
+        }
+      }
+
+      const existingIdx = store.users.findIndex(
+        (u) =>
+          u.id === inc.id ||
+          dirEmpNumbersMatch(u.employeeNumber, inc.employeeNumber) ||
+          String(u.email || '').trim().toLowerCase() === inc.email.toLowerCase() ||
+          (inc.username &&
+            u.username &&
+            String(u.username).trim().toLowerCase() === inc.username.toLowerCase())
+      );
+
+      if (existingIdx === -1) {
+        const isAdmin = inc.roleType === 'admin';
+        const inserted = {
+          ...inc,
+          cloudSyncedUser: true,
+          managerWelcomeSent: isAdmin || inc.status === 'active',
+          systemAccess:
+            isAdmin || inc.status === 'active'
+              ? buildProvisionedSystems(inc.employeeNumber, inc.username || inc.email)
+              : buildPendingSystems(),
+          metrics: {
+            ...buildDefaultMetrics(),
+            ...(isAdmin ? { createdManuallyByAdmin: 'Synced Admin', createdManuallyAt: inc.createdAt } : {})
+          }
+        };
+        store.users.unshift(inserted);
+        changed = true;
+      } else {
+        const cur = store.users[existingIdx];
+        const curTs = String(cur.updatedAt || cur.createdAt || '');
+        // Incoming wins if newer, OR if local record was an un-synced default seed, OR if incoming adds passwordHash/username/admin
+        const shouldUpdate =
+          !cur.cloudSyncedUser ||
+          incTs > curTs ||
+          (!cur.passwordHash && Boolean(inc.passwordHash)) ||
+          (!cur.username && Boolean(inc.username)) ||
+          (cur.roleType !== 'admin' && inc.roleType === 'admin') ||
+          (cur.status !== 'active' && inc.status === 'active');
+
+        if (shouldUpdate) {
+          // Never overwrite Admin #8886 canonical password hash with an empty hash
+          const nextPwHash = inc.passwordHash || cur.passwordHash || '';
+          const updated = {
+            ...cur,
+            name: inc.name || cur.name,
+            username: inc.username || cur.username || '',
+            email: inc.email || cur.email,
+            employeeNumber: inc.employeeNumber || cur.employeeNumber,
+            passwordHash: nextPwHash,
+            phone: inc.phone || cur.phone || '',
+            twoFactorEnabled: inc.twoFactorEnabled !== false,
+            roleType: inc.roleType || cur.roleType,
+            jobRole: inc.jobRole || cur.jobRole,
+            location: inc.location || cur.location,
+            startDate: inc.startDate || cur.startDate || '',
+            supervisorName: inc.supervisorName || cur.supervisorName,
+            supervisorEmail: inc.supervisorEmail || cur.supervisorEmail,
+            assignedMentorName: inc.assignedMentorName || cur.assignedMentorName,
+            assignedMentorEmail: inc.assignedMentorEmail || cur.assignedMentorEmail,
+            status: inc.status || cur.status,
+            onboardingCompleted: Boolean(inc.onboardingCompleted ?? cur.onboardingCompleted),
+            cloudSyncedUser: true,
+            updatedAt: incTs >= curTs ? incTs : curTs
+          };
+          if (JSON.stringify(updated) !== JSON.stringify(cur)) {
+            store.users[existingIdx] = updated;
+            changed = true;
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Merge Admin Invites
+  if (Array.isArray(incomingDirPayload.adminInvites)) {
+    if (!Array.isArray(store.adminInvites)) store.adminInvites = [];
+    for (const incInv of incomingDirPayload.adminInvites) {
+      if (!incInv?.inviteToken || !incInv?.email) continue;
+      const idx = store.adminInvites.findIndex((i) => i.inviteToken === incInv.inviteToken);
+      if (idx === -1) {
+        store.adminInvites.unshift({ ...incInv });
+        changed = true;
+      } else if (store.adminInvites[idx].status !== 'accepted' && incInv.status === 'accepted') {
+        store.adminInvites[idx] = { ...store.adminInvites[idx], ...incInv };
+        changed = true;
+      }
+    }
+  }
+
+  if (changed) {
+    saveStore(store);
+  }
+  return changed;
+}
+
+export async function syncStandaloneDirectoryFromCloud({
+  store = null,
+  force = false,
+  pushBackfill = false
+} = {}) {
+  if (isCloudDirectorySyncDisabled()) return false;
+  const nowMs = Date.now();
+  if (!force && dirInitialBootDone && nowMs - dirLastPullAtMs < 3500) {
+    return false;
+  }
+  if (dirActivePullPromise) {
+    const res = await dirActivePullPromise;
+    if (store && typeof localStorage !== 'undefined') {
+      const latest = await loadStore();
+      store.users = latest.users;
+      store.adminInvites = latest.adminInvites;
+      store.deletedUserKeys = latest.deletedUserKeys;
+    }
+    return res;
+  }
+
+  dirActivePullPromise = (async () => {
+    try {
+      const isFirstBoot = !dirInitialBootDone;
+      const pulled = await pullDirectoryCloudState({
+        includeCheckpoint: isFirstBoot || force,
+        sinceUnixSec: isFirstBoot ? 0 : dirLastNtfyEventTime
+      });
+      if (pulled.maxEventTime > dirLastNtfyEventTime) {
+        dirLastNtfyEventTime = pulled.maxEventTime;
+      }
+      dirInitialBootDone = true;
+      dirLastPullAtMs = Date.now();
+
+      const targetStore = store || (await loadStore());
+      let changed = false;
+      if (pulled.ok) {
+        changed = applyCloudDirectoryPayloadIntoStore(targetStore, pulled.state);
+      }
+
+      // Automatic Backfill: if this browser/device already has locally-created Admins or users
+      // (e.g., created before Cloud Directory Sync was deployed) that are missing or newer than
+      // what is in the cloud, push them immediately so all other devices see them!
+      if (isFirstBoot || pushBackfill) {
+        const cloudUsers = Array.isArray(pulled.state?.users) ? pulled.state.users : [];
+        const unsyncedLocalUsers = (targetStore.users || []).filter((localU) => {
+          if (!isCloudSyncableUser(localU)) return false;
+          const matchInCloud = cloudUsers.find(
+            (cu) =>
+              cu.id === localU.id ||
+              dirEmpNumbersMatch(cu.employeeNumber, localU.employeeNumber) ||
+              String(cu.email || '').toLowerCase() === String(localU.email || '').toLowerCase() ||
+              (cu.username &&
+                localU.username &&
+                String(cu.username).toLowerCase() === String(localU.username).toLowerCase())
+          );
+          if (!matchInCloud) return true;
+          const localTs = String(localU.updatedAt || localU.createdAt || '');
+          const cloudTs = String(matchInCloud.updatedAt || matchInCloud.createdAt || '');
+          return Boolean(localU.cloudSyncedUser && localTs > cloudTs);
+        });
+
+        if (unsyncedLocalUsers.length > 0) {
+          for (const u of unsyncedLocalUsers) {
+            u.cloudSyncedUser = true;
+          }
+          saveStore(targetStore);
+          await publishDirectoryCloudDelta({
+            users: unsyncedLocalUsers,
+            adminInvites: targetStore.adminInvites || [],
+            deletedUserKeys: targetStore.deletedUserKeys || {}
+          });
+        }
+      }
+
+      if (changed) {
+        emitGlobalDirectorySyncSignal('dir_cloud_pulled');
+      }
+      return changed;
+    } catch {
+      return false;
+    } finally {
+      dirActivePullPromise = null;
+    }
+  })();
+
+  return dirActivePullPromise;
+}
+
+async function pushStandaloneDirectoryDeltaToCloud(delta) {
+  if (isCloudDirectorySyncDisabled()) return;
+  try {
+    await publishDirectoryCloudDelta(delta);
+    emitGlobalDirectorySyncSignal('dir_pushed');
   } catch {}
 }
 
@@ -1285,6 +1578,7 @@ function applyCloudKbPayloadIntoStore(store, incomingCloudPayload) {
 }
 
 export async function syncStandaloneKbFromCloud({ store = null, force = false } = {}) {
+  await syncStandaloneDirectoryFromCloud({ store, force, pushBackfill: !dirInitialBootDone });
   if (isCloudKbSyncDisabled()) return false;
   const nowMs = Date.now();
   if (!force && cloudInitialBootDone && nowMs - cloudLastPullAtMs < 4000) {
@@ -1358,6 +1652,18 @@ async function pushStandaloneKbDeltaToCloud(delta) {
 }
 
 export function startStandaloneCloudKbLiveStream() {
+  if (!isCloudDirectorySyncDisabled() && !dirSseHandle) {
+    dirSseHandle = subscribeDirectoryCloudSse(async (delta, evTime) => {
+      if (evTime && evTime >= dirLastNtfyEventTime) {
+        dirLastNtfyEventTime = evTime + 1;
+      }
+      const latestStore = await loadStore();
+      const changed = applyCloudDirectoryPayloadIntoStore(latestStore, delta);
+      if (changed) {
+        emitGlobalDirectorySyncSignal('dir_cloud_sse');
+      }
+    });
+  }
   if (isCloudKbSyncDisabled() || cloudSseHandle) return cloudSseHandle;
   cloudSseHandle = subscribeKbCloudSse(async (delta, evTime) => {
     if (evTime && evTime >= cloudLastNtfyEventTime) {
@@ -1377,6 +1683,9 @@ export async function resetStandaloneWorkspace({ skipDefaultAdmin = false } = {}
   cloudInitialBootDone = false;
   cloudLastPullAtMs = 0;
   cloudLastNtfyEventTime = 0;
+  dirInitialBootDone = false;
+  dirLastPullAtMs = 0;
+  dirLastNtfyEventTime = 0;
   const seeded = await createInitialSeedStore({ skipDefaultAdmin });
   saveStore(seeded);
   return seeded;
@@ -1399,6 +1708,9 @@ export async function importStandaloneWorkspaceJson(jsonText) {
   }
   if (!parsed.deletedKbAttachmentIds || typeof parsed.deletedKbAttachmentIds !== 'object') {
     parsed.deletedKbAttachmentIds = {};
+  }
+  if (!parsed.deletedUserKeys || typeof parsed.deletedUserKeys !== 'object') {
+    parsed.deletedUserKeys = {};
   }
   saveStore(parsed);
   return parsed;
@@ -2368,7 +2680,14 @@ export async function importUrlClaimFromSearch(searchString = '') {
     }
   }
 
-  if (changed) saveStore(store);
+  if (changed) {
+    if (claimedUser) claimedUser.cloudSyncedUser = true;
+    saveStore(store);
+    await pushStandaloneDirectoryDeltaToCloud({
+      users: claimedUser ? [claimedUser] : [],
+      adminInvites: store.adminInvites || []
+    });
+  }
   return {
     imported: changed,
     user: claimedUser ? sanitizeUser(claimedUser) : null
@@ -2449,6 +2768,7 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
   }
 
   if (pathname === '/api/meta' && method === 'GET') {
+    await syncStandaloneDirectoryFromCloud({ store, force: false, pushBackfill: !dirInitialBootDone });
     const activeAdmins = listActiveAdmins(store);
     return {
       hostingMode: 'github-pages',
@@ -2466,6 +2786,7 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
   // FIRST-TIME GITHUB PAGES ADMIN WORKSPACE SETUP (ZERO SECRETS IN REPO)
   // ---------------------------------------------------------
   if (pathname === '/api/auth/bootstrap-admin' && method === 'POST') {
+    await syncStandaloneDirectoryFromCloud({ store, force: false });
     const activeAdmins = listActiveAdmins(store);
     if (activeAdmins.length > 0) {
       throw HttpError(400, 'An Administrator account is already configured in this workspace. Please Sign In or use Forgot Password.');
@@ -2511,6 +2832,7 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
       managerWelcomeSent: true,
       status: 'active',
       onboardingCompleted: true,
+      cloudSyncedUser: true,
       systemAccess: buildProvisionedSystems(cleanEmpNo, cleanEmail),
       metrics: {
         ...buildDefaultMetrics(),
@@ -2524,6 +2846,7 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
     store.users.unshift(adminUser);
     const sessionToken = createSessionInStore(store, adminUser.id);
     saveStore(store);
+    await pushStandaloneDirectoryDeltaToCloud({ users: [adminUser] });
 
     return {
       ok: true,
@@ -2538,7 +2861,11 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
   // ---------------------------------------------------------
   if (pathname === '/api/auth/login' && method === 'POST') {
     const loginIdent = body.identifier ?? body.username ?? body.email ?? '';
-    const rawUser = await findUserInStoreByIdentifier(store, loginIdent);
+    let rawUser = await findUserInStoreByIdentifier(store, loginIdent);
+    if (!rawUser) {
+      await syncStandaloneDirectoryFromCloud({ store, force: true });
+      rawUser = await findUserInStoreByIdentifier(store, loginIdent);
+    }
     if (!rawUser) {
       const hasAdmin = listActiveAdmins(store).length > 0;
       throw HttpError(
@@ -2549,12 +2876,24 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
       );
     }
     if (rawUser.status === 'pending_claim' || !rawUser.passwordHash) {
+      await syncStandaloneDirectoryFromCloud({ store, force: true });
+      rawUser = (await findUserInStoreByIdentifier(store, loginIdent)) || rawUser;
+    }
+    if (rawUser.status === 'pending_claim' || !rawUser.passwordHash) {
       throw HttpError(
         403,
         'Your account has not created a password yet. Select "I am a New Employee" on the login screen and enter your Username (or Email) + Employee Number to receive your password setup email.'
       );
     }
-    const valid = await verifyPasswordWeb(body.password || '', rawUser.passwordHash);
+    let valid = await verifyPasswordWeb(body.password || '', rawUser.passwordHash);
+    if (!valid) {
+      // Pull latest Cloud Directory in case an Admin just updated this user's password on another device
+      const pulledChanged = await syncStandaloneDirectoryFromCloud({ store, force: true });
+      if (pulledChanged) {
+        rawUser = (await findUserInStoreByIdentifier(store, loginIdent)) || rawUser;
+        valid = await verifyPasswordWeb(body.password || '', rawUser.passwordHash);
+      }
+    }
     if (!valid) {
       throw HttpError(401, 'Invalid username/email or password. (Tip: Use "Forgot Password?" to set a new password via instant recovery code.)');
     }
@@ -2593,11 +2932,16 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
   }
 
   if (pathname === '/api/auth/password-reset/request' && method === 'POST') {
+    await syncStandaloneDirectoryFromCloud({ store, force: false });
     const cleanEmail = String(body.email || '').trim().toLowerCase();
     if (!cleanEmail || !cleanEmail.includes('@')) {
       throw HttpError(400, 'Please enter your registered email address.');
     }
-    const rawUser = await findUserInStoreByIdentifier(store, cleanEmail);
+    let rawUser = await findUserInStoreByIdentifier(store, cleanEmail);
+    if (!rawUser) {
+      await syncStandaloneDirectoryFromCloud({ store, force: true });
+      rawUser = await findUserInStoreByIdentifier(store, cleanEmail);
+    }
     if (!rawUser) {
       throw HttpError(404, 'No account was found matching that email address.');
     }
@@ -2644,10 +2988,12 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
     const rawUser = store.users.find((u) => u.id === verified.userId);
     if (!rawUser) throw HttpError(404, 'Account not found.');
     rawUser.passwordHash = await hashPasswordWeb(body.newPassword);
+    rawUser.cloudSyncedUser = true;
     rawUser.updatedAt = new Date().toISOString();
     store.sessions = store.sessions.filter((s) => s.userId !== rawUser.id);
     const sessionToken = createSessionInStore(store, rawUser.id);
     saveStore(store);
+    await pushStandaloneDirectoryDeltaToCloud({ users: [rawUser] });
     return { ok: true, token: sessionToken, user: sanitizeUser(rawUser) };
   }
 
@@ -2657,7 +3003,11 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
       if (upserted.changed) saveStore(store);
     }
     const ident = body.identifier ?? body.username ?? body.email ?? '';
-    const rawUser = findUserInStoreByIdentifierAndEmpNo(store, ident, body.employeeNumber);
+    let rawUser = findUserInStoreByIdentifierAndEmpNo(store, ident, body.employeeNumber);
+    if (!rawUser) {
+      await syncStandaloneDirectoryFromCloud({ store, force: true });
+      rawUser = findUserInStoreByIdentifierAndEmpNo(store, ident, body.employeeNumber);
+    }
     if (!rawUser) {
       throw HttpError(
         404,
@@ -2758,7 +3108,11 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
       upsertClaimInStore(store, decodeClaimToken(body.claim));
     }
     const ident = body.identifier ?? body.username ?? body.email ?? '';
-    const rawUser = findUserInStoreByIdentifierAndEmpNo(store, ident, body.employeeNumber);
+    let rawUser = findUserInStoreByIdentifierAndEmpNo(store, ident, body.employeeNumber);
+    if (!rawUser) {
+      await syncStandaloneDirectoryFromCloud({ store, force: true });
+      rawUser = findUserInStoreByIdentifierAndEmpNo(store, ident, body.employeeNumber);
+    }
     if (!rawUser) throw HttpError(404, 'No pre-registered employee matched that Username/Email and Employee Number.');
     if (rawUser.status === 'active' && rawUser.passwordHash) {
       throw HttpError(400, 'This employee account has already been activated.');
@@ -2772,6 +3126,7 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
     rawUser.phone = String(body.phone || rawUser.phone || '').trim();
     rawUser.twoFactorEnabled = body.twoFactorEnabled !== false;
     rawUser.status = 'active';
+    rawUser.cloudSyncedUser = true;
     rawUser.updatedAt = new Date().toISOString();
 
     const syncToken = encodeClaimToken({
@@ -2792,6 +3147,7 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
 
     if (body.returnToLogin) {
       saveStore(store);
+      await pushStandaloneDirectoryDeltaToCloud({ users: [rawUser] });
       return {
         ok: true,
         passwordCreated: true,
@@ -2813,6 +3169,7 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
         metadata: { userId: rawUser.id, email: rawUser.email }
       });
       saveStore(store);
+      await pushStandaloneDirectoryDeltaToCloud({ users: [rawUser] });
       return {
         requires2fa: true,
         challengeId: otp.challengeId,
@@ -2826,6 +3183,7 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
 
     const sessionToken = createSessionInStore(store, rawUser.id);
     saveStore(store);
+    await pushStandaloneDirectoryDeltaToCloud({ users: [rawUser] });
     return {
       requires2fa: false,
       token: sessionToken,
@@ -2836,9 +3194,14 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
   }
 
   if (pathname === '/api/auth/admin-invite/accept' && method === 'POST') {
+    await syncStandaloneDirectoryFromCloud({ store, force: false });
     const cleanToken = String(body.inviteToken || '').trim();
     const cleanEmail = String(body.email || '').trim().toLowerCase();
-    const inv = store.adminInvites.find((i) => i.inviteToken === cleanToken && i.status === 'pending');
+    let inv = store.adminInvites.find((i) => i.inviteToken === cleanToken && i.status === 'pending');
+    if (!inv) {
+      await syncStandaloneDirectoryFromCloud({ store, force: true });
+      inv = store.adminInvites.find((i) => i.inviteToken === cleanToken && i.status === 'pending');
+    }
     if (!inv) throw HttpError(400, 'Invalid or expired Admin Invite Code.');
     if (cleanEmail && inv.email.toLowerCase() !== cleanEmail) {
       throw HttpError(400, `This invite was issued specifically for ${inv.email}.`);
@@ -2858,6 +3221,7 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
       adminUser.roleType = 'admin';
       adminUser.status = 'active';
       adminUser.onboardingCompleted = true;
+      adminUser.cloudSyncedUser = true;
       adminUser.updatedAt = now;
     } else {
       const empNo = String(body.employeeNumber || '').trim() || `ADM-${Math.floor(1000 + Math.random() * 9000)}`;
@@ -2883,6 +3247,7 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
         managerWelcomeSent: true,
         status: 'active',
         onboardingCompleted: true,
+        cloudSyncedUser: true,
         systemAccess: buildProvisionedSystems(empNo, inv.email),
         metrics: buildDefaultMetrics(),
         createdAt: now,
@@ -2902,6 +3267,10 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
       metadata: { userId: adminUser.id }
     });
     saveStore(store);
+    await pushStandaloneDirectoryDeltaToCloud({
+      users: [adminUser],
+      adminInvites: [inv]
+    });
 
     return {
       requires2fa: true,
@@ -2995,7 +3364,9 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
       metadata: { userId: rawUser.id, supervisorName: rawUser.supervisorName }
     });
 
+    rawUser.cloudSyncedUser = true;
     saveStore(store);
+    await pushStandaloneDirectoryDeltaToCloud({ users: [rawUser] });
     const safeUser = sanitizeUser(rawUser);
     return {
       user: safeUser,
@@ -3016,8 +3387,10 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
     }
     if (body.phone !== undefined) rawUser.phone = String(body.phone).trim();
     if (body.twoFactorEnabled !== undefined) rawUser.twoFactorEnabled = Boolean(body.twoFactorEnabled);
+    rawUser.cloudSyncedUser = true;
     rawUser.updatedAt = new Date().toISOString();
     saveStore(store);
+    await pushStandaloneDirectoryDeltaToCloud({ users: [rawUser] });
     return { user: sanitizeUser(rawUser) };
   }
 
@@ -3918,6 +4291,7 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
     let updated = 0;
     let created = 0;
     const now = new Date().toISOString();
+    const touchedUsers = [];
 
     for (const rec of records) {
       const empNo = String(rec.employeeNumber || rec.employee_number || '').trim();
@@ -3950,7 +4324,9 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
         if (rec.supervisorName) existing.supervisorName = rec.supervisorName;
         if (rec.jobRole) existing.jobRole = rec.jobRole;
         existing.metrics = { ...(existing.metrics || {}), ...incomingMetrics };
+        existing.cloudSyncedUser = true;
         existing.updatedAt = now;
+        touchedUsers.push(existing);
         updated += 1;
       } else if (rec.name && email && empNo) {
         const createdUser = createPreRegisteredUserInStore(store, {
@@ -3963,11 +4339,16 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
         });
         createdUser.startDate = rec.startDate || now.slice(0, 10);
         createdUser.metrics = { ...buildDefaultMetrics(), ...incomingMetrics };
+        createdUser.cloudSyncedUser = true;
+        touchedUsers.push(createdUser);
         created += 1;
       }
     }
 
     saveStore(store);
+    if (touchedUsers.length > 0) {
+      await pushStandaloneDirectoryDeltaToCloud({ users: touchedUsers });
+    }
     return {
       importSummary: { updated, created, totalProcessed: updated + created },
       analytics: computeWorkforceAnalytics(store)
@@ -3979,7 +4360,9 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
   // ---------------------------------------------------------
   if (pathname === '/api/admin/overview' && method === 'GET') {
     requireAdmin();
-    await syncStandaloneKbFromCloud({ store, force: false });
+    const forceSync = urlObj.searchParams.get('forceSync') === '1';
+    await syncStandaloneDirectoryFromCloud({ store, force: forceSync, pushBackfill: true });
+    await syncStandaloneKbFromCloud({ store, force: forceSync });
     const adminAlerts = computeStandaloneAdminAlerts(store);
     return {
       users: listAllUsersForAdmin(store),
@@ -4004,7 +4387,14 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
 
   if (pathname === '/api/admin/users' && method === 'POST') {
     requireAdmin();
+    await syncStandaloneDirectoryFromCloud({ store, force: false });
     const createdRaw = createPreRegisteredUserInStore(store, body);
+    createdRaw.cloudSyncedUser = true;
+    if (store.deletedUserKeys && typeof store.deletedUserKeys === 'object') {
+      for (const k of userDirectoryKeys(createdRaw)) {
+        delete store.deletedUserKeys[k];
+      }
+    }
     const created = sanitizeUser(createdRaw);
 
     const configuredUrl = String(store.settings.public_web_app_url || '').trim().replace(/\/+$/, '');
@@ -4053,6 +4443,7 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
 
     const mailtoUrl = `mailto:${encodeURIComponent(created.email)}?subject=${encodeURIComponent(regEmail.subject)}&body=${encodeURIComponent(regEmail.body)}`;
     saveStore(store);
+    await pushStandaloneDirectoryDeltaToCloud({ users: [createdRaw] });
 
     return {
       user: created,
@@ -4292,8 +4683,10 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
       }
     }
 
+    raw.cloudSyncedUser = true;
     raw.updatedAt = nowIso;
     saveStore(store);
+    await pushStandaloneDirectoryDeltaToCloud({ users: [raw] });
 
     const user = sanitizeUser(raw);
     return {
@@ -4325,6 +4718,10 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
       throw HttpError(400, 'Cannot delete the only active Administrator account.');
     }
 
+    const delNow = new Date().toISOString();
+    const tombstones = buildUserDeletionTombstones(target, delNow);
+    store.deletedUserKeys = { ...(store.deletedUserKeys || {}), ...tombstones };
+
     const deletedUser = sanitizeUser(target);
     store.users.splice(idx, 1);
     store.sessions = store.sessions.filter((s) => s.userId !== targetId);
@@ -4341,6 +4738,7 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
       (s) => !(s.submittedByUserId === targetId && (s.status || 'pending') === 'pending')
     );
     saveStore(store);
+    await pushStandaloneDirectoryDeltaToCloud({ deletedUserKeys: tombstones });
 
     const adminAlerts = computeStandaloneAdminAlerts(store);
     return {
@@ -4359,6 +4757,7 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
 
   if (pathname === '/api/admin/admins' && method === 'POST') {
     const adminUser = sanitizeUser(requireAdmin());
+    await syncStandaloneDirectoryFromCloud({ store, force: false });
     const cleanUsername = String(body.username || '').trim();
     if (cleanUsername.length < 2) {
       throw HttpError(400, 'Please enter a username (at least 2 characters) for the new Administrator.');
@@ -4453,6 +4852,7 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
       managerWelcomeSent: true,
       status: 'active',
       onboardingCompleted: true,
+      cloudSyncedUser: true,
       systemAccess: buildProvisionedSystems(cleanEmpNo, cleanUsername),
       metrics: {
         ...buildDefaultMetrics(),
@@ -4462,7 +4862,12 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
       createdAt: now,
       updatedAt: now
     };
-    store.users.push(newAdmin);
+    if (store.deletedUserKeys && typeof store.deletedUserKeys === 'object') {
+      for (const k of userDirectoryKeys(newAdmin)) {
+        delete store.deletedUserKeys[k];
+      }
+    }
+    store.users.unshift(newAdmin);
 
     const webAppUrl = String(body.webAppUrl || store.settings.public_web_app_url || DEFAULT_PUBLIC_WEB_APP_URL)
       .trim()
@@ -4503,6 +4908,7 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
     }
 
     saveStore(store);
+    await pushStandaloneDirectoryDeltaToCloud({ users: [newAdmin] });
     const adminAlerts = computeStandaloneAdminAlerts(store);
     return {
       ok: true,
@@ -4522,6 +4928,7 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
 
   if (pathname === '/api/admin/invites' && method === 'POST') {
     const adminUser = sanitizeUser(requireAdmin());
+    await syncStandaloneDirectoryFromCloud({ store, force: false });
     const cleanEmail = String(body.email || '').trim().toLowerCase();
     if (!cleanEmail || !cleanEmail.includes('@')) throw HttpError(400, 'Valid email address required.');
     const existing = store.users.find((u) => u.email.toLowerCase() === cleanEmail);
@@ -4563,6 +4970,7 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
     });
     const mailtoUrl = `mailto:${encodeURIComponent(invite.email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(emailBody)}`;
     saveStore(store);
+    await pushStandaloneDirectoryDeltaToCloud({ adminInvites: [invite] });
 
     return {
       invite,

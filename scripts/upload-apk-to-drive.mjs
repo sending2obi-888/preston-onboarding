@@ -136,17 +136,45 @@ async function main() {
     return;
   }
 
-  const rootFolderId = await ensureFolder(DRIVE_ROOT_FOLDER);
-  const releasesFolderId = await ensureFolder(DRIVE_APK_RELEASES_FOLDER, rootFolderId);
+async function verifyDriveIdExists(fileId) {
+  if (!fileId) return false;
+  try {
+    const { stdout } = await execFileAsync(
+      'gdrive',
+      ['readonly', 'info', fileId, '--json'],
+      { timeout: 12000 }
+    );
+    const info = parseJsonSafe(stdout, null);
+    return Boolean(info && info.id === fileId && !info.trashed);
+  } catch {
+    return false;
+  }
+}
+
+  const knownRootId = process.env.DRIVE_APP_FOLDER_ID || '1iTCV5aoWod7ShtBuDmskV1f8OtJA_lwV';
+  const knownReleasesId =
+    process.env.DRIVE_APK_RELEASES_FOLDER_ID || '1KtqLwTM7nB1wwWmEqEunqMD0YrvPhYZM';
+  const knownCanonicalApkId =
+    process.env.DRIVE_CANONICAL_APK_ID || '1KogG_ZtAklYdiDgKLqp9xEPCmm6hwZRI';
+
+  const rootFolderId = (await verifyDriveIdExists(knownRootId))
+    ? knownRootId
+    : await ensureFolder(DRIVE_ROOT_FOLDER);
+  const releasesFolderId = (await verifyDriveIdExists(knownReleasesId))
+    ? knownReleasesId
+    : await ensureFolder(DRIVE_APK_RELEASES_FOLDER, rootFolderId);
 
   // 1. Update or upload canonical `preston-onboarding.apk` inside `Preston Onboarding/`
-  const existingLatest = await searchExact({
-    name: CANONICAL_APK_NAME,
-    parentId: rootFolderId,
-  });
+  let latestFileId = (await verifyDriveIdExists(knownCanonicalApkId))
+    ? knownCanonicalApkId
+    : (
+        await searchExact({
+          name: CANONICAL_APK_NAME,
+          parentId: rootFolderId,
+        })
+      )?.id || '';
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'preston-apk-drive-'));
-  let latestFileId = existingLatest?.id || '';
   let versionedFileId = '';
   const version = readAppVersion();
   const stamp = new Date()

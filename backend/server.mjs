@@ -30,6 +30,11 @@ import {
   pullKbCloudState,
   fetchAttachmentDataUrlFromCloudUrl
 } from '../web_app/engine/cloud_kb_sync.mjs';
+import {
+  publishDirectoryCloudDelta,
+  pullDirectoryCloudState,
+  buildUserDeletionTombstones
+} from '../web_app/engine/cloud_directory_sync.mjs';
 
 function encodePortableToken(payloadObj) {
   return Buffer.from(JSON.stringify(payloadObj), 'utf8')
@@ -141,6 +146,11 @@ let serverCloudLastPullMs = 0;
 let serverCloudLastEventTime = 0;
 let serverCloudActivePull = null;
 
+let serverDirBootDone = false;
+let serverDirLastPullMs = 0;
+let serverDirLastEventTime = 0;
+let serverDirActivePull = null;
+
 function notifySseClientsOnly(reason = 'kb_updated') {
   kbRevisionCounter += 1;
   const payload = JSON.stringify({
@@ -157,6 +167,73 @@ function notifySseClientsOnly(reason = 'kb_updated') {
       kbStreamClients.delete(clientRes);
     }
   }
+}
+
+function notifyDirectorySseClients(reason = 'dir_updated') {
+  const payload = JSON.stringify({
+    type: 'dir_sync',
+    reason,
+    updatedAt: new Date().toISOString()
+  });
+  for (const clientRes of kbStreamClients) {
+    try {
+      clientRes.write(`data: ${payload}\n\n`);
+    } catch {
+      kbStreamClients.delete(clientRes);
+    }
+  }
+}
+
+async function syncBackendDirectoryFromCloud({ force = false, pushBackfill = false } = {}) {
+  if (!globalThis.__PAG_ENABLE_CLOUD_DIR_SYNC_IN_NODE__) return false;
+  const nowMs = Date.now();
+  if (!force && serverDirBootDone && nowMs - serverDirLastPullMs < 3500) {
+    return false;
+  }
+  if (serverDirActivePull) return serverDirActivePull;
+
+  serverDirActivePull = (async () => {
+    try {
+      const firstBoot = !serverDirBootDone;
+      const pulled = await pullDirectoryCloudState({
+        includeCheckpoint: firstBoot || force,
+        sinceUnixSec: firstBoot ? 0 : serverDirLastEventTime
+      });
+      if (pulled.maxEventTime > serverDirLastEventTime) {
+        serverDirLastEventTime = pulled.maxEventTime;
+      }
+      serverDirBootDone = true;
+      serverDirLastPullMs = Date.now();
+      let changed = false;
+      if (pulled.ok) {
+        changed = db.mergeDirectoryCloudPayload(pulled.state);
+      }
+      if (firstBoot || pushBackfill) {
+        const localExport = db.exportDirectoryCloudPayload();
+        if (localExport.users.length > 0 || Object.keys(localExport.deletedUserKeys || {}).length > 0) {
+          await publishDirectoryCloudDelta(localExport);
+        }
+      }
+      if (changed) {
+        notifyDirectorySseClients('dir_cloud_pulled');
+      }
+      return changed;
+    } catch {
+      return false;
+    } finally {
+      serverDirActivePull = null;
+    }
+  })();
+  return serverDirActivePull;
+}
+
+async function pushBackendDirectoryToCloud(delta = null, reason = 'dir_updated') {
+  notifyDirectorySseClients(reason);
+  if (!globalThis.__PAG_ENABLE_CLOUD_DIR_SYNC_IN_NODE__) return;
+  try {
+    const payload = delta || db.exportDirectoryCloudPayload();
+    await publishDirectoryCloudDelta(payload);
+  } catch {}
 }
 
 async function syncBackendKbFromCloud({ force = false } = {}) {
@@ -324,6 +401,7 @@ export const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/meta' && req.method === 'GET') {
+      await syncBackendDirectoryFromCloud({ force: false });
       return sendJson(res, 200, {
         locations: PRESTON_LOCATIONS,
         roles: PRESTON_ROLES,
@@ -339,10 +417,19 @@ export const server = http.createServer(async (req, res) => {
     // ---------------------------------------------------------
     if (pathname === '/api/auth/login' && req.method === 'POST') {
       const body = await readJsonBody(req);
+      await syncBackendDirectoryFromCloud({ force: false });
       const loginIdent = body.identifier ?? body.username ?? body.email ?? '';
-      const rawUser = db.getUserByIdentifier(loginIdent);
+      let rawUser = db.getUserByIdentifier(loginIdent);
+      if (!rawUser) {
+        await syncBackendDirectoryFromCloud({ force: true });
+        rawUser = db.getUserByIdentifier(loginIdent);
+      }
       if (!rawUser) {
         return sendJson(res, 401, { error: 'Invalid username/email or password.' });
+      }
+      if (rawUser.status === 'pending_claim' || !rawUser.password_hash) {
+        await syncBackendDirectoryFromCloud({ force: true });
+        rawUser = db.getUserByIdentifier(loginIdent) || rawUser;
       }
       if (rawUser.status === 'pending_claim' || !rawUser.password_hash) {
         return sendJson(res, 403, {
@@ -350,7 +437,11 @@ export const server = http.createServer(async (req, res) => {
         });
       }
       if (!verifyPassword(body.password || '', rawUser.password_hash)) {
-        return sendJson(res, 401, { error: 'Invalid username/email or password.' });
+        await syncBackendDirectoryFromCloud({ force: true });
+        rawUser = db.getUserByIdentifier(loginIdent) || rawUser;
+        if (!verifyPassword(body.password || '', rawUser.password_hash)) {
+          return sendJson(res, 401, { error: 'Invalid username/email or password.' });
+        }
       }
 
       if (rawUser.two_factor_enabled) {
@@ -389,11 +480,16 @@ export const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/auth/new-employee/verify' && req.method === 'POST') {
       const body = await readJsonBody(req);
+      await syncBackendDirectoryFromCloud({ force: false });
       if (body.claim) {
         db.upsertClaimedEmployeeFromToken(decodePortableToken(body.claim));
       }
       const ident = body.identifier ?? body.username ?? body.email ?? '';
-      const rawUser = db.getUserByEmailAndEmpNo(ident, body.employeeNumber);
+      let rawUser = db.getUserByEmailAndEmpNo(ident, body.employeeNumber);
+      if (!rawUser) {
+        await syncBackendDirectoryFromCloud({ force: true });
+        rawUser = db.getUserByEmailAndEmpNo(ident, body.employeeNumber);
+      }
       if (!rawUser) {
         return sendJson(res, 404, {
           error: 'No pre-registered employee record matched that Username/Email and Employee Number. Please confirm your details with an Admin.'
@@ -489,6 +585,7 @@ export const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/auth/new-employee/activate' && req.method === 'POST') {
       const body = await readJsonBody(req);
+      await syncBackendDirectoryFromCloud({ force: false });
       if (body.claim) {
         db.upsertClaimedEmployeeFromToken(decodePortableToken(body.claim));
       }
@@ -501,8 +598,14 @@ export const server = http.createServer(async (req, res) => {
         twoFactorEnabled: body.twoFactorEnabled !== false
       });
       const sanitizedUser = db.sanitizeUser(activatedRaw);
+      const exportedUser = db.exportUserForCloudDirectory(activatedRaw.id);
+      if (exportedUser) {
+        await pushBackendDirectoryToCloud({ users: [exportedUser] }, 'employee_activated');
+      }
 
-      const portablePwHash = createPortableSha256PasswordHash(body.password);
+      const portablePwHash = activatedRaw.password_hash?.startsWith('sha256:')
+        ? activatedRaw.password_hash
+        : createPortableSha256PasswordHash(body.password);
       const syncToken = encodePortableToken({
         t: 'pwd_ready',
         id: sanitizedUser.id,
@@ -564,6 +667,7 @@ export const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/auth/admin-invite/accept' && req.method === 'POST') {
       const body = await readJsonBody(req);
+      await syncBackendDirectoryFromCloud({ force: false });
       const adminUser = db.acceptAdminInvite({
         inviteToken: body.inviteToken,
         email: body.email,
@@ -572,6 +676,17 @@ export const server = http.createServer(async (req, res) => {
         phone: body.phone,
         employeeNumber: body.employeeNumber
       });
+      const exportedAdmin = db.exportUserForCloudDirectory(adminUser.id);
+      const matchingInvites = db
+        .listAdminInvites()
+        .filter((i) => i.inviteToken === String(body.inviteToken || '').trim());
+      await pushBackendDirectoryToCloud(
+        {
+          users: exportedAdmin ? [exportedAdmin] : [],
+          adminInvites: matchingInvites
+        },
+        'admin_invite_accepted'
+      );
 
       const liveSms = isLiveTwilioConfigured();
       const otp = db.createOtpChallenge(adminUser.id, adminUser.phone, 'admin_2fa', liveSms);
@@ -593,11 +708,16 @@ export const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/auth/password-reset/request' && req.method === 'POST') {
       const body = await readJsonBody(req);
+      await syncBackendDirectoryFromCloud({ force: false });
       const cleanEmail = String(body.email || '').trim().toLowerCase();
       if (!cleanEmail || !cleanEmail.includes('@')) {
         return sendJson(res, 400, { error: 'Please enter your registered email address.' });
       }
-      const rawUser = db.getUserByEmail(cleanEmail);
+      let rawUser = db.getUserByEmail(cleanEmail);
+      if (!rawUser) {
+        await syncBackendDirectoryFromCloud({ force: true });
+        rawUser = db.getUserByEmail(cleanEmail);
+      }
       if (!rawUser) {
         return sendJson(res, 404, { error: 'No account was found matching that email address.' });
       }
@@ -646,6 +766,10 @@ export const server = http.createServer(async (req, res) => {
         return sendJson(res, 400, { error: verified.error });
       }
       const updatedUser = db.resetUserPassword(verified.userId, body.newPassword);
+      const exportedUser = db.exportUserForCloudDirectory(updatedUser.id);
+      if (exportedUser) {
+        await pushBackendDirectoryToCloud({ users: [exportedUser] }, 'password_reset_confirmed');
+      }
       const token = db.createSession(updatedUser.id);
       return sendJson(res, 200, { ok: true, token, user: updatedUser });
     }
@@ -682,6 +806,10 @@ export const server = http.createServer(async (req, res) => {
       if (!user) return;
       const body = await readJsonBody(req);
       const updatedUser = db.completeOnboardingSetup(user.id, body);
+      const exportedUser = db.exportUserForCloudDirectory(updatedUser.id);
+      if (exportedUser) {
+        await pushBackendDirectoryToCloud({ users: [exportedUser] }, 'onboarding_setup');
+      }
 
       // 1. Send Welcome Packet Email
       const packet = buildWelcomePacketEmail({
@@ -744,6 +872,11 @@ export const server = http.createServer(async (req, res) => {
             new Date().toISOString(),
             user.id
           );
+      }
+
+      const exportedUser = db.exportUserForCloudDirectory(user.id);
+      if (exportedUser) {
+        await pushBackendDirectoryToCloud({ users: [exportedUser] }, 'account_preferences_updated');
       }
 
       return sendJson(res, 200, { user: db.sanitizeUser(db.getUserById(user.id)) });
@@ -1417,6 +1550,9 @@ export const server = http.createServer(async (req, res) => {
         ? body.records
         : parseCsvRecords(body.csvText || '');
       const summary = db.importWorkforceRecords(records);
+      if (summary.totalProcessed > 0) {
+        await pushBackendDirectoryToCloud(null, 'analytics_imported');
+      }
       return sendJson(res, 200, { importSummary: summary, analytics: db.computeWorkforceAnalytics() });
     }
 
@@ -1452,6 +1588,9 @@ export const server = http.createServer(async (req, res) => {
     if (pathname === '/api/admin/overview' && req.method === 'GET') {
       const user = requireAdmin(req, res);
       if (!user) return;
+      const forceSync = urlObj.searchParams.get('forceSync') === '1';
+      await syncBackendDirectoryFromCloud({ force: forceSync, pushBackfill: true });
+      await syncBackendKbFromCloud({ force: forceSync });
       const adminAlerts = db.getAdminAlertsSummary();
       return sendJson(res, 200, {
         users: db.listAllUsersForAdmin(),
@@ -1478,7 +1617,12 @@ export const server = http.createServer(async (req, res) => {
       const user = requireAdmin(req, res);
       if (!user) return;
       const body = await readJsonBody(req);
+      await syncBackendDirectoryFromCloud({ force: false });
       const created = db.createPreRegisteredEmployee(body);
+      const exportedCreated = db.exportUserForCloudDirectory(created.id);
+      if (exportedCreated) {
+        await pushBackendDirectoryToCloud({ users: [exportedCreated] }, 'employee_created');
+      }
 
       const configuredWebUrl = (db.getSetting('public_web_app_url') || process.env.PUBLIC_WEB_APP_URL || '')
         .trim()
@@ -1652,6 +1796,10 @@ export const server = http.createServer(async (req, res) => {
       const targetId = decodeURIComponent(pathname.slice('/api/admin/users/'.length));
       const body = await readJsonBody(req);
       const updated = db.updateUserAdminFields(targetId, body, user);
+      const exportedUpdated = db.exportUserForCloudDirectory(targetId);
+      if (exportedUpdated) {
+        await pushBackendDirectoryToCloud({ users: [exportedUpdated] }, 'user_updated');
+      }
       return sendJson(res, 200, {
         ok: true,
         user: updated,
@@ -1666,6 +1814,8 @@ export const server = http.createServer(async (req, res) => {
       if (!user) return;
       const targetId = decodeURIComponent(pathname.slice('/api/admin/users/'.length));
       const deletedUser = db.deleteUserByAdmin(targetId, user);
+      const tombstones = buildUserDeletionTombstones(deletedUser, new Date().toISOString());
+      await pushBackendDirectoryToCloud({ deletedUserKeys: tombstones }, 'user_deleted');
       const adminAlerts = db.getAdminAlertsSummary();
       return sendJson(res, 200, {
         ok: true,
@@ -1685,6 +1835,7 @@ export const server = http.createServer(async (req, res) => {
       const user = requireAdmin(req, res);
       if (!user) return;
       const body = await readJsonBody(req);
+      await syncBackendDirectoryFromCloud({ force: false });
       const createdAdmin = db.createManualAdmin({
         username: body.username,
         password: body.password,
@@ -1696,6 +1847,10 @@ export const server = http.createServer(async (req, res) => {
         jobRole: body.jobRole,
         createdByUser: user
       });
+      const exportedAdmin = db.exportUserForCloudDirectory(createdAdmin.id);
+      if (exportedAdmin) {
+        await pushBackendDirectoryToCloud({ users: [exportedAdmin] }, 'admin_created');
+      }
 
       const configuredWebUrl = (db.getSetting('public_web_app_url') || process.env.PUBLIC_WEB_APP_URL || '')
         .trim()
@@ -1744,7 +1899,9 @@ export const server = http.createServer(async (req, res) => {
       const user = requireAdmin(req, res);
       if (!user) return;
       const body = await readJsonBody(req);
+      await syncBackendDirectoryFromCloud({ force: false });
       const invite = db.createAdminInvite({ email: body.email, invitedByUser: user });
+      await pushBackendDirectoryToCloud({ adminInvites: [invite] }, 'admin_invited');
       const configuredWebUrl = (db.getSetting('public_web_app_url') || process.env.PUBLIC_WEB_APP_URL || '')
         .trim()
         .replace(/\/+$/, '');
@@ -1848,8 +2005,11 @@ export const server = http.createServer(async (req, res) => {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   if (process.env.NODE_ENV !== 'test' && process.env.DISABLE_CLOUD_KB_SYNC !== '1') {
     globalThis.__PAG_ENABLE_CLOUD_KB_SYNC_IN_NODE__ = true;
+    globalThis.__PAG_ENABLE_CLOUD_DIR_SYNC_IN_NODE__ = true;
+    syncBackendDirectoryFromCloud({ force: true, pushBackfill: true });
     syncBackendKbFromCloud({ force: true });
     setInterval(() => {
+      syncBackendDirectoryFromCloud({ force: false });
       syncBackendKbFromCloud({ force: false });
     }, 10000).unref();
   }

@@ -14,6 +14,13 @@ import {
   resolveKbDateIso,
   mergeKbArticles
 } from './knowledge_base.mjs';
+import {
+  isCloudSyncableUser,
+  sanitizeUserForCloudDirectory,
+  buildUserDeletionTombstones,
+  userDirectoryKeys,
+  dirEmpNumbersMatch
+} from '../web_app/engine/cloud_directory_sync.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_DB_DIR = path.join(__dirname, 'data');
@@ -29,12 +36,28 @@ const DEFAULT_MENTORS_BY_LOCATION = {
 
 export function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(String(password), salt, 64).toString('hex');
-  return `${salt}:${derived}`;
+  const digest = crypto
+    .createHash('sha256')
+    .update(`${salt}:${String(password)}`, 'utf8')
+    .digest('hex');
+  return `sha256:${salt}:${digest}`;
 }
 
 export function verifyPassword(password, storedHash) {
-  if (!storedHash || !storedHash.includes(':')) return false;
+  if (!storedHash) return false;
+  if (storedHash.startsWith('sha256:') || storedHash.startsWith('sha256$')) {
+    const parts = storedHash.split(storedHash.startsWith('sha256:') ? ':' : '$');
+    if (parts.length !== 3) return false;
+    const [, salt, expectedHex] = parts;
+    const actualBuf = Buffer.from(
+      crypto.createHash('sha256').update(`${salt}:${String(password)}`, 'utf8').digest('hex'),
+      'hex'
+    );
+    const expectedBuf = Buffer.from(String(expectedHex || '').toLowerCase(), 'hex');
+    if (actualBuf.length === 0 || actualBuf.length !== expectedBuf.length) return false;
+    return crypto.timingSafeEqual(actualBuf, expectedBuf);
+  }
+  if (!storedHash.includes(':')) return false;
   const [salt, keyHex] = storedHash.split(':');
   const derived = crypto.scryptSync(String(password), salt, 64);
   const keyBuf = Buffer.from(keyHex, 'hex');
@@ -2402,6 +2425,13 @@ export class OnboardingDatabase {
     }
 
     const deletedUser = this.sanitizeUser(raw);
+    const nowIso = new Date().toISOString();
+    const tombstones = buildUserDeletionTombstones(deletedUser, nowIso);
+    if (Object.keys(tombstones).length > 0) {
+      const curTombstones = this.getDeletedUserKeysMap();
+      Object.assign(curTombstones, tombstones);
+      this.setSetting('dir_deleted_user_keys', JSON.stringify(curTombstones));
+    }
 
     this.db.exec('BEGIN');
     try {
@@ -2426,6 +2456,249 @@ export class OnboardingDatabase {
     }
 
     return deletedUser;
+  }
+
+  getDeletedUserKeysMap() {
+    try {
+      const parsed = JSON.parse(this.getSetting('dir_deleted_user_keys') || '{}');
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  exportUserForCloudDirectory(userId) {
+    const raw = this.getUserById(userId);
+    if (!raw) return null;
+    const safe = this.sanitizeUser(raw);
+    return sanitizeUserForCloudDirectory({
+      ...safe,
+      passwordHash: raw.password_hash || '',
+      cloudSyncedUser: true
+    });
+  }
+
+  exportDirectoryCloudPayload() {
+    const rows = this.db.prepare('SELECT * FROM users ORDER BY created_at DESC').all();
+    const users = [];
+    for (const row of rows) {
+      const safe = this.sanitizeUser(row);
+      const candidate = {
+        ...safe,
+        passwordHash: row.password_hash || ''
+      };
+      if (isCloudSyncableUser(candidate)) {
+        const cleaned = sanitizeUserForCloudDirectory({ ...candidate, cloudSyncedUser: true });
+        if (cleaned) users.push(cleaned);
+      }
+    }
+    return {
+      users,
+      adminInvites: this.listAdminInvites(),
+      deletedUserKeys: this.getDeletedUserKeysMap()
+    };
+  }
+
+  mergeDirectoryCloudPayload(incoming) {
+    if (!incoming || typeof incoming !== 'object') return false;
+    let changed = false;
+
+    const deletedKeys = this.getDeletedUserKeysMap();
+    if (incoming.deletedUserKeys && typeof incoming.deletedUserKeys === 'object') {
+      for (const [k, ts] of Object.entries(incoming.deletedUserKeys)) {
+        if (k === 'emp:8886') continue;
+        const nextTs = String(ts || '');
+        if (nextTs && (!deletedKeys[k] || nextTs > deletedKeys[k])) {
+          deletedKeys[k] = nextTs;
+          changed = true;
+        }
+      }
+      this.setSetting('dir_deleted_user_keys', JSON.stringify(deletedKeys));
+    }
+
+    const latestTombstoneFor = (uObj) => {
+      if (!uObj || dirEmpNumbersMatch(uObj.employeeNumber ?? uObj.employee_number, '8886')) {
+        return '';
+      }
+      let latest = '';
+      for (const k of userDirectoryKeys(uObj)) {
+        const ts = String(deletedKeys[k] || '');
+        if (ts && ts > latest) latest = ts;
+      }
+      return latest;
+    };
+
+    // Delete any non-8886 local users superseded by tombstones
+    const existingRows = this.db.prepare('SELECT * FROM users').all();
+    for (const r of existingRows) {
+      const delTs = latestTombstoneFor(r);
+      const uTs = String(r.updated_at || r.created_at || '');
+      if (delTs && (!uTs || delTs >= uTs)) {
+        // Avoid deleting sole active admin
+        if (r.role_type === 'admin' && r.status === 'active' && this.listActiveAdmins().length <= 1) {
+          continue;
+        }
+        this.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(r.id);
+        this.db.prepare('DELETE FROM otp_challenges WHERE user_id = ?').run(r.id);
+        this.db.prepare('DELETE FROM users WHERE id = ?').run(r.id);
+        changed = true;
+      }
+    }
+
+    // Upsert incoming synced users & Administrators
+    if (Array.isArray(incoming.users)) {
+      const allRows = () => this.db.prepare('SELECT * FROM users').all();
+      for (const rawInc of incoming.users) {
+        const inc = sanitizeUserForCloudDirectory(rawInc);
+        if (!inc) continue;
+        const incTs = String(inc.updatedAt || inc.createdAt || '');
+        const delTs = latestTombstoneFor(inc);
+        if (delTs && (!incTs || delTs >= incTs)) continue;
+
+        if (delTs && incTs > delTs) {
+          for (const k of userDirectoryKeys(inc)) {
+            if (deletedKeys[k] && deletedKeys[k] < incTs) {
+              delete deletedKeys[k];
+            }
+          }
+          this.setSetting('dir_deleted_user_keys', JSON.stringify(deletedKeys));
+        }
+
+        const matchedRow = allRows().find(
+          (r) =>
+            r.id === inc.id ||
+            dirEmpNumbersMatch(r.employee_number, inc.employeeNumber) ||
+            String(r.email || '').trim().toLowerCase() === inc.email.toLowerCase() ||
+            (inc.username &&
+              r.username &&
+              String(r.username).trim().toLowerCase() === inc.username.toLowerCase())
+        );
+
+        if (!matchedRow) {
+          const isAdmin = inc.roleType === 'admin';
+          const systems = {
+            crm: {
+              label: 'CDK Modern Retail CRM & VinSolutions',
+              status: isAdmin || inc.status === 'active' ? 'Provisioned' : 'Pending Onboarding',
+              username: inc.username || inc.email,
+              loginUrl: 'https://launch.cdkunify.com'
+            },
+            dms: {
+              label: 'CDK Drive / Dealertrack DMS',
+              status: isAdmin || inc.status === 'active' ? 'Provisioned' : 'Pending Onboarding',
+              username: `PAG-${inc.employeeNumber}`,
+              loginUrl: 'https://www.dealertrack.com'
+            }
+          };
+          const metrics = isAdmin
+            ? { createdManuallyByAdmin: 'Cloud Directory Sync', createdManuallyAt: inc.createdAt }
+            : {};
+          this.db.prepare(`
+            INSERT INTO users (
+              id, name, username, email, employee_number, password_hash, phone, two_factor_enabled,
+              role_type, job_role, location, start_date, sold_cars_before, sold_where, sold_at_preston_before,
+              supervisor_name, supervisor_email, assigned_mentor_name, assigned_mentor_email,
+              manager_welcome_sent, status, onboarding_completed, system_access_json, metrics_json,
+              created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `).run(
+            inc.id,
+            inc.name,
+            inc.username || '',
+            inc.email,
+            inc.employeeNumber,
+            inc.passwordHash || '',
+            inc.phone || '',
+            inc.twoFactorEnabled === false ? 0 : 1,
+            inc.roleType,
+            inc.jobRole,
+            inc.location,
+            inc.startDate || inc.createdAt.slice(0, 10),
+            inc.soldCarsBefore ? 1 : 0,
+            inc.soldWhere || '',
+            inc.soldAtPrestonBefore ? 1 : 0,
+            inc.supervisorName || 'Theresa Whalen',
+            inc.supervisorEmail || 'twhalen@prestonmotor.com',
+            inc.assignedMentorName || 'Theresa Whalen',
+            inc.assignedMentorEmail || 'twhalen@prestonmotor.com',
+            isAdmin || inc.status === 'active' ? 1 : 0,
+            inc.status,
+            inc.onboardingCompleted ? 1 : 0,
+            JSON.stringify(systems),
+            JSON.stringify(metrics),
+            inc.createdAt,
+            inc.updatedAt
+          );
+          changed = true;
+        } else {
+          const curTs = String(matchedRow.updated_at || matchedRow.created_at || '');
+          if (
+            incTs > curTs ||
+            (!matchedRow.password_hash && Boolean(inc.passwordHash)) ||
+            (!matchedRow.username && Boolean(inc.username)) ||
+            (matchedRow.role_type !== 'admin' && inc.roleType === 'admin')
+          ) {
+            this.db.prepare(`
+              UPDATE users
+              SET name = ?, username = ?, email = ?, password_hash = ?, phone = ?,
+                  role_type = ?, job_role = ?, location = ?, supervisor_name = ?,
+                  assigned_mentor_name = ?, assigned_mentor_email = ?, status = ?,
+                  onboarding_completed = ?, updated_at = ?
+              WHERE id = ?
+            `).run(
+              inc.name || matchedRow.name,
+              inc.username || matchedRow.username || '',
+              inc.email || matchedRow.email,
+              inc.passwordHash || matchedRow.password_hash || '',
+              inc.phone || matchedRow.phone || '',
+              inc.roleType || matchedRow.role_type,
+              inc.jobRole || matchedRow.job_role,
+              inc.location || matchedRow.location,
+              inc.supervisorName || matchedRow.supervisor_name,
+              inc.assignedMentorName || matchedRow.assigned_mentor_name,
+              inc.assignedMentorEmail || matchedRow.assigned_mentor_email,
+              inc.status || matchedRow.status,
+              inc.onboardingCompleted || matchedRow.onboarding_completed ? 1 : 0,
+              incTs >= curTs ? incTs : curTs,
+              matchedRow.id
+            );
+            changed = true;
+          }
+        }
+      }
+    }
+
+    // Merge Admin Invites
+    if (Array.isArray(incoming.adminInvites)) {
+      for (const inv of incoming.adminInvites) {
+        if (!inv?.inviteToken || !inv?.email) continue;
+        const ex = this.db
+          .prepare('SELECT * FROM admin_invites WHERE invite_token = ?')
+          .get(inv.inviteToken);
+        if (!ex) {
+          this.db.prepare(`
+            INSERT INTO admin_invites (id, email, invite_token, invited_by_user_id, invited_by_name, status, created_at, accepted_at)
+            VALUES (?, ?, ?, '', ?, ?, ?, ?)
+          `).run(
+            inv.id || crypto.randomUUID(),
+            String(inv.email).trim().toLowerCase(),
+            String(inv.inviteToken).trim(),
+            inv.invitedByName || 'Platform Administrator',
+            inv.status || 'pending',
+            inv.createdAt || new Date().toISOString(),
+            inv.acceptedAt || null
+          );
+          changed = true;
+        } else if (ex.status !== 'accepted' && inv.status === 'accepted') {
+          this.db
+            .prepare("UPDATE admin_invites SET status = 'accepted', accepted_at = ? WHERE id = ?")
+            .run(inv.acceptedAt || new Date().toISOString(), ex.id);
+          changed = true;
+        }
+      }
+    }
+
+    return changed;
   }
 
   getUserCheckIns(userId) {

@@ -1,10 +1,74 @@
 {
   "version": 1,
-  "kbRevision": 1,
-  "updatedAt": "2026-12-09T02:15:00.000Z",
-  "customKbArticles": [],
+  "kbRevision": 2,
+  "updatedAt": "2026-12-10T21:41:54.785Z",
+  "customKbArticles": [
+    {
+      "id": "kb-custom-1796937990762",
+      "title": "How to locate a new Ford or Lincoln",
+      "category": "Product & Lot Operations • Sales Process",
+      "categories": [
+        "Product & Lot Operations",
+        "Sales Process"
+      ],
+      "section": "sales",
+      "source": "PAG Admin Official Update (Obi Onyeador)",
+      "tags": [
+        "locate",
+        "vehicle locator",
+        "inventory",
+        "ford",
+        "lincoln"
+      ],
+      "directAnswer": "Use Vehicle Locator to find a New Ford or Lincoln",
+      "content": "Use Vehicle Locator to find a New Ford or Lincoln",
+      "status": "approved",
+      "submittedByUserId": "u-obi-8886",
+      "submittedByName": "Obi Onyeador",
+      "submittedByEmail": "sending2obi@gmail.com",
+      "submittedByRole": "Chief AI Officer & Platform Admin",
+      "submittedByLocation": "Preston Hyundai of Millsboro",
+      "createdAt": "2026-12-10T16:26:30.762375",
+      "uploadedAt": "2026-12-10T16:26:30.762375",
+      "updatedAt": "2026-12-10T16:26:30.762375",
+      "uploadedDateLabel": "Dec 10, 2026",
+      "attachments": [
+        {
+          "id": "kb-att-1796937990762-0-5629",
+          "articleId": "kb-custom-1796937990762",
+          "fileName": "Standard Operating Procedure_ Locating a Ford or Lincoln Vehicle.pdf",
+          "mimeType": "application/pdf",
+          "sizeBytes": 1115600,
+          "sizeLabel": "1.06 MB",
+          "textExcerpt": "",
+          "uploadedByUserId": "u-obi-8886",
+          "uploadedByName": "Obi Onyeador",
+          "createdAt": "2026-12-10T16:26:30.762661",
+          "uploadedDateLabel": "Dec 10, 2026"
+        }
+      ],
+      "attachmentCount": 1
+    }
+  ],
   "kbEditSuggestions": [],
-  "kbAttachments": [],
+  "kbAttachments": [
+    {
+      "id": "kb-att-1796937990762-0-5629",
+      "articleId": "kb-custom-1796937990762",
+      "fileName": "Standard Operating Procedure_ Locating a Ford or Lincoln Vehicle.pdf",
+      "mimeType": "application/pdf",
+      "sizeBytes": 1115600,
+      "sizeLabel": "1.06 MB",
+      "textExcerpt": "",
+      "uploadedByUserId": "u-obi-8886",
+      "uploadedByName": "Obi Onyeador",
+      "createdAt": "2026-12-10T16:26:30.762661",
+      "uploadedDateLabel": "Dec 10, 2026",
+      "cloudUrl": "https://sending2obi-888.github.io/preston-onboarding/kb_files/cloud/kb-att-1796937990762-0-5629_Standard_Operating_Procedure__Locating_a_Ford_or_Lincoln_Vehicle.pdf",
+      "externalUrl": "",
+      "staticPath": "kb_files/cloud/kb-att-1796937990762-0-5629_Standard_Operating_Procedure__Locating_a_Ford_or_Lincoln_Vehicle.pdf"
+    }
+  ],
   "deletedKbArticleIds": {},
   "deletedKbAttachmentIds": {},
   "announcements": []

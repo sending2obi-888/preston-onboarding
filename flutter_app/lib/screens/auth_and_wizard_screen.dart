@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import '../services/onboarding_service.dart';
@@ -12,6 +13,8 @@ class AuthScreen extends StatefulWidget {
 class _AuthScreenState extends State<AuthScreen> {
   String _mode = 'login'; // 'login' | 'new_emp' | 'admin_invite' | 'otp'
   bool _busy = false;
+  bool _obscureLoginPw = true;
+  bool _enableBiometricOnLogin = false;
   String? _error;
   String? _successMessage;
 
@@ -165,6 +168,24 @@ class _AuthScreenState extends State<AuthScreen> {
     }
   }
 
+  Future<void> _maybeCompleteBiometricEnrollment() async {
+    if (!_enableBiometricOnLogin || kIsWeb) return;
+    _enableBiometricOnLogin = false;
+    try {
+      await _svc.enableBiometricForCurrentUser(verifyPrompt: true);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Signed in! Biometric note: ${e.toString().replaceFirst('Exception: ', '')}',
+            ),
+          ),
+        );
+      }
+    }
+  }
+
   Future<void> _submitLogin() async {
     setState(() {
       _busy = true;
@@ -180,9 +201,35 @@ class _AuthScreenState extends State<AuthScreen> {
           _outboxCode = res['outboxVerificationCode']?.toString();
           _mode = 'otp';
         });
+      } else {
+        await _maybeCompleteBiometricEnrollment();
       }
     } catch (e) {
       setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _submitBiometricLogin() async {
+    if (!_svc.isBiometricEnrolledOnDevice &&
+        _loginEmailCtrl.text.trim().isNotEmpty &&
+        _loginPwCtrl.text.isNotEmpty) {
+      setState(() => _enableBiometricOnLogin = true);
+      await _submitLogin();
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+      _successMessage = null;
+    });
+    try {
+      await _svc.loginWithBiometrics();
+    } catch (e) {
+      if (mounted) {
+        setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -269,6 +316,7 @@ class _AuthScreenState extends State<AuthScreen> {
     });
     try {
       await _svc.verify2fa(_challengeId, _otpCtrl.text);
+      await _maybeCompleteBiometricEnrollment();
     } catch (e) {
       setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
     } finally {
@@ -440,11 +488,19 @@ class _AuthScreenState extends State<AuthScreen> {
   }
 
   Widget _buildLoginForm() {
+    final enrolledUser = _svc.biometricEnrolledUser;
+    final enrolledName = (enrolledUser?['name'] ?? '').toString().trim();
+    final bioBtnLabel = _svc.isBiometricEnrolledOnDevice && enrolledName.isNotEmpty
+        ? 'Sign In as $enrolledName (Fingerprint / Face)'
+        : 'Sign In with Fingerprint / Face';
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         TextField(
           controller: _loginEmailCtrl,
+          autocorrect: false,
+          enableSuggestions: false,
           decoration: const InputDecoration(
             labelText: 'Username or Email Address',
             hintText: 'e.g. Test Account or name@prestonmotor.com',
@@ -454,28 +510,75 @@ class _AuthScreenState extends State<AuthScreen> {
         const SizedBox(height: 12),
         TextField(
           controller: _loginPwCtrl,
-          obscureText: true,
-          decoration: const InputDecoration(
+          obscureText: _obscureLoginPw,
+          decoration: InputDecoration(
             labelText: 'Password',
-            border: OutlineInputBorder(),
+            border: const OutlineInputBorder(),
+            suffixIcon: IconButton(
+              tooltip: _obscureLoginPw ? 'Show password' : 'Hide password',
+              icon: Icon(
+                _obscureLoginPw
+                    ? Icons.visibility_outlined
+                    : Icons.visibility_off_outlined,
+              ),
+              onPressed: () {
+                setState(() => _obscureLoginPw = !_obscureLoginPw);
+              },
+            ),
           ),
         ),
-        Align(
-          alignment: Alignment.centerRight,
-          child: TextButton(
-            onPressed: () {
-              setState(() {
-                _error = null;
-                _successMessage = null;
-                final entered = _loginEmailCtrl.text.trim();
-                if (entered.contains('@')) {
-                  _forgotEmailCtrl.text = entered;
-                }
-                _mode = 'forgot_request';
-              });
-            },
-            child: const Text('Forgot Password?'),
-          ),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            if (!kIsWeb)
+              Expanded(
+                child: InkWell(
+                  onTap: () => setState(
+                    () => _enableBiometricOnLogin = !_enableBiometricOnLogin,
+                  ),
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: 28,
+                        height: 28,
+                        child: Checkbox(
+                          value: _enableBiometricOnLogin,
+                          onChanged: (v) => setState(
+                            () => _enableBiometricOnLogin = v == true,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      const Flexible(
+                        child: Text(
+                          'Enable Fingerprint / Face',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              )
+            else
+              const SizedBox.shrink(),
+            TextButton(
+              onPressed: () {
+                setState(() {
+                  _error = null;
+                  _successMessage = null;
+                  final entered = _loginEmailCtrl.text.trim();
+                  if (entered.contains('@')) {
+                    _forgotEmailCtrl.text = entered;
+                  }
+                  _mode = 'forgot_request';
+                });
+              },
+              child: const Text('Forgot Password?'),
+            ),
+          ],
         ),
         const SizedBox(height: 4),
         FilledButton(
@@ -485,6 +588,57 @@ class _AuthScreenState extends State<AuthScreen> {
             child: Text(_busy ? 'Verifying...' : 'Continue with Phone 2FA'),
           ),
         ),
+        if (!kIsWeb) ...[
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              const Expanded(child: Divider()),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                child: Text(
+                  'OR BIOMETRIC LOGIN',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.6,
+                    color: Colors.grey.shade600,
+                  ),
+                ),
+              ),
+              const Expanded(child: Divider()),
+            ],
+          ),
+          const SizedBox(height: 10),
+          OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(
+              foregroundColor: const Color(0xFF1363C6),
+              backgroundColor: const Color(0xFFF0F7FF),
+              side: const BorderSide(color: Color(0xFF60A5FA), width: 1.4),
+            ),
+            onPressed: _busy ? null : _submitBiometricLogin,
+            icon: const Icon(Icons.fingerprint, size: 21),
+            label: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              child: Text(
+                bioBtnLabel,
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            _svc.isBiometricEnrolledOnDevice
+                ? 'Tap above to authenticate with your phone\'s Fingerprint or Face Unlock.'
+                : 'First time? Enter your username & password above and tap here (or check Enable Fingerprint / Face) to link biometrics.',
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              fontSize: 11.5,
+              color: Colors.black54,
+              height: 1.35,
+            ),
+          ),
+        ],
       ],
     );
   }
@@ -723,6 +877,35 @@ class _AuthScreenState extends State<AuthScreen> {
             border: OutlineInputBorder(),
           ),
         ),
+        if (!kIsWeb) ...[
+          const SizedBox(height: 4),
+          InkWell(
+            onTap: () => setState(
+              () => _enableBiometricOnLogin = !_enableBiometricOnLogin,
+            ),
+            child: Row(
+              children: [
+                SizedBox(
+                  width: 28,
+                  height: 28,
+                  child: Checkbox(
+                    value: _enableBiometricOnLogin,
+                    onChanged: (v) => setState(
+                      () => _enableBiometricOnLogin = v == true,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                const Expanded(
+                  child: Text(
+                    'Enable Fingerprint / Face Sign-In on this device',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
         const SizedBox(height: 12),
         Row(
           children: [

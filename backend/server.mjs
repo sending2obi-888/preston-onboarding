@@ -190,14 +190,18 @@ async function syncBackendDirectoryFromCloud({ force = false, pushBackfill = fal
   if (!force && serverDirBootDone && nowMs - serverDirLastPullMs < 3500) {
     return false;
   }
-  if (serverDirActivePull) return serverDirActivePull;
+  if (serverDirActivePull) {
+    const prev = await serverDirActivePull;
+    if (!force) return prev;
+  }
 
   serverDirActivePull = (async () => {
     try {
       const firstBoot = !serverDirBootDone;
       const pulled = await pullDirectoryCloudState({
         includeCheckpoint: firstBoot || force,
-        sinceUnixSec: firstBoot ? 0 : serverDirLastEventTime
+        sinceUnixSec: firstBoot || force ? 0 : serverDirLastEventTime,
+        fullHistory: firstBoot || force
       });
       if (pulled.maxEventTime > serverDirLastEventTime) {
         serverDirLastEventTime = pulled.maxEventTime;
@@ -419,29 +423,46 @@ export const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       await syncBackendDirectoryFromCloud({ force: false });
       const loginIdent = body.identifier ?? body.username ?? body.email ?? '';
-      let rawUser = db.getUserByIdentifier(loginIdent);
-      if (!rawUser) {
+      const enteredPw = String(body.password ?? '');
+      const checkPw = (pw, hash) => {
+        if (!hash) return false;
+        if (verifyPassword(pw, hash)) return true;
+        const trimmed = pw.trim();
+        return trimmed !== pw && trimmed.length >= 8 ? verifyPassword(trimmed, hash) : false;
+      };
+
+      let candidates = db.getAllUsersByIdentifier(loginIdent);
+      if (candidates.length === 0) {
         await syncBackendDirectoryFromCloud({ force: true });
-        rawUser = db.getUserByIdentifier(loginIdent);
+        candidates = db.getAllUsersByIdentifier(loginIdent);
       }
-      if (!rawUser) {
+      if (candidates.length === 0) {
         return sendJson(res, 401, { error: 'Invalid username/email or password.' });
       }
-      if (rawUser.status === 'pending_claim' || !rawUser.password_hash) {
+
+      let rawUser = candidates.find(
+        (c) => c.status !== 'pending_claim' && c.password_hash && checkPw(enteredPw, c.password_hash)
+      );
+
+      if (!rawUser) {
         await syncBackendDirectoryFromCloud({ force: true });
-        rawUser = db.getUserByIdentifier(loginIdent) || rawUser;
-      }
-      if (rawUser.status === 'pending_claim' || !rawUser.password_hash) {
-        return sendJson(res, 403, {
-          error: 'Your account has not created a password yet. Select "I am a New Employee" on the login screen and enter your Username (or Email) + Employee Number to receive your password setup email.'
-        });
-      }
-      if (!verifyPassword(body.password || '', rawUser.password_hash)) {
-        await syncBackendDirectoryFromCloud({ force: true });
-        rawUser = db.getUserByIdentifier(loginIdent) || rawUser;
-        if (!verifyPassword(body.password || '', rawUser.password_hash)) {
+        candidates = db.getAllUsersByIdentifier(loginIdent);
+        if (candidates.length === 0) {
           return sendJson(res, 401, { error: 'Invalid username/email or password.' });
         }
+        rawUser = candidates.find(
+          (c) => c.status !== 'pending_claim' && c.password_hash && checkPw(enteredPw, c.password_hash)
+        );
+      }
+
+      if (!rawUser) {
+        const anyHasPw = candidates.some((c) => c.status !== 'pending_claim' && Boolean(c.password_hash));
+        if (!anyHasPw) {
+          return sendJson(res, 403, {
+            error: 'Your account has not created a password yet. Select "I am a New Employee" on the login screen and enter your Username (or Email) + Employee Number to receive your password setup email.'
+          });
+        }
+        return sendJson(res, 401, { error: 'Invalid username/email or password.' });
       }
 
       if (rawUser.two_factor_enabled) {
@@ -476,6 +497,89 @@ export const server = http.createServer(async (req, res) => {
       if (!rawUser) return sendJson(res, 404, { error: 'Account not found.' });
       const token = db.createSession(rawUser.id);
       return sendJson(res, 200, { token, user: db.sanitizeUser(rawUser) });
+    }
+
+    // ---------------------------------------------------------
+    // BIOMETRIC AUTHENTICATION (WEBAUTHN / FINGERPRINT / FACE)
+    // ---------------------------------------------------------
+    if (pathname === '/api/auth/biometric/status' && req.method === 'GET') {
+      const currentUser = getAuthUser(req);
+      const allCreds = db.listBiometricCredentials();
+      const myCreds = currentUser ? db.listBiometricCredentials(currentUser.id) : [];
+      return sendJson(res, 200, {
+        ok: true,
+        enrolledOnDevice: allCreds.length > 0,
+        deviceCredentials: allCreds,
+        myCredentials: myCreds
+      });
+    }
+
+    if (pathname === '/api/auth/biometric/challenge' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      await syncBackendDirectoryFromCloud({ force: false });
+      const ch = db.createBiometricChallenge({
+        purpose: body.purpose || 'authenticate',
+        identifier: body.identifier || ''
+      });
+      return sendJson(res, 200, ch);
+    }
+
+    if (pathname === '/api/auth/biometric/register' && req.method === 'POST') {
+      const currentUser = getAuthUser(req);
+      if (!currentUser) return sendJson(res, 401, { error: 'Authentication required.' });
+      const body = await readJsonBody(req);
+      try {
+        const reg = db.registerBiometricCredential(currentUser, body);
+        return sendJson(res, 200, reg);
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message });
+      }
+    }
+
+    if (pathname === '/api/auth/biometric/verify' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const checked = db.verifyBiometricChallenge({
+        challengeId: body.challengeId,
+        credentialId: body.credentialId,
+        clientDataJsonB64: body.clientDataJsonB64
+      });
+      if (!checked.ok) {
+        return sendJson(res, checked.status || 401, { error: checked.error });
+      }
+      const cred = checked.credRow;
+      let rawUser =
+        db.getUserById(cred.user_id) ||
+        db.getUserByIdentifier(cred.user_email) ||
+        (cred.user_username ? db.getUserByIdentifier(cred.user_username) : null) ||
+        (cred.user_emp_no ? db.getUserByIdentifier(cred.user_emp_no) : null);
+      if (!rawUser) {
+        await syncBackendDirectoryFromCloud({ force: true });
+        rawUser =
+          db.getUserById(cred.user_id) ||
+          db.getUserByIdentifier(cred.user_email) ||
+          (cred.user_username ? db.getUserByIdentifier(cred.user_username) : null) ||
+          (cred.user_emp_no ? db.getUserByIdentifier(cred.user_emp_no) : null);
+      }
+      if (!rawUser || rawUser.status !== 'active') {
+        return sendJson(res, 403, {
+          error: 'The account linked to this biometric passkey is no longer active.'
+        });
+      }
+      db.touchBiometricCredential(cred.credential_id, rawUser.id);
+      const token = db.createSession(rawUser.id);
+      return sendJson(res, 200, {
+        ok: true,
+        requires2fa: false,
+        token,
+        user: db.sanitizeUser(rawUser)
+      });
+    }
+
+    if (pathname === '/api/auth/biometric/remove' && req.method === 'POST') {
+      const currentUser = getAuthUser(req);
+      const body = await readJsonBody(req);
+      const removed = db.removeBiometricCredential(body.credentialId || '', currentUser);
+      return sendJson(res, 200, removed);
     }
 
     if (pathname === '/api/auth/new-employee/verify' && req.method === 'POST') {

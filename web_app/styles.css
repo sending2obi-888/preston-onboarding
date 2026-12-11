@@ -1422,3 +1422,104 @@ input:focus, select:focus, textarea:focus {
   }
 }
 
+/* Password visibility toggle & Biometric (Fingerprint / Face) authentication */
+.pw-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.pw-input-wrap input {
+  width: 100%;
+  padding-right: 4.1rem;
+}
+
+.pw-toggle-btn {
+  position: absolute;
+  right: 0.45rem;
+  top: 50%;
+  transform: translateY(-50%);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-subtle);
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+  font-weight: 600;
+  padding: 0.24rem 0.56rem;
+  border-radius: 6px;
+  cursor: pointer;
+  line-height: 1.2;
+}
+
+.pw-toggle-btn:hover {
+  background: var(--brand-cobalt-soft);
+  color: var(--brand-cobalt);
+  border-color: hsl(214, 70%, 80%);
+}
+
+.biometric-enroll-opt {
+  margin: -0.15rem 0 0.75rem;
+  font-size: 0.83rem;
+}
+
+.biometric-auth-box {
+  margin-top: 0.85rem;
+}
+
+.auth-or-divider {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  margin: 0.75rem 0;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.auth-or-divider::before,
+.auth-or-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border-subtle);
+}
+
+.btn-biometric {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.55rem;
+  background: linear-gradient(135deg, hsl(215, 76%, 97%), hsl(204, 80%, 95%));
+  color: hsl(216, 78%, 28%);
+  border: 1.5px solid hsl(214, 68%, 74%);
+  font-weight: 700;
+  padding: 0.72rem 1rem;
+  border-radius: var(--radius-sm, 8px);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.08s ease;
+}
+
+.btn-biometric:hover:not(:disabled) {
+  background: linear-gradient(135deg, hsl(215, 85%, 94%), hsl(204, 88%, 91%));
+  border-color: var(--brand-cobalt);
+}
+
+.btn-biometric:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.biometric-svg-icon {
+  flex-shrink: 0;
+  color: var(--brand-cobalt);
+}
+
+.biometric-hint-text {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  text-align: center;
+  margin: 0.42rem 0 0;
+  line-height: 1.4;
+}
+
+

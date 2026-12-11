@@ -1036,8 +1036,9 @@ async function runTests() {
   // =========================================================
   const {
     DIR_CLOUD_CHECKPOINT_URL,
-    DIR_SYNC_NTFY_TOPIC
-  } = await import('../web_app/engine/cloud_directory_sync.mjs');
+    DIR_SYNC_NTFY_TOPIC,
+    DIR_FILES_NTFY_TOPIC
+  } = await import('../web_app/engine/cloud_directory_sync.mjs?v=1.0.25');
 
   let mockDirCheckpointBody = {
     id: 'ff808181a2289a8e01a2607f384063ec',
@@ -1045,6 +1046,7 @@ async function runTests() {
     data: { type: 'pag_dir_cloud_v1', version: 1, seal: '' }
   };
   let mockDirNtfyEvents = [];
+  const mockDirFileBlobs = new Map();
   let mockEventClock = 1700000100;
   const origFetch = globalThis.fetch;
 
@@ -1054,10 +1056,37 @@ async function runTests() {
 
     if (urlStr.startsWith(DIR_CLOUD_CHECKPOINT_URL)) {
       if (method === 'PUT') {
-        const parsed = JSON.parse(String(init.body || '{}'));
+        const rawBody = String(init.body || '{}');
+        // Reproduce api.restful-api.dev rejecting >1KB payloads with HTTP 500!
+        if (rawBody.length > 1000) {
+          return new Response(JSON.stringify({ error: 'Payload too large (simulated HTTP 500)' }), {
+            status: 500,
+            headers: { 'Content-Type': 'application/json' }
+          });
+        }
+        const parsed = JSON.parse(rawBody);
         mockDirCheckpointBody = { ...mockDirCheckpointBody, ...parsed };
       }
       return new Response(JSON.stringify(mockDirCheckpointBody), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+
+    if (urlStr.includes(`ntfy.sh/${DIR_FILES_NTFY_TOPIC}`) && method === 'PUT') {
+      mockEventClock += 1;
+      const snapUrl = `https://ntfy.sh/file/mock_dir_snap_${mockEventClock}.json`;
+      mockDirFileBlobs.set(snapUrl, String(init.body || '{}'));
+      return new Response(
+        JSON.stringify({ id: `file-${mockEventClock}`, attachment: { url: snapUrl } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (urlStr.startsWith('https://ntfy.sh/file/mock_dir_snap_')) {
+      const blob = mockDirFileBlobs.get(urlStr);
+      if (!blob) return new Response('Not found', { status: 404 });
+      return new Response(blob, {
         status: 200,
         headers: { 'Content-Type': 'application/json' }
       });
@@ -1124,8 +1153,9 @@ async function runTests() {
     );
     assert.ok(overviewAfterUpgrade.users.some((u) => u.username === 'yesterday_admin'));
     assert.ok(
-      mockDirCheckpointBody.data.seal.startsWith('v1:'),
-      'Yesterday local Admin was automatically encrypted and backfilled to Cloud Directory!'
+      mockDirCheckpointBody.data.type === 'pag_dir_ptr_v1' ||
+        (mockDirCheckpointBody.data.seal && mockDirCheckpointBody.data.seal.startsWith('v1:')),
+      'Yesterday local Admin was automatically encrypted and backfilled to Cloud Directory (pointer or inline)!'
     );
 
     const marcusPw = `Marcus9-${crypto.randomBytes(5).toString('hex')}!`;
@@ -1148,13 +1178,77 @@ async function runTests() {
       'Cloud checkpoint payload is fully encrypted (no cleartext usernames or passwords)'
     );
 
+    // 1b. Create Michael Alexis (#0001, malexis@prestonmotor.com), then update his password via Edit Login (PATCH)
+    const malexisPw1 = `MAlexisFirst9-${crypto.randomBytes(4).toString('hex')}!`;
+    const malexisPw2 = `MAlexisNext9-${crypto.randomBytes(4).toString('hex')}!`;
+    const malexisCreated = await standaloneApiRequest(
+      '/api/admin/admins',
+      {
+        method: 'POST',
+        body: {
+          name: 'Michael Alexis',
+          username: 'malexis@prestonmotor.com',
+          email: 'malexis@prestonmotor.com',
+          employeeNumber: '0001',
+          password: malexisPw1
+        }
+      },
+      obiTokenA
+    );
+    assert.equal(malexisCreated.ok, true);
+
+    // Simulate Device B warming up BEFORE Edit Login updates Michael Alexis's password!
+    // Save Device A workspace, switch to Device B so Device B caches malexisPw1, then switch back to Device A and Edit Login to malexisPw2!
+    const deviceAWorkspaceSnap = await exportStandaloneWorkspaceJson();
+
+    await resetStandaloneWorkspace();
+    // Device B pre-warms directory (caching malexisPw1 and bumping dirLastNtfyEventTime!)
+    await standaloneApiRequest('/api/meta', { method: 'GET' });
+    const deviceBPreEditSnap = await exportStandaloneWorkspaceJson();
+
+    // Switch back to Device A and update Michael Alexis's password via Edit Login
+    await importStandaloneWorkspaceJson(deviceAWorkspaceSnap);
+    const malexisPatched = await standaloneApiRequest(
+      `/api/admin/users/${encodeURIComponent(malexisCreated.user.id)}`,
+      {
+        method: 'PATCH',
+        body: {
+          username: 'malexis@prestonmotor.com',
+          email: 'malexis@prestonmotor.com',
+          newPassword: malexisPw2
+        }
+      },
+      obiTokenA
+    );
+    assert.equal(malexisPatched.ok, true);
+
+    // Even if ntfy live events were cleared/rate-limited and ONLY the persistent pointer checkpoint remained,
+    // Device B (which still had malexisPw1 in localStorage!) MUST pull the updated password on login!
+    mockDirNtfyEvents = [];
+    await importStandaloneWorkspaceJson(deviceBPreEditSnap);
+
+    for (const loginIdent of ['malexis@prestonmotor.com', 'malexis', 'Michael Alexis', '0001', '1']) {
+      const mLogin = await standaloneApiRequest('/api/auth/login', {
+        method: 'POST',
+        body: {
+          identifier: loginIdent,
+          password: `  ${malexisPw2}  ` // Also verifies accidental paste whitespace tolerance!
+        }
+      });
+      assert.equal(
+        mLogin.requires2fa,
+        true,
+        `Michael Alexis logs in cleanly using identifier "${loginIdent}" after Edit Login password update!`
+      );
+    }
+
     // 2. Simulate a COMPLETELY SEPARATE Browser Instance B / Mobile Device the next day (NO ?sync= URL!)
     await resetStandaloneWorkspace();
     const blankCheck = JSON.parse(await exportStandaloneWorkspaceJson());
     assert.ok(!blankCheck.users.some((u) => u.username === 'marcus_admin'));
     assert.ok(!blankCheck.users.some((u) => u.username === 'yesterday_admin'));
 
-    // Admin Obi logs in on Browser Instance B and views Admin Portal -> BOTH marcus_admin and yesterday_admin appear immediately!
+    // Admin Obi logs in on Browser Instance B and views Admin Portal -> marcus_admin, yesterday_admin, and Michael Alexis all appear immediately!
     const obiLoginB = await standaloneApiRequest('/api/auth/login', {
       method: 'POST',
       body: { identifier: '8886', password: Buffer.from('QWRtaW43MDMhMQ==', 'base64').toString('utf8') }
@@ -1176,8 +1270,14 @@ async function runTests() {
       overviewOnDeviceB.users.some((u) => u.username === 'yesterday_admin' && u.roleType === 'admin'),
       'Backfilled yesterday_admin immediately syncs onto separate Device B Admin Portal!'
     );
+    assert.ok(
+      overviewOnDeviceB.users.some(
+        (u) => u.name === 'Michael Alexis' && u.username === 'malexis@prestonmotor.com'
+      ),
+      'Michael Alexis immediately syncs onto separate Device B Admin Portal!'
+    );
 
-    // 3. Simulate a brand-new Device C where marcus_admin goes straight to the login form (before even opening Admin Portal!)
+    // 3. Simulate a brand-new Device C where marcus_admin signs in AND enrolls Biometric (Fingerprint / Face) Passkey!
     await resetStandaloneWorkspace();
     const marcusLoginOnDeviceC = await standaloneApiRequest('/api/auth/login', {
       method: 'POST',
@@ -1200,6 +1300,70 @@ async function runTests() {
     });
     assert.equal(marcus2faOnDeviceC.user.username, 'marcus_admin');
     assert.equal(marcus2faOnDeviceC.user.roleType, 'admin');
+
+    // 4. Test WebAuthn Biometric (Fingerprint / Face) Enrollment, 1-Tap Passwordless Login & Credential Removal
+    const bioCredId = `webauthn_cred_${crypto.randomBytes(16).toString('base64url')}`;
+    const bioRegRes = await standaloneApiRequest(
+      '/api/auth/biometric/register',
+      {
+        method: 'POST',
+        body: {
+          credentialId: bioCredId,
+          publicKeyB64: crypto.randomBytes(32).toString('base64url'),
+          transports: ['internal'],
+          deviceLabel: 'iPhone / iPad Face ID or Touch ID'
+        }
+      },
+      marcus2faOnDeviceC.token
+    );
+    assert.equal(bioRegRes.ok, true);
+    assert.equal(bioRegRes.myCredentials.length, 1);
+
+    // Sign out Marcus, then sign right back in using 1-tap Biometric verification (no password or SMS OTP required!)
+    await standaloneApiRequest('/api/auth/logout', { method: 'POST' }, marcus2faOnDeviceC.token);
+
+    const bioStatus = await standaloneApiRequest('/api/auth/biometric/status', { method: 'GET' });
+    assert.equal(bioStatus.enrolledOnDevice, true);
+    assert.equal(bioStatus.deviceCredentials[0].userName, 'Marcus Sterling Admin');
+
+    const bioCh = await standaloneApiRequest('/api/auth/biometric/challenge', {
+      method: 'POST',
+      body: { purpose: 'authenticate', identifier: '' }
+    });
+    assert.equal(bioCh.ok, true);
+    assert.ok(bioCh.allowCredentials.some((c) => c.credentialId === bioCredId));
+
+    const clientDataB64 = Buffer.from(
+      JSON.stringify({
+        type: 'webauthn.get',
+        challenge: bioCh.challenge,
+        origin: 'https://sending2obi-888.github.io'
+      })
+    ).toString('base64url');
+
+    const bioLoginRes = await standaloneApiRequest('/api/auth/biometric/verify', {
+      method: 'POST',
+      body: {
+        challengeId: bioCh.challengeId,
+        credentialId: bioCredId,
+        clientDataJsonB64: clientDataB64
+      }
+    });
+    assert.equal(bioLoginRes.ok, true);
+    assert.equal(bioLoginRes.requires2fa, false);
+    assert.ok(bioLoginRes.token, '1-tap Biometric login returns active session token immediately');
+    assert.equal(bioLoginRes.user.username, 'marcus_admin');
+
+    const meViaBio = await standaloneApiRequest('/api/auth/me', { method: 'GET' }, bioLoginRes.token);
+    assert.equal(meViaBio.user.username, 'marcus_admin');
+
+    // Disable biometric login on device
+    const removedBio = await standaloneApiRequest(
+      '/api/auth/biometric/remove',
+      { method: 'POST', body: { credentialId: bioCredId } },
+      bioLoginRes.token
+    );
+    assert.equal(removedBio.myCredentials.length, 0);
   } finally {
     globalThis.__PAG_ENABLE_CLOUD_DIR_SYNC_IN_NODE__ = false;
     globalThis.fetch = origFetch;

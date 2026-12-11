@@ -1,7 +1,11 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:preston_onboarding/services/onboarding_service.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   test(
       'Dart OnboardingService seals/unseals encrypted Cloud Directory payloads and interoperates 100% with Web/Node JS seal vectors',
       () {
@@ -44,5 +48,74 @@ void main() {
     expect(unsealedDart, isNotNull);
     expect(((unsealedDart!['users'] as List).first as Map)['username'],
         'mobile_admin');
+  });
+
+  test(
+      'Native BiometricPrompt enrollment, sign-out persistence, 1-tap loginWithBiometrics, and disableBiometricLogin',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    const channel = MethodChannel('com.prestonmotor.onboarding/files');
+    var promptShouldSucceed = true;
+
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (MethodCall call) async {
+      if (call.method == 'getInitialDeepLink') return null;
+      if (call.method == 'checkBiometricAvailable') {
+        return <String, dynamic>{
+          'available': true,
+          'enrolled': true,
+          'reason': 'Ready',
+        };
+      }
+      if (call.method == 'authenticateBiometric') {
+        return <String, dynamic>{
+          'ok': promptShouldSucceed,
+          'cancelled': false,
+          'error': promptShouldSucceed ? '' : 'Sensor mismatch',
+        };
+      }
+      return null;
+    });
+
+    final svc = OnboardingService.instance;
+    await svc.initialize();
+    expect(svc.biometricHardwareAvailable, isTrue);
+    expect(svc.biometricSystemEnrolled, isTrue);
+
+    // Sign in as Admin #8886 and enable Biometric Sign-In
+    final loginRes = await svc.login('8886', 'Admin703!1');
+    expect(loginRes['requires2fa'], isTrue);
+    await svc.verify2fa(
+      loginRes['challengeId'].toString(),
+      loginRes['outboxVerificationCode'].toString(),
+    );
+    expect(svc.currentUser, isNotNull);
+
+    await svc.enableBiometricForCurrentUser(verifyPrompt: true);
+    expect(svc.isBiometricEnrolledOnDevice, isTrue);
+    expect(svc.isBiometricEnabledForCurrentUser, isTrue);
+
+    // Sign out -> biometric enrollment remains linked to device for 1-tap login
+    await svc.logout();
+    expect(svc.currentUser, isNull);
+    expect(svc.isBiometricEnrolledOnDevice, isTrue);
+
+    // Failed sensor check rejects sign-in
+    promptShouldSucceed = false;
+    await expectLater(svc.loginWithBiometrics(), throwsException);
+    expect(svc.currentUser, isNull);
+
+    // 1-tap Biometric Sign-In succeeds when hardware prompt succeeds!
+    promptShouldSucceed = true;
+    await svc.loginWithBiometrics();
+    expect(svc.currentUser, isNotNull);
+    expect(svc.currentUser!['employeeNumber'], '8886');
+
+    // Disable Biometric Sign-In
+    await svc.disableBiometricLogin();
+    expect(svc.isBiometricEnrolledOnDevice, isFalse);
+
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, null);
   });
 }

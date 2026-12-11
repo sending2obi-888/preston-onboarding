@@ -16,8 +16,8 @@ import {
   SALES_TRAINING_MODULES,
   CAREER_PATHS,
   parseAndAnswerQuestion
-} from './knowledge_base.mjs';
-import { ROLEPLAY_SCENARIOS, processRoleplayTurn } from './ai_roleplay.mjs';
+} from './knowledge_base.mjs?v=1.0.25';
+import { ROLEPLAY_SCENARIOS, processRoleplayTurn } from './ai_roleplay.mjs?v=1.0.25';
 import {
   mergeKbCloudPayloads,
   publishKbCloudDelta,
@@ -25,7 +25,7 @@ import {
   subscribeKbCloudSse,
   fetchAttachmentDataUrlFromCloudUrl,
   isCloudKbSyncDisabled
-} from './cloud_kb_sync.mjs';
+} from './cloud_kb_sync.mjs?v=1.0.25';
 import {
   isCloudDirectorySyncDisabled,
   isCloudSyncableUser,
@@ -36,7 +36,7 @@ import {
   publishDirectoryCloudDelta,
   pullDirectoryCloudState,
   subscribeDirectoryCloudSse
-} from './cloud_directory_sync.mjs';
+} from './cloud_directory_sync.mjs?v=1.0.25';
 
 const STORAGE_KEY = 'pag_gh_webapp_db_v1';
 const IDB_NAME = 'pag_kb_files_idb_v1';
@@ -250,54 +250,83 @@ export function matchesUserIdentifier(userObj, rawIdentifier) {
   return false;
 }
 
-async function findUserInStoreByIdentifier(store, rawIdentifier) {
+async function verifyCandidatePasswordWeb(rawPassword, storedHash) {
+  if (!storedHash) return false;
+  const exact = String(rawPassword ?? '');
+  if (await verifyPasswordWeb(exact, storedHash)) return true;
+  const trimmed = exact.trim();
+  if (trimmed !== exact && trimmed.length >= 8) {
+    return verifyPasswordWeb(trimmed, storedHash);
+  }
+  return false;
+}
+
+async function findAllUsersInStoreByIdentifier(store, rawIdentifier) {
   const clean = String(rawIdentifier || '').trim();
-  if (!clean) return null;
+  if (!clean || !Array.isArray(store?.users)) return [];
   const lower = clean.toLowerCase();
   const compact = compactAlnumWeb(clean);
+  const seenIds = new Set();
+  const matches = [];
+  const pushMatch = (u) => {
+    if (u && u.id && !seenIds.has(u.id)) {
+      seenIds.add(u.id);
+      matches.push(u);
+    }
+  };
 
-  const byEmail = store.users.find((u) => String(u.email || '').trim().toLowerCase() === lower);
-  if (byEmail) return byEmail;
-
-  const byExactUsername = store.users.find(
-    (u) => u.username && String(u.username).trim().toLowerCase() === lower
-  );
-  if (byExactUsername) return byExactUsername;
-
+  for (const u of store.users) {
+    if (String(u.email || '').trim().toLowerCase() === lower) pushMatch(u);
+  }
+  for (const u of store.users) {
+    if (u.username && String(u.username).trim().toLowerCase() === lower) pushMatch(u);
+  }
   if (lower.includes('@')) {
     const emailDigest = await sha256Hex(lower);
-    const byAltEmailHash = store.users.find(
-      (u) => Array.isArray(u.altEmailSha256) && u.altEmailSha256.includes(emailDigest)
-    );
-    if (byAltEmailHash) return byAltEmailHash;
+    for (const u of store.users) {
+      if (Array.isArray(u.altEmailSha256) && u.altEmailSha256.includes(emailDigest)) {
+        pushMatch(u);
+      }
+    }
   }
-
-  const byExactName = store.users.find((u) => String(u.name || '').trim().toLowerCase() === lower);
-  if (byExactName) return byExactName;
-
-  const byEmpNo = store.users.find((u) => employeeNumbersMatch(u.employeeNumber, clean));
-  if (byEmpNo) return byEmpNo;
-
+  for (const u of store.users) {
+    if (String(u.name || '').trim().toLowerCase() === lower) pushMatch(u);
+  }
+  for (const u of store.users) {
+    if (employeeNumbersMatch(u.employeeNumber, clean)) pushMatch(u);
+  }
   if (compact.length >= 2) {
-    const byCompactUsername = store.users.find(
-      (u) => u.username && compactAlnumWeb(u.username) === compact
-    );
-    if (byCompactUsername) return byCompactUsername;
-
-    const byCompactName = store.users.find((u) => compactAlnumWeb(u.name) === compact);
-    if (byCompactName) return byCompactName;
+    for (const u of store.users) {
+      if (u.username && compactAlnumWeb(u.username) === compact) pushMatch(u);
+    }
+    for (const u of store.users) {
+      if (compactAlnumWeb(u.name) === compact) pushMatch(u);
+    }
   }
-
   if (!lower.includes('@')) {
-    const byLocal = store.users.find((u) => {
+    for (const u of store.users) {
       const em = String(u.email || '').trim().toLowerCase();
-      if (!em.includes('@')) return false;
-      const local = em.split('@')[0];
-      return local === lower || (compact.length >= 2 && compactAlnumWeb(local) === compact);
-    });
-    if (byLocal) return byLocal;
+      if (em.includes('@')) {
+        const local = em.split('@')[0];
+        if (local === lower || (compact.length >= 2 && compactAlnumWeb(local) === compact)) {
+          pushMatch(u);
+        }
+      }
+      const un = String(u.username || '').trim().toLowerCase();
+      if (un.includes('@')) {
+        const unLocal = un.split('@')[0];
+        if (unLocal === lower || (compact.length >= 2 && compactAlnumWeb(unLocal) === compact)) {
+          pushMatch(u);
+        }
+      }
+    }
   }
-  return null;
+  return matches;
+}
+
+async function findUserInStoreByIdentifier(store, rawIdentifier) {
+  const candidates = await findAllUsersInStoreByIdentifier(store, rawIdentifier);
+  return candidates[0] || null;
 }
 
 function findUserInStoreByIdentifierAndEmpNo(store, rawIdentifier, rawEmpNo) {
@@ -655,6 +684,8 @@ async function createInitialSeedStore({ skipDefaultAdmin = false } = {}) {
     users: [],
     sessions: [],
     otpChallenges: [],
+    biometricCredentials: [],
+    biometricChallenges: [],
     adminInvites: [],
     searchLogs: [],
     coachingSessions: [],
@@ -1211,6 +1242,12 @@ async function loadStore() {
           if (!parsed.deletedUserKeys || typeof parsed.deletedUserKeys !== 'object') {
             parsed.deletedUserKeys = {};
           }
+          if (!Array.isArray(parsed.biometricCredentials)) {
+            parsed.biometricCredentials = [];
+          }
+          if (!Array.isArray(parsed.biometricChallenges)) {
+            parsed.biometricChallenges = [];
+          }
           if (ensureAdmin8886InStore(parsed)) {
             localStorage.setItem(STORAGE_KEY, JSON.stringify(parsed));
           }
@@ -1242,6 +1279,12 @@ async function loadStore() {
   }
   if (!memoryFallbackStore.deletedUserKeys || typeof memoryFallbackStore.deletedUserKeys !== 'object') {
     memoryFallbackStore.deletedUserKeys = {};
+  }
+  if (!Array.isArray(memoryFallbackStore.biometricCredentials)) {
+    memoryFallbackStore.biometricCredentials = [];
+  }
+  if (!Array.isArray(memoryFallbackStore.biometricChallenges)) {
+    memoryFallbackStore.biometricChallenges = [];
   }
   ensureAdmin8886InStore(memoryFallbackStore);
   return memoryFallbackStore;
@@ -1338,6 +1381,9 @@ function applyCloudDirectoryPayloadIntoStore(store, incomingDirPayload) {
   if (removedIds.size > 0) {
     store.sessions = (store.sessions || []).filter((s) => !removedIds.has(s.userId));
     store.otpChallenges = (store.otpChallenges || []).filter((c) => !removedIds.has(c.userId));
+    store.biometricCredentials = (store.biometricCredentials || []).filter(
+      (c) => !removedIds.has(c.userId)
+    );
   }
 
   // 2. Upsert incoming synced users & Administrators
@@ -1465,13 +1511,15 @@ export async function syncStandaloneDirectoryFromCloud({
   }
   if (dirActivePullPromise) {
     const res = await dirActivePullPromise;
-    if (store && typeof localStorage !== 'undefined') {
-      const latest = await loadStore();
-      store.users = latest.users;
-      store.adminInvites = latest.adminInvites;
-      store.deletedUserKeys = latest.deletedUserKeys;
+    if (!force) {
+      if (store && typeof localStorage !== 'undefined') {
+        const latest = await loadStore();
+        store.users = latest.users;
+        store.adminInvites = latest.adminInvites;
+        store.deletedUserKeys = latest.deletedUserKeys;
+      }
+      return res;
     }
-    return res;
   }
 
   dirActivePullPromise = (async () => {
@@ -1479,7 +1527,8 @@ export async function syncStandaloneDirectoryFromCloud({
       const isFirstBoot = !dirInitialBootDone;
       const pulled = await pullDirectoryCloudState({
         includeCheckpoint: isFirstBoot || force,
-        sinceUnixSec: isFirstBoot ? 0 : dirLastNtfyEventTime
+        sinceUnixSec: isFirstBoot || force ? 0 : dirLastNtfyEventTime,
+        fullHistory: isFirstBoot || force
       });
       if (pulled.maxEventTime > dirLastNtfyEventTime) {
         dirLastNtfyEventTime = pulled.maxEventTime;
@@ -1487,10 +1536,17 @@ export async function syncStandaloneDirectoryFromCloud({
       dirInitialBootDone = true;
       dirLastPullAtMs = Date.now();
 
-      const targetStore = store || (await loadStore());
+      // Reload fresh store from localStorage if available so concurrent SSE updates aren't overwritten
+      const targetStore =
+        typeof localStorage !== 'undefined' ? await loadStore() : store || (await loadStore());
       let changed = false;
       if (pulled.ok) {
         changed = applyCloudDirectoryPayloadIntoStore(targetStore, pulled.state);
+      }
+      if (store && store !== targetStore) {
+        store.users = targetStore.users;
+        store.adminInvites = targetStore.adminInvites;
+        store.deletedUserKeys = targetStore.deletedUserKeys;
       }
 
       // Automatic Backfill: if this browser/device already has locally-created Admins or users
@@ -1520,6 +1576,9 @@ export async function syncStandaloneDirectoryFromCloud({
             u.cloudSyncedUser = true;
           }
           saveStore(targetStore);
+          if (store && store !== targetStore) {
+            store.users = targetStore.users;
+          }
           await publishDirectoryCloudDelta({
             users: unsyncedLocalUsers,
             adminInvites: targetStore.adminInvites || [],
@@ -2861,12 +2920,16 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
   // ---------------------------------------------------------
   if (pathname === '/api/auth/login' && method === 'POST') {
     const loginIdent = body.identifier ?? body.username ?? body.email ?? '';
-    let rawUser = await findUserInStoreByIdentifier(store, loginIdent);
-    if (!rawUser) {
+    const enteredPw = body.password || '';
+
+    let candidates = await findAllUsersInStoreByIdentifier(store, loginIdent);
+    if (candidates.length === 0) {
       await syncStandaloneDirectoryFromCloud({ store, force: true });
-      rawUser = await findUserInStoreByIdentifier(store, loginIdent);
+      const latest = await loadStore();
+      store.users = latest.users;
+      candidates = await findAllUsersInStoreByIdentifier(store, loginIdent);
     }
-    if (!rawUser) {
+    if (candidates.length === 0) {
       const hasAdmin = listActiveAdmins(store).length > 0;
       throw HttpError(
         401,
@@ -2875,29 +2938,59 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
           : 'No Administrator has been initialized in this browser yet. Click "First-Time Admin Setup" above to create your Admin login.'
       );
     }
-    if (rawUser.status === 'pending_claim' || !rawUser.passwordHash) {
-      await syncStandaloneDirectoryFromCloud({ store, force: true });
-      rawUser = (await findUserInStoreByIdentifier(store, loginIdent)) || rawUser;
-    }
-    if (rawUser.status === 'pending_claim' || !rawUser.passwordHash) {
-      throw HttpError(
-        403,
-        'Your account has not created a password yet. Select "I am a New Employee" on the login screen and enter your Username (or Email) + Employee Number to receive your password setup email.'
-      );
-    }
-    let valid = await verifyPasswordWeb(body.password || '', rawUser.passwordHash);
-    if (!valid) {
-      // Pull latest Cloud Directory in case an Admin just updated this user's password on another device
-      const pulledChanged = await syncStandaloneDirectoryFromCloud({ store, force: true });
-      if (pulledChanged) {
-        rawUser = (await findUserInStoreByIdentifier(store, loginIdent)) || rawUser;
-        valid = await verifyPasswordWeb(body.password || '', rawUser.passwordHash);
+
+    // Check if any candidate is active and matches the password right now
+    let matchedUser = null;
+    for (const cand of candidates) {
+      if (cand.status !== 'pending_claim' && cand.passwordHash) {
+        if (await verifyCandidatePasswordWeb(enteredPw, cand.passwordHash)) {
+          matchedUser = cand;
+          break;
+        }
       }
     }
-    if (!valid) {
-      throw HttpError(401, 'Invalid username/email or password. (Tip: Use "Forgot Password?" to set a new password via instant recovery code.)');
+
+    // If no local candidate matched (or only pending_claim existed), pull latest Cloud Directory
+    // unconditionally and re-check against the freshly merged store!
+    if (!matchedUser) {
+      await syncStandaloneDirectoryFromCloud({ store, force: true });
+      const latest = await loadStore();
+      store.users = latest.users;
+      store.adminInvites = latest.adminInvites;
+      store.deletedUserKeys = latest.deletedUserKeys;
+      candidates = await findAllUsersInStoreByIdentifier(store, loginIdent);
+
+      if (candidates.length === 0) {
+        throw HttpError(401, 'Invalid username/email or password.');
+      }
+
+      for (const cand of candidates) {
+        if (cand.status !== 'pending_claim' && cand.passwordHash) {
+          if (await verifyCandidatePasswordWeb(enteredPw, cand.passwordHash)) {
+            matchedUser = cand;
+            break;
+          }
+        }
+      }
     }
 
+    if (!matchedUser) {
+      const hasActiveWithPw = candidates.some(
+        (c) => c.status !== 'pending_claim' && Boolean(c.passwordHash)
+      );
+      if (!hasActiveWithPw) {
+        throw HttpError(
+          403,
+          'Your account has not created a password yet. Select "I am a New Employee" on the login screen and enter your Username (or Email) + Employee Number to receive your password setup email.'
+        );
+      }
+      throw HttpError(
+        401,
+        'Invalid username/email or password. (Tip: Use "Forgot Password?" to set a new password via instant recovery code.)'
+      );
+    }
+
+    const rawUser = matchedUser;
     if (rawUser.twoFactorEnabled) {
       const otp = await createOtpInStore(store, rawUser.id, rawUser.phone, 'login_2fa');
       dispatchStandaloneSms(store, {
@@ -2929,6 +3022,236 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
     const sessionToken = createSessionInStore(store, rawUser.id);
     saveStore(store);
     return { token: sessionToken, user: sanitizeUser(rawUser) };
+  }
+
+  // ---------------------------------------------------------
+  // BIOMETRIC AUTHENTICATION (WEBAUTHN / FINGERPRINT / FACE)
+  // ---------------------------------------------------------
+  if (pathname === '/api/auth/biometric/status' && method === 'GET') {
+    if (!Array.isArray(store.biometricCredentials)) store.biometricCredentials = [];
+    const optUser = getUserByToken(store, token);
+    const safeCreds = store.biometricCredentials.map((c) => ({
+      credentialId: c.credentialId,
+      userId: c.userId,
+      userName: c.userName,
+      userEmail: c.userEmail,
+      userUsername: c.userUsername || '',
+      roleType: c.roleType || 'employee',
+      deviceLabel: c.deviceLabel || 'This Device (Fingerprint / Face)',
+      createdAt: c.createdAt,
+      lastUsedAt: c.lastUsedAt || c.createdAt
+    }));
+    const myCreds = optUser
+      ? safeCreds.filter((c) => c.userId === optUser.id || c.userEmail === optUser.email)
+      : [];
+    return {
+      ok: true,
+      enrolledOnDevice: safeCreds.length > 0,
+      deviceCredentials: safeCreds,
+      myCredentials: myCreds
+    };
+  }
+
+  if (pathname === '/api/auth/biometric/challenge' && method === 'POST') {
+    if (!Array.isArray(store.biometricCredentials)) store.biometricCredentials = [];
+    if (!Array.isArray(store.biometricChallenges)) store.biometricChallenges = [];
+    const nowMs = Date.now();
+    store.biometricChallenges = store.biometricChallenges.filter(
+      (c) => Number(c.expiresAtMs || 0) > nowMs
+    );
+
+    const randBytes = new Uint8Array(32);
+    globalThis.crypto.getRandomValues(randBytes);
+    let bin = '';
+    for (let i = 0; i < randBytes.length; i++) bin += String.fromCharCode(randBytes[i]);
+    const b64 = typeof Buffer !== 'undefined' ? Buffer.from(randBytes).toString('base64') : btoa(bin);
+    const challenge = b64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+    const challengeId = randomUuid();
+
+    store.biometricChallenges.push({
+      id: challengeId,
+      challenge,
+      purpose: String(body?.purpose || 'authenticate'),
+      expiresAtMs: nowMs + 5 * 60 * 1000
+    });
+    saveStore(store);
+
+    const rawIdent = String(body?.identifier || '').trim();
+    let allowCreds = store.biometricCredentials;
+    if (rawIdent) {
+      const matchedUsers = await findAllUsersInStoreByIdentifier(store, rawIdent);
+      const matchedIds = new Set(matchedUsers.map((u) => u.id));
+      const matchedEmails = new Set(matchedUsers.map((u) => String(u.email || '').toLowerCase()));
+      const filtered = store.biometricCredentials.filter(
+        (c) =>
+          matchedIds.has(c.userId) ||
+          matchedEmails.has(String(c.userEmail || '').toLowerCase()) ||
+          String(c.userUsername || '').toLowerCase() === rawIdent.toLowerCase()
+      );
+      if (filtered.length > 0) {
+        allowCreds = filtered;
+      }
+    }
+
+    return {
+      ok: true,
+      challengeId,
+      challenge,
+      allowCredentials: allowCreds.map((c) => ({
+        credentialId: c.credentialId,
+        transports: Array.isArray(c.transports) ? c.transports : ['internal'],
+        userName: c.userName,
+        userEmail: c.userEmail
+      }))
+    };
+  }
+
+  if (pathname === '/api/auth/biometric/register' && method === 'POST') {
+    const authedUser = requireAuth();
+    const cleanCredId = String(body?.credentialId || '').trim();
+    if (!cleanCredId || cleanCredId.length < 8) {
+      throw HttpError(400, 'Invalid biometric credential identifier.');
+    }
+    if (!Array.isArray(store.biometricCredentials)) store.biometricCredentials = [];
+    const nowIso = new Date().toISOString();
+    const record = {
+      credentialId: cleanCredId,
+      publicKeyB64: String(body?.publicKeyB64 || '').trim(),
+      transports: Array.isArray(body?.transports) ? body.transports : ['internal'],
+      userId: authedUser.id,
+      userName: authedUser.name,
+      userEmail: authedUser.email,
+      userUsername: authedUser.username || '',
+      userEmpNo: authedUser.employeeNumber,
+      roleType: authedUser.roleType,
+      deviceLabel: String(body?.deviceLabel || 'This Device (Fingerprint / Face)').trim(),
+      createdAt: nowIso,
+      lastUsedAt: nowIso
+    };
+    const existingIdx = store.biometricCredentials.findIndex(
+      (c) => c.credentialId === cleanCredId
+    );
+    if (existingIdx >= 0) {
+      store.biometricCredentials[existingIdx] = record;
+    } else {
+      store.biometricCredentials.unshift(record);
+    }
+    saveStore(store);
+    return {
+      ok: true,
+      credential: record,
+      myCredentials: store.biometricCredentials.filter((c) => c.userId === authedUser.id)
+    };
+  }
+
+  if (pathname === '/api/auth/biometric/verify' && method === 'POST') {
+    if (!Array.isArray(store.biometricCredentials)) store.biometricCredentials = [];
+    if (!Array.isArray(store.biometricChallenges)) store.biometricChallenges = [];
+    const nowMs = Date.now();
+    const challengeId = String(body?.challengeId || '').trim();
+    const cleanCredId = String(body?.credentialId || '').trim();
+    if (!challengeId || !cleanCredId) {
+      throw HttpError(400, 'Missing biometric challenge or credential ID.');
+    }
+    const chIdx = store.biometricChallenges.findIndex(
+      (c) => c.id === challengeId && Number(c.expiresAtMs || 0) > nowMs
+    );
+    if (chIdx === -1) {
+      throw HttpError(401, 'Biometric challenge expired. Please tap Sign In with Fingerprint / Face again.');
+    }
+    const ch = store.biometricChallenges[chIdx];
+    store.biometricChallenges.splice(chIdx, 1);
+
+    if (body?.clientDataJsonB64) {
+      try {
+        const stdB64 = String(body.clientDataJsonB64).replace(/-/g, '+').replace(/_/g, '/');
+        const jsonStr =
+          typeof Buffer !== 'undefined'
+            ? Buffer.from(stdB64, 'base64').toString('utf8')
+            : atob(stdB64);
+        const clientData = JSON.parse(jsonStr);
+        if (clientData.type && clientData.type !== 'webauthn.get') {
+          throw new Error('Unexpected WebAuthn ceremony type.');
+        }
+        if (clientData.challenge && clientData.challenge !== ch.challenge) {
+          throw new Error('WebAuthn challenge mismatch.');
+        }
+      } catch (err) {
+        saveStore(store);
+        throw HttpError(401, `Biometric verification failed: ${err.message || 'invalid assertion'}`);
+      }
+    }
+
+    const cred = store.biometricCredentials.find((c) => c.credentialId === cleanCredId);
+    if (!cred) {
+      saveStore(store);
+      throw HttpError(
+        404,
+        'This Fingerprint / Face passkey is not linked to an account on this browser yet. Sign in once with your password and check "Enable Fingerprint / Face Sign-In" to link it.'
+      );
+    }
+
+    const resolveBiometricUser = (st) =>
+      st.users.find((u) => u.id === cred.userId) ||
+      st.users.find(
+        (u) =>
+          (cred.userEmail && String(u.email || '').toLowerCase() === String(cred.userEmail).toLowerCase()) ||
+          (cred.userUsername &&
+            u.username &&
+            String(u.username).toLowerCase() === String(cred.userUsername).toLowerCase()) ||
+          (cred.userEmpNo && employeeNumbersMatch(u.employeeNumber, cred.userEmpNo))
+      );
+
+    let rawUser = resolveBiometricUser(store);
+    if (!rawUser) {
+      await syncStandaloneDirectoryFromCloud({ store, force: true });
+      const latest = await loadStore();
+      store.users = latest.users;
+      store.deletedUserKeys = latest.deletedUserKeys;
+      rawUser = resolveBiometricUser(store);
+    }
+    if (!rawUser || rawUser.metrics?.exited || rawUser.status !== 'active') {
+      saveStore(store);
+      throw HttpError(403, 'The account linked to this biometric passkey is no longer active.');
+    }
+
+    cred.userId = rawUser.id;
+    cred.lastUsedAt = new Date().toISOString();
+    const sessionToken = createSessionInStore(store, rawUser.id);
+    saveStore(store);
+    return {
+      ok: true,
+      requires2fa: false,
+      token: sessionToken,
+      user: sanitizeUser(rawUser)
+    };
+  }
+
+  if (pathname === '/api/auth/biometric/remove' && method === 'POST') {
+    if (!Array.isArray(store.biometricCredentials)) store.biometricCredentials = [];
+    const optUser = getUserByToken(store, token);
+    const cleanCredId = String(body?.credentialId || '').trim();
+    if (cleanCredId) {
+      store.biometricCredentials = store.biometricCredentials.filter((c) => {
+        if (c.credentialId !== cleanCredId) return true;
+        if (optUser && c.userId !== optUser.id && optUser.roleType !== 'admin') {
+          return true;
+        }
+        return false;
+      });
+    } else if (optUser) {
+      store.biometricCredentials = store.biometricCredentials.filter(
+        (c) => c.userId !== optUser.id
+      );
+    }
+    saveStore(store);
+    return {
+      ok: true,
+      deviceCredentials: store.biometricCredentials,
+      myCredentials: optUser
+        ? store.biometricCredentials.filter((c) => c.userId === optUser.id)
+        : []
+    };
   }
 
   if (pathname === '/api/auth/password-reset/request' && method === 'POST') {
@@ -4726,6 +5049,9 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
     store.users.splice(idx, 1);
     store.sessions = store.sessions.filter((s) => s.userId !== targetId);
     store.otpChallenges = store.otpChallenges.filter((c) => c.userId !== targetId);
+    store.biometricCredentials = (store.biometricCredentials || []).filter(
+      (c) => c.userId !== targetId
+    );
     store.searchLogs = store.searchLogs.filter((s) => s.userId !== targetId);
     store.coachingSessions = store.coachingSessions.filter((c) => c.userId !== targetId);
     store.favorites = store.favorites.filter((f) => f.userId !== targetId);

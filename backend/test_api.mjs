@@ -769,6 +769,83 @@ assert.equal(
   'Deleted Admin is removed across synced instances via deletion tombstones'
 );
 
+// 4. Verify untouched seeded demo accounts (9045, 8970, 9130, 9012) are excluded from Cloud Directory export
+assert.ok(
+  !dirExport1.users.some((u) => ['9045', '8970', '9130', '9012'].includes(String(u.employeeNumber))),
+  'Untouched demo seed accounts (9045, 8970, 9130, 9012) are never exported to Cloud Directory'
+);
+
+// 5. Verify Michael Alexis multi-identifier login (email, email local-part, full name, zero-padded employee #0001 and #1)
+const malexisInitialPw = `MAlexis1-${crypto.randomBytes(4).toString('hex')}!`;
+const malexisUpdatedPw = `MAlexis2-${crypto.randomBytes(4).toString('hex')}!`;
+const malexisCreated = testDb.createManualAdmin(
+  {
+    name: 'Michael Alexis',
+    username: 'malexis@prestonmotor.com',
+    email: 'malexis@prestonmotor.com',
+    employeeNumber: '0001',
+    password: malexisInitialPw
+  },
+  actingObi
+);
+testDb.updateUserAdminFields(
+  malexisCreated.id,
+  { username: 'malexis@prestonmotor.com', email: 'malexis@prestonmotor.com', newPassword: malexisUpdatedPw },
+  actingObi
+);
+for (const ident of ['malexis@prestonmotor.com', 'malexis', 'Michael Alexis', '0001', '1']) {
+  const candidates = testDb.getAllUsersByIdentifier(ident);
+  assert.ok(
+    candidates.some((c) => c.id === malexisCreated.id && verifyPassword(malexisUpdatedPw, c.password_hash)),
+    `Michael Alexis matches login identifier "${ident}" with updated password`
+  );
+}
+
+// 6. Verify Biometric (Fingerprint / Face WebAuthn) Registration, Challenge, Verification & Removal in SQLite DB
+const malexisRaw = testDb.getUserById(malexisCreated.id);
+const fakeCredId = `cred_${crypto.randomBytes(16).toString('base64url')}`;
+const bioReg = testDb.registerBiometricCredential(malexisRaw, {
+  credentialId: fakeCredId,
+  publicKeyB64: crypto.randomBytes(32).toString('base64url'),
+  transports: ['internal'],
+  deviceLabel: 'Mac Touch ID / Passkey'
+});
+assert.equal(bioReg.ok, true);
+assert.equal(bioReg.myCredentials.length, 1);
+
+const bioChallenge = testDb.createBiometricChallenge({
+  purpose: 'authenticate',
+  identifier: 'malexis@prestonmotor.com'
+});
+assert.equal(bioChallenge.ok, true);
+assert.ok(bioChallenge.allowCredentials.some((c) => c.credentialId === fakeCredId));
+
+const validClientDataB64 = Buffer.from(
+  JSON.stringify({
+    type: 'webauthn.get',
+    challenge: bioChallenge.challenge,
+    origin: 'https://sending2obi-888.github.io'
+  })
+).toString('base64url');
+const bioVerified = testDb.verifyBiometricChallenge({
+  challengeId: bioChallenge.challengeId,
+  credentialId: fakeCredId,
+  clientDataJsonB64: validClientDataB64
+});
+assert.equal(bioVerified.ok, true, 'Biometric challenge & assertion verify cleanly');
+assert.equal(bioVerified.credRow.user_id, malexisCreated.id);
+
+// Replay of consumed challenge must fail
+const replayAttempt = testDb.verifyBiometricChallenge({
+  challengeId: bioChallenge.challengeId,
+  credentialId: fakeCredId,
+  clientDataJsonB64: validClientDataB64
+});
+assert.equal(replayAttempt.ok, false, 'Single-use biometric challenge rejects replay');
+
+const afterRemove = testDb.removeBiometricCredential(fakeCredId, malexisRaw);
+assert.equal(afterRemove.myCredentials.length, 0, 'Biometric credential removed cleanly');
+
 try { fs.unlinkSync(tmpDbPath2); } catch {}
 console.log('ALL BACKEND TESTS PASSED SUCCESSFULLY!');
 try { fs.unlinkSync(tmpDbPath); } catch {}

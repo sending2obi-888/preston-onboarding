@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import '../services/onboarding_service.dart';
@@ -2963,6 +2964,105 @@ class _AccountCareerTabState extends State<AccountCareerTab> {
             ),
           ),
         ),
+        if (!kIsWeb) ...[
+          const SizedBox(height: 10),
+          Card(
+            color: const Color(0xFFF0F7FF),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+              side: const BorderSide(color: Color(0xFF93C5FD)),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Row(
+                    children: [
+                      Icon(Icons.fingerprint, color: Color(0xFF1363C6), size: 24),
+                      SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Biometric Sign-In (Fingerprint / Face)',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    _svc.isBiometricEnabledForCurrentUser
+                        ? 'Enabled on this phone for ${u['name']}. You can sign in with 1 tap using Fingerprint or Face Unlock.'
+                        : 'Link your phone\'s Fingerprint or Face Unlock to sign in without typing your password or 2FA code.',
+                    style: const TextStyle(fontSize: 13, color: Colors.black87),
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 8,
+                    children: [
+                      FilledButton.icon(
+                        onPressed: () async {
+                          try {
+                            await _svc.enableBiometricForCurrentUser(
+                              verifyPrompt: true,
+                            );
+                            if (context.mounted) {
+                              setState(() {});
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    'Fingerprint / Face Sign-In enabled for ${u['name']}!',
+                                  ),
+                                ),
+                              );
+                            }
+                          } catch (e) {
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    e.toString().replaceFirst('Exception: ', ''),
+                                  ),
+                                ),
+                              );
+                            }
+                          }
+                        },
+                        icon: const Icon(Icons.fingerprint, size: 18),
+                        label: Text(
+                          _svc.isBiometricEnabledForCurrentUser
+                              ? 'Re-Verify Fingerprint / Face'
+                              : 'Enable Fingerprint / Face',
+                        ),
+                      ),
+                      if (_svc.isBiometricEnabledForCurrentUser)
+                        OutlinedButton(
+                          onPressed: () async {
+                            await _svc.disableBiometricLogin();
+                            if (context.mounted) {
+                              setState(() {});
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text(
+                                    'Fingerprint / Face Sign-In disabled on this phone.',
+                                  ),
+                                ),
+                              );
+                            }
+                          },
+                          child: const Text('Disable'),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
         const SizedBox(height: 10),
         Card(
           child: Padding(

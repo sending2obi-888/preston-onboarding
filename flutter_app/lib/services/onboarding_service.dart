@@ -58,10 +58,12 @@ class OnboardingService extends ChangeNotifier {
       'https://sending2obi-888.github.io/preston-onboarding/kb_cloud_snapshot.json';
 
   static const String _dirSyncNtfyTopic = 'pag_dir_sync_9c4e2a7b1d6f803e';
+  static const String _dirFilesNtfyTopic = 'pag_dir_files_9c4e2a7b1d6f803e';
   static const String _dirCloudCheckpointUrl =
       'https://api.restful-api.dev/objects/ff808181a2289a8e01a2607f384063ec';
   static const String _dirSealDomainPhrase =
       'pag-onboarding-dir-seal-v1:9c4e2a7b1d6f803e:preston-automotive';
+  final Map<String, Map<String, dynamic>> _dirAttachmentCache = {};
 
   SharedPreferences? _prefs;
   String _customServerUrl = '';
@@ -76,6 +78,26 @@ class OnboardingService extends ChangeNotifier {
   int _cloudLastNtfyEventTime = 0;
   bool _dirInitialBootDone = false;
   int _dirLastNtfyEventTime = 0;
+
+  bool biometricHardwareAvailable = false;
+  bool biometricSystemEnrolled = false;
+  String biometricStatusReason = '';
+  Map<String, dynamic>? biometricEnrolledUser;
+
+  bool get isBiometricEnrolledOnDevice =>
+      biometricEnrolledUser != null &&
+      (biometricEnrolledUser!['userId'] ?? '').toString().trim().isNotEmpty;
+
+  bool get isBiometricEnabledForCurrentUser {
+    if (currentUser == null || !isBiometricEnrolledOnDevice) return false;
+    final bId = (biometricEnrolledUser!['userId'] ?? '').toString();
+    final bEmail =
+        (biometricEnrolledUser!['email'] ?? '').toString().toLowerCase();
+    return bId == (currentUser!['id'] ?? '').toString() ||
+        (bEmail.isNotEmpty &&
+            bEmail ==
+                (currentUser!['email'] ?? '').toString().toLowerCase());
+  }
 
   Map<String, dynamic>? currentUser;
   List<Map<String, dynamic>> articles = [];
@@ -827,6 +849,15 @@ class OnboardingService extends ChangeNotifier {
     _prefs = await SharedPreferences.getInstance();
     _customServerUrl = _prefs?.getString('pag_server_url') ?? '';
     _token = _prefs?.getString('pag_auth_token') ?? '';
+    final savedBioJson = _prefs?.getString('pag_biometric_enrolled_v1') ?? '';
+    if (savedBioJson.isNotEmpty) {
+      try {
+        final parsed = jsonDecode(savedBioJson);
+        if (parsed is Map) {
+          biometricEnrolledUser = Map<String, dynamic>.from(parsed);
+        }
+      } catch (_) {}
+    }
     _initLocalFallbackDb();
 
     if (!kIsWeb) {
@@ -846,6 +877,7 @@ class OnboardingService extends ChangeNotifier {
           await _handleIncomingDeepLink(initLink);
         }
       } catch (_) {}
+      await refreshBiometricAvailability();
     }
 
     // Probe backend connectivity
@@ -858,6 +890,170 @@ class OnboardingService extends ChangeNotifier {
     _startLiveKbSyncTimer();
     isInitialized = true;
     notifyListeners();
+  }
+
+  Future<Map<String, dynamic>> refreshBiometricAvailability() async {
+    if (kIsWeb) {
+      biometricHardwareAvailable = false;
+      biometricSystemEnrolled = false;
+      biometricStatusReason = 'Use WebAuthn Passkey in browser.';
+      return {
+        'available': false,
+        'enrolled': false,
+        'reason': biometricStatusReason,
+      };
+    }
+    try {
+      final dynamic raw =
+          await _filesChannel.invokeMethod('checkBiometricAvailable');
+      if (raw is Map) {
+        final m = Map<String, dynamic>.from(raw);
+        biometricHardwareAvailable = m['available'] == true;
+        biometricSystemEnrolled = m['enrolled'] == true;
+        biometricStatusReason = (m['reason'] ?? '').toString();
+        return m;
+      }
+    } catch (_) {}
+    biometricHardwareAvailable = false;
+    biometricSystemEnrolled = false;
+    biometricStatusReason =
+        'Fingerprint / Face sensor is not available on this device.';
+    return {
+      'available': false,
+      'enrolled': false,
+      'reason': biometricStatusReason,
+    };
+  }
+
+  Future<void> enableBiometricForCurrentUser({bool verifyPrompt = true}) async {
+    if (currentUser == null) {
+      throw Exception('Please sign in first to enable Fingerprint / Face login.');
+    }
+    final status = await refreshBiometricAvailability();
+    if (status['available'] != true) {
+      throw Exception(biometricStatusReason.isNotEmpty
+          ? biometricStatusReason
+          : 'Fingerprint / Face hardware is not available on this device.');
+    }
+    if (status['enrolled'] != true) {
+      throw Exception(biometricStatusReason.isNotEmpty
+          ? biometricStatusReason
+          : 'No Fingerprint or Face is enrolled in Android Settings yet. Add Fingerprint or Face Unlock in Settings > Security.');
+    }
+
+    if (verifyPrompt) {
+      final dynamic authRaw = await _filesChannel.invokeMethod(
+        'authenticateBiometric',
+        {
+          'title': 'Enable Fingerprint / Face Sign-In',
+          'subtitle': 'Confirm biometrics for ${currentUser!['name']}',
+          'description':
+              'Touch the fingerprint sensor or look at the camera to link your account.',
+        },
+      );
+      final authMap = authRaw is Map
+          ? Map<String, dynamic>.from(authRaw)
+          : <String, dynamic>{};
+      if (authMap['ok'] != true) {
+        throw Exception(
+          (authMap['error'] ?? 'Fingerprint / Face confirmation cancelled.')
+              .toString(),
+        );
+      }
+    }
+
+    final record = <String, dynamic>{
+      'userId': (currentUser!['id'] ?? '').toString(),
+      'name': (currentUser!['name'] ?? '').toString(),
+      'email': (currentUser!['email'] ?? '').toString().toLowerCase(),
+      'username': (currentUser!['username'] ?? '').toString(),
+      'employeeNumber': (currentUser!['employeeNumber'] ?? '').toString(),
+      'roleType': (currentUser!['roleType'] ?? 'employee').toString(),
+      'enrolledAt': DateTime.now().toUtc().toIso8601String(),
+    };
+    biometricEnrolledUser = record;
+    await _prefs?.setString('pag_biometric_enrolled_v1', jsonEncode(record));
+    notifyListeners();
+  }
+
+  Future<void> disableBiometricLogin() async {
+    biometricEnrolledUser = null;
+    await _prefs?.remove('pag_biometric_enrolled_v1');
+    notifyListeners();
+  }
+
+  Future<void> loginWithBiometrics() async {
+    if (!isBiometricEnrolledOnDevice || biometricEnrolledUser == null) {
+      throw Exception(
+        'No account is linked to Fingerprint / Face on this phone yet. Check "Enable Fingerprint / Face Sign-In" and sign in once with your password to link it!',
+      );
+    }
+    final status = await refreshBiometricAvailability();
+    if (status['available'] != true || status['enrolled'] != true) {
+      throw Exception(biometricStatusReason.isNotEmpty
+          ? biometricStatusReason
+          : 'Fingerprint / Face authentication is not configured in Android Settings.');
+    }
+
+    final enrolled = biometricEnrolledUser!;
+    final displayName = (enrolled['name'] ?? enrolled['email'] ?? 'Account').toString();
+    final dynamic authRaw = await _filesChannel.invokeMethod(
+      'authenticateBiometric',
+      {
+        'title': 'Preston Onboarding Sign In',
+        'subtitle': 'Sign in as $displayName',
+        'description': 'Authenticate using your Fingerprint or Face',
+      },
+    );
+    final authMap =
+        authRaw is Map ? Map<String, dynamic>.from(authRaw) : <String, dynamic>{};
+    if (authMap['ok'] != true) {
+      if (authMap['cancelled'] == true) {
+        return;
+      }
+      throw Exception(
+        (authMap['error'] ?? 'Fingerprint / Face authentication failed.')
+            .toString(),
+      );
+    }
+
+    // Pull latest Cloud Directory so role/email/deletion tombstones are 100% up to date
+    await _pullAndMergeCloudDirectory(fullSync: true);
+
+    final targetId = (enrolled['userId'] ?? '').toString();
+    final targetEmail = (enrolled['email'] ?? '').toString().toLowerCase();
+    final targetUname = (enrolled['username'] ?? '').toString().toLowerCase();
+    final targetEmp = (enrolled['employeeNumber'] ?? '').toString();
+
+    Map<String, dynamic>? matched;
+    for (final u in _localUsers) {
+      if (targetId.isNotEmpty && (u['id'] ?? '').toString() == targetId) {
+        matched = u;
+        break;
+      }
+    }
+    matched ??= _localUsers.cast<Map<String, dynamic>?>().firstWhere(
+          (u) =>
+              u != null &&
+              ((targetEmail.isNotEmpty &&
+                      (u['email'] ?? '').toString().toLowerCase() ==
+                          targetEmail) ||
+                  (targetUname.isNotEmpty &&
+                      (u['username'] ?? '').toString().toLowerCase() ==
+                          targetUname) ||
+                  (targetEmp.isNotEmpty &&
+                      _employeeNumbersMatch(
+                          (u['employeeNumber'] ?? '').toString(), targetEmp))),
+          orElse: () => null,
+        );
+
+    if (matched == null || matched['status'] != 'active') {
+      await disableBiometricLogin();
+      throw Exception(
+          'The account linked to Fingerprint / Face is no longer active. Please sign in with your password.');
+    }
+
+    await _setSessionToken('local-session:${matched['id']}');
   }
 
   Future<bool> openExternalUrl(String url) async {
@@ -993,7 +1189,7 @@ class OnboardingService extends ChangeNotifier {
 
   void _startLiveKbSyncTimer() {
     _kbSyncTimer?.cancel();
-    _kbSyncTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+    _kbSyncTimer = Timer.periodic(const Duration(seconds: 25), (_) {
       syncKnowledgeBaseNow(silent: true);
     });
   }
@@ -1416,49 +1612,90 @@ class OnboardingService extends ChangeNotifier {
     return false;
   }
 
-  Map<String, dynamic>? _findLocalUserByIdentifier(String rawIdentifier) {
+  List<Map<String, dynamic>> _findAllLocalUsersByIdentifier(
+      String rawIdentifier) {
     final clean = rawIdentifier.trim();
-    if (clean.isEmpty) return null;
+    if (clean.isEmpty) return [];
     final lower = clean.toLowerCase();
     final compact = _compactAlnum(clean);
+    final seenIds = <String>{};
+    final matches = <Map<String, dynamic>>[];
+
+    void pushMatch(Map<String, dynamic> u) {
+      final id = (u['id'] ?? '').toString();
+      if (id.isNotEmpty && seenIds.add(id)) {
+        matches.add(u);
+      }
+    }
 
     for (final u in _localUsers) {
-      if ((u['email'] ?? '').toString().trim().toLowerCase() == lower) return u;
+      if ((u['email'] ?? '').toString().trim().toLowerCase() == lower) {
+        pushMatch(u);
+      }
     }
     for (final u in _localUsers) {
       final uname = (u['username'] ?? '').toString().trim().toLowerCase();
-      if (uname.isNotEmpty && uname == lower) return u;
+      if (uname.isNotEmpty && uname == lower) pushMatch(u);
+    }
+    if (lower.contains('@')) {
+      final emailHash = sha256Hex(lower);
+      if (_admin8886AltEmailSha256.contains(emailHash)) {
+        for (final u in _localUsers) {
+          if (_employeeNumbersMatch(
+              (u['employeeNumber'] ?? '').toString(), '8886')) {
+            pushMatch(u);
+          }
+        }
+      }
     }
     for (final u in _localUsers) {
-      if ((u['name'] ?? '').toString().trim().toLowerCase() == lower) return u;
+      if ((u['name'] ?? '').toString().trim().toLowerCase() == lower) {
+        pushMatch(u);
+      }
     }
     for (final u in _localUsers) {
       if (_employeeNumbersMatch(
           (u['employeeNumber'] ?? '').toString(), clean)) {
-        return u;
+        pushMatch(u);
       }
     }
     if (compact.length >= 2) {
       for (final u in _localUsers) {
         final uname = (u['username'] ?? '').toString();
-        if (uname.isNotEmpty && _compactAlnum(uname) == compact) return u;
+        if (uname.isNotEmpty && _compactAlnum(uname) == compact) pushMatch(u);
       }
       for (final u in _localUsers) {
-        if (_compactAlnum((u['name'] ?? '').toString()) == compact) return u;
+        if (_compactAlnum((u['name'] ?? '').toString()) == compact) {
+          pushMatch(u);
+        }
       }
     }
     if (!lower.contains('@')) {
       for (final u in _localUsers) {
         final em = (u['email'] ?? '').toString().trim().toLowerCase();
-        if (!em.contains('@')) continue;
-        final local = em.split('@').first;
-        if (local == lower ||
-            (compact.length >= 2 && _compactAlnum(local) == compact)) {
-          return u;
+        if (em.contains('@')) {
+          final local = em.split('@').first;
+          if (local == lower ||
+              (compact.length >= 2 && _compactAlnum(local) == compact)) {
+            pushMatch(u);
+          }
+        }
+        final un = (u['username'] ?? '').toString().trim().toLowerCase();
+        if (un.contains('@')) {
+          final unLocal = un.split('@').first;
+          if (unLocal == lower ||
+              (compact.length >= 2 && _compactAlnum(unLocal) == compact)) {
+            pushMatch(u);
+          }
         }
       }
     }
-    return null;
+    return matches;
+  }
+
+  Map<String, dynamic>? _findLocalUserByIdentifier(String rawIdentifier) {
+    final list = _findAllLocalUsersByIdentifier(rawIdentifier);
+    return list.isNotEmpty ? list.first : null;
   }
 
   Map<String, dynamic>? _findLocalUserByIdentifierAndEmpNo(
@@ -1605,6 +1842,27 @@ class OnboardingService extends ChangeNotifier {
     '4198372378e05a803e5cddd94e2ef4425773bf239c4e4d902580ebf4173101a8',
   };
 
+  Future<bool> _matchesLocalUserPassword(
+      Map<String, dynamic> u, String rawPassword) async {
+    final plainPw = (u['password'] ?? '').toString();
+    final pwHash = (u['passwordHash'] ?? '').toString();
+    if (pwHash.isNotEmpty) {
+      if (await _verifySha256PasswordHash(rawPassword, pwHash)) return true;
+      final trimmed = rawPassword.trim();
+      if (trimmed != rawPassword && trimmed.length >= 8) {
+        if (await _verifySha256PasswordHash(trimmed, pwHash)) return true;
+      }
+    }
+    if (plainPw.isNotEmpty) {
+      if (plainPw == rawPassword) return true;
+      final trimmed = rawPassword.trim();
+      if (trimmed != rawPassword && trimmed.length >= 8 && plainPw == trimmed) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   Future<Map<String, dynamic>> login(String identifier, String password) async {
     final cleanIdent = identifier.trim();
     if (await checkBackendReachability()) {
@@ -1620,60 +1878,52 @@ class OnboardingService extends ChangeNotifier {
     }
 
     // Standalone Android local + Cloud Directory Sync fallback
-    var didFullDirSync = false;
-    var u = _findLocalUserByIdentifier(cleanIdent);
-    if (u == null && cleanIdent.contains('@')) {
-      final emailHash = sha256Hex(cleanIdent.toLowerCase());
-      if (_admin8886AltEmailSha256.contains(emailHash)) {
-        u = _findLocalUserByIdentifier('8886');
+    var candidates = _findAllLocalUsersByIdentifier(cleanIdent);
+    Map<String, dynamic>? matchedUser;
+    for (final cand in candidates) {
+      final plainPw = (cand['password'] ?? '').toString();
+      final pwHash = (cand['passwordHash'] ?? '').toString();
+      if (cand['status'] != 'pending_claim' &&
+          (plainPw.isNotEmpty || pwHash.isNotEmpty)) {
+        if (await _matchesLocalUserPassword(cand, password)) {
+          matchedUser = cand;
+          break;
+        }
       }
-    }
-    if (u == null) {
-      await _pullAndMergeCloudDirectory(fullSync: true);
-      didFullDirSync = true;
-      u = _findLocalUserByIdentifier(cleanIdent);
-    }
-    if (u == null) throw Exception('Invalid username/email or password.');
-
-    var plainPw = (u['password'] ?? '').toString();
-    var pwHash = (u['passwordHash'] ?? '').toString();
-    if ((u['status'] == 'pending_claim' || (plainPw.isEmpty && pwHash.isEmpty)) &&
-        !didFullDirSync) {
-      await _pullAndMergeCloudDirectory(fullSync: true);
-      didFullDirSync = true;
-      u = _findLocalUserByIdentifier(cleanIdent) ?? u;
-      plainPw = (u['password'] ?? '').toString();
-      pwHash = (u['passwordHash'] ?? '').toString();
-    }
-    if (u['status'] == 'pending_claim' || (plainPw.isEmpty && pwHash.isEmpty)) {
-      throw Exception(
-          'Your account has not created a password yet. Select "New Employee" and enter your Username (or Email) + Employee Number to receive your password setup email.');
     }
 
-    var pwMatches = false;
-    if (pwHash.isNotEmpty) {
-      pwMatches = await _verifySha256PasswordHash(password, pwHash);
-    }
-    if (!pwMatches && plainPw.isNotEmpty) {
-      pwMatches = plainPw == password;
-    }
-    if (!pwMatches && !didFullDirSync) {
+    if (matchedUser == null) {
       await _pullAndMergeCloudDirectory(fullSync: true);
-      didFullDirSync = true;
-      u = _findLocalUserByIdentifier(cleanIdent) ?? u;
-      plainPw = (u['password'] ?? '').toString();
-      pwHash = (u['passwordHash'] ?? '').toString();
-      if (pwHash.isNotEmpty) {
-        pwMatches = await _verifySha256PasswordHash(password, pwHash);
+      candidates = _findAllLocalUsersByIdentifier(cleanIdent);
+      if (candidates.isEmpty) {
+        throw Exception('Invalid username/email or password.');
       }
-      if (!pwMatches && plainPw.isNotEmpty) {
-        pwMatches = plainPw == password;
+      for (final cand in candidates) {
+        final plainPw = (cand['password'] ?? '').toString();
+        final pwHash = (cand['passwordHash'] ?? '').toString();
+        if (cand['status'] != 'pending_claim' &&
+            (plainPw.isNotEmpty || pwHash.isNotEmpty)) {
+          if (await _matchesLocalUserPassword(cand, password)) {
+            matchedUser = cand;
+            break;
+          }
+        }
       }
     }
-    if (!pwMatches) {
+
+    if (matchedUser == null) {
+      final anyHasPw = candidates.any((cand) =>
+          cand['status'] != 'pending_claim' &&
+          ((cand['password'] ?? '').toString().isNotEmpty ||
+              (cand['passwordHash'] ?? '').toString().isNotEmpty));
+      if (!anyHasPw) {
+        throw Exception(
+            'Your account has not created a password yet. Select "New Employee" and enter your Username (or Email) + Employee Number to receive your password setup email.');
+      }
       throw Exception('Invalid username/email or password.');
     }
 
+    final u = matchedUser;
     _pendingLocalOtp = (100000 + Random().nextInt(899999)).toString();
     _pendingLocalUserId = u['id'] as String;
     _localOutbox.insert(0, {
@@ -2699,6 +2949,10 @@ class OnboardingService extends ChangeNotifier {
     '9202',
     '9088',
     '9104',
+    '9045',
+    '8970',
+    '9130',
+    '9012',
     '9142',
     '9175',
     '9190',
@@ -2745,7 +2999,32 @@ class OnboardingService extends ChangeNotifier {
     return latest;
   }
 
+  bool _isUntouchedDefaultSeedUser(Map<String, dynamic> u) {
+    final empNorm =
+        _normalizeEmployeeNumber((u['employeeNumber'] ?? '').toString());
+    if (empNorm.isEmpty ||
+        !_defaultSeedEmpNumbers.contains(empNorm) ||
+        empNorm == '8886') {
+      return false;
+    }
+    final roleType = (u['roleType'] ?? 'employee').toString();
+    if (roleType == 'admin') return false;
+    final uname = (u['username'] ?? '').toString().trim();
+    if (uname.length >= 2) return false;
+    final pwHash = (u['passwordHash'] ?? '').toString();
+    if ((empNorm == '9201' || empNorm == '9202') &&
+        (u['status'] == 'active' || pwHash.isNotEmpty)) {
+      return false;
+    }
+    if (pwHash.startsWith('scrypt:')) return true;
+    final createdAt = (u['createdAt'] ?? '').toString();
+    final updatedAt = (u['updatedAt'] ?? createdAt).toString();
+    if (createdAt.isNotEmpty && createdAt == updatedAt) return true;
+    return false;
+  }
+
   bool _isCloudSyncableLocalUser(Map<String, dynamic> u) {
+    if (_isUntouchedDefaultSeedUser(u)) return false;
     if (u['cloudSyncedUser'] == true) return true;
     final empNorm =
         _normalizeEmployeeNumber((u['employeeNumber'] ?? '').toString());
@@ -2761,6 +3040,7 @@ class OnboardingService extends ChangeNotifier {
 
   Map<String, dynamic>? _sanitizeLocalUserForCloudDirectory(
       Map<String, dynamic> u) {
+    if (_isUntouchedDefaultSeedUser(u)) return null;
     final id = (u['id'] ?? '').toString().trim();
     final email = (u['email'] ?? '').toString().trim().toLowerCase();
     final empNo = (u['employeeNumber'] ?? '').toString().trim();
@@ -2998,8 +3278,33 @@ class OnboardingService extends ChangeNotifier {
     return changed;
   }
 
-  Map<String, dynamic>? _decodeDirEnvelopeObject(dynamic obj) {
-    if (obj is! Map) return null;
+  Future<Map<String, dynamic>?> _fetchCachedDirJson(String url) async {
+    final cleanUrl = url.trim();
+    if (cleanUrl.isEmpty) return null;
+    final cached = _dirAttachmentCache[cleanUrl];
+    if (cached != null) return cached;
+    final resp = await http
+        .get(Uri.parse(cleanUrl))
+        .timeout(const Duration(seconds: 6));
+    if (resp.statusCode == 200 && resp.body.trim().isNotEmpty) {
+      final decoded = jsonDecode(resp.body);
+      if (decoded is Map) {
+        final m = Map<String, dynamic>.from(decoded);
+        if (_dirAttachmentCache.length > 100) {
+          _dirAttachmentCache.remove(_dirAttachmentCache.keys.first);
+        }
+        _dirAttachmentCache[cleanUrl] = m;
+        return m;
+      }
+    }
+    return null;
+  }
+
+  Future<Map<String, dynamic>?> _decodeDirEnvelopeObject(
+    dynamic obj, {
+    int depth = 0,
+  }) async {
+    if (obj is! Map || depth > 2) return null;
     if (obj['type'] == 'pag_dir_cloud_v1' && obj['seal'] is String) {
       final seal = (obj['seal'] as String).trim();
       if (seal.isEmpty) {
@@ -3011,6 +3316,22 @@ class OnboardingService extends ChangeNotifier {
       }
       return unsealDirectoryPayload(seal);
     }
+    if (obj['type'] == 'pag_dir_ptr_v1' && obj['snapUrl'] is String) {
+      final snapUrl = (obj['snapUrl'] as String).trim();
+      if (snapUrl.isNotEmpty) {
+        try {
+          final remoteObj = await _fetchCachedDirJson(snapUrl);
+          if (remoteObj != null) {
+            final inner =
+                await _decodeDirEnvelopeObject(remoteObj, depth: depth + 1);
+            if (inner != null) return inner;
+          }
+        } catch (_) {}
+      }
+      if (obj['seal'] is String && (obj['seal'] as String).trim().isNotEmpty) {
+        return unsealDirectoryPayload((obj['seal'] as String).trim());
+      }
+    }
     return null;
   }
 
@@ -3021,18 +3342,16 @@ class OnboardingService extends ChangeNotifier {
       if (ev['attachment'] is Map) {
         final attUrl = ((ev['attachment'] as Map)['url'] ?? '').toString();
         if (attUrl.isNotEmpty) {
-          final resp = await http
-              .get(Uri.parse(attUrl))
-              .timeout(const Duration(seconds: 8));
-          if (resp.statusCode == 200 && resp.body.trim().isNotEmpty) {
-            return _decodeDirEnvelopeObject(jsonDecode(resp.body));
+          final remoteObj = await _fetchCachedDirJson(attUrl);
+          if (remoteObj != null) {
+            return await _decodeDirEnvelopeObject(remoteObj);
           }
         }
         return null;
       }
       final msg = (ev['message'] ?? '').toString().trim();
       if (msg.startsWith('{')) {
-        return _decodeDirEnvelopeObject(jsonDecode(msg));
+        return await _decodeDirEnvelopeObject(jsonDecode(msg));
       }
     } catch (_) {}
     return null;
@@ -3051,11 +3370,11 @@ class OnboardingService extends ChangeNotifier {
       try {
         final cpResp = await http
             .get(Uri.parse(_dirCloudCheckpointUrl))
-            .timeout(const Duration(seconds: 7));
+            .timeout(const Duration(seconds: 5));
         if (cpResp.statusCode == 200 && cpResp.body.trim().isNotEmpty) {
           final decoded = jsonDecode(cpResp.body);
           if (decoded is Map) {
-            final unsealed = _decodeDirEnvelopeObject(decoded['data']);
+            final unsealed = await _decodeDirEnvelopeObject(decoded['data']);
             if (unsealed != null) {
               if (unsealed['users'] is List) {
                 for (final u in unsealed['users'] as List) {
@@ -3077,11 +3396,11 @@ class OnboardingService extends ChangeNotifier {
     try {
       final sinceParam = (!firstBoot && !fullSync && _dirLastNtfyEventTime > 0)
           ? _dirLastNtfyEventTime.toString()
-          : '12h';
+          : 'all';
       final ntfyResp = await http
           .get(Uri.parse(
               'https://ntfy.sh/$_dirSyncNtfyTopic/json?poll=1&since=$sinceParam'))
-          .timeout(const Duration(seconds: 8));
+          .timeout(const Duration(seconds: 6));
       if (ntfyResp.statusCode == 200) {
         _dirInitialBootDone = true;
         final lines = ntfyResp.body
@@ -3171,6 +3490,69 @@ class OnboardingService extends ChangeNotifier {
     return anyChanged;
   }
 
+  Future<void> _writeDirectoryCloudCheckpointState(
+    Map<String, dynamic> fullState,
+    String nowIso,
+  ) async {
+    final fullSeal = sealDirectoryPayload(fullState);
+    final inlineEnvelope = <String, dynamic>{
+      'type': 'pag_dir_cloud_v1',
+      'version': 1,
+      'updatedAt': nowIso,
+      'seal': fullSeal,
+    };
+
+    if (fullSeal.length <= 700) {
+      try {
+        final putResp = await http
+            .put(
+              Uri.parse(_dirCloudCheckpointUrl),
+              headers: {'Content-Type': 'application/json'},
+              body: jsonEncode({
+                'name': 'preston-onboarding-dir-cloud-v1',
+                'data': inlineEnvelope,
+              }),
+            )
+            .timeout(const Duration(seconds: 5));
+        if (putResp.statusCode == 200) return;
+      } catch (_) {}
+    }
+
+    final fileResp = await http
+        .put(
+          Uri.parse('https://ntfy.sh/$_dirFilesNtfyTopic'),
+          headers: {
+            'Filename': 'dir_checkpoint.json',
+            'Content-Type': 'application/json',
+          },
+          body: jsonEncode(inlineEnvelope),
+        )
+        .timeout(const Duration(seconds: 7));
+    if (fileResp.statusCode != 200) return;
+    final fileEv = jsonDecode(fileResp.body);
+    final snapUrl = (fileEv is Map && fileEv['attachment'] is Map)
+        ? ((fileEv['attachment'] as Map)['url'] ?? '').toString().trim()
+        : '';
+    if (snapUrl.isEmpty) return;
+    _dirAttachmentCache[snapUrl] = inlineEnvelope;
+
+    await http
+        .put(
+          Uri.parse(_dirCloudCheckpointUrl),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'name': 'preston-onboarding-dir-cloud-v1',
+            'data': {
+              'type': 'pag_dir_ptr_v1',
+              'version': 1,
+              'updatedAt': nowIso,
+              'snapUrl': snapUrl,
+            },
+          }),
+        )
+        .timeout(const Duration(seconds: 5));
+  }
+
   Future<void> _pushDirectoryDeltaToCloud({
     List<Map<String, dynamic>> users = const [],
     List<Map<String, dynamic>> adminInvites = const [],
@@ -3204,7 +3586,7 @@ class OnboardingService extends ChangeNotifier {
             Uri.parse('https://ntfy.sh/$_dirSyncNtfyTopic'),
             body: jsonEncode(liveEnvelope),
           )
-          .timeout(const Duration(seconds: 10))
+          .timeout(const Duration(seconds: 6))
           .then<void>((_) {})
           .catchError((_) {});
 
@@ -3214,11 +3596,12 @@ class OnboardingService extends ChangeNotifier {
           try {
             final cpResp = await http
                 .get(Uri.parse(_dirCloudCheckpointUrl))
-                .timeout(const Duration(seconds: 7));
+                .timeout(const Duration(seconds: 5));
             if (cpResp.statusCode == 200 && cpResp.body.trim().isNotEmpty) {
               final existingObj = jsonDecode(cpResp.body);
               if (existingObj is Map) {
-                final unsealed = _decodeDirEnvelopeObject(existingObj['data']);
+                final unsealed =
+                    await _decodeDirEnvelopeObject(existingObj['data']);
                 if (unsealed != null) {
                   _applyCloudDirectoryToLocal(unsealed);
                 }
@@ -3240,22 +3623,7 @@ class OnboardingService extends ChangeNotifier {
             'adminInvites': _localInvites,
             'deletedUserKeys': _deletedUserKeys,
           };
-          final fullSeal = sealDirectoryPayload(fullState);
-          await http
-              .put(
-                Uri.parse(_dirCloudCheckpointUrl),
-                headers: {'Content-Type': 'application/json'},
-                body: jsonEncode({
-                  'name': 'preston-onboarding-dir-cloud-v1',
-                  'data': {
-                    'type': 'pag_dir_cloud_v1',
-                    'version': 1,
-                    'updatedAt': nowIso,
-                    'seal': fullSeal,
-                  },
-                }),
-              )
-              .timeout(const Duration(seconds: 10));
+          await _writeDirectoryCloudCheckpointState(fullState, nowIso);
         } catch (_) {}
       }();
 

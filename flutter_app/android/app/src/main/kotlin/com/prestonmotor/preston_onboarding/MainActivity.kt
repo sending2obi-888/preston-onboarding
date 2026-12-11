@@ -1,14 +1,23 @@
 package com.prestonmotor.preston_onboarding
 
 import android.app.Activity
+import android.app.KeyguardManager
+import android.content.Context
+import android.content.DialogInterface
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.hardware.biometrics.BiometricManager
+import android.hardware.biometrics.BiometricPrompt
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
 import android.provider.OpenableColumns
 import android.util.Base64
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : FlutterActivity() {
     private val CHANNEL = "com.prestonmotor.onboarding/files"
@@ -20,6 +29,7 @@ class MainActivity : FlutterActivity() {
     private var pendingPickResult: MethodChannel.Result? = null
     private var pendingSaveResult: MethodChannel.Result? = null
     private var pendingSaveBytes: ByteArray? = null
+    private var activeBiometricCancel: CancellationSignal? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -42,6 +52,165 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun checkBiometricStatus(): Map<String, Any> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            return mapOf(
+                "available" to false,
+                "enrolled" to false,
+                "reason" to "Biometric login requires Android 9 (API 28) or newer."
+            )
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val bm = getSystemService(BiometricManager::class.java)
+            if (bm != null) {
+                @Suppress("DEPRECATION")
+                val status = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK)
+                } else {
+                    bm.canAuthenticate()
+                }
+                return when (status) {
+                    BiometricManager.BIOMETRIC_SUCCESS -> mapOf(
+                        "available" to true,
+                        "enrolled" to true,
+                        "reason" to "Ready"
+                    )
+                    BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> mapOf(
+                        "available" to true,
+                        "enrolled" to false,
+                        "reason" to "No Fingerprint or Face is enrolled on this phone yet. Add Fingerprint or Face Unlock in Android Settings > Security."
+                    )
+                    else -> mapOf(
+                        "available" to false,
+                        "enrolled" to false,
+                        "reason" to "Fingerprint / Face sensor is not available on this device."
+                    )
+                }
+            }
+        }
+        val hasFeature = packageManager.hasSystemFeature(PackageManager.FEATURE_FINGERPRINT)
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        val secure = km?.isKeyguardSecure == true
+        return mapOf(
+            "available" to hasFeature,
+            "enrolled" to (hasFeature && secure),
+            "reason" to if (!hasFeature) {
+                "Fingerprint / Face sensor is not available on this device."
+            } else if (!secure) {
+                "Set up screen lock & Fingerprint / Face in Android Settings > Security first."
+            } else {
+                "Ready"
+            }
+        )
+    }
+
+    private fun launchBiometricPrompt(
+        title: String,
+        subtitle: String,
+        description: String,
+        result: MethodChannel.Result
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            result.success(
+                mapOf(
+                    "ok" to false,
+                    "cancelled" to false,
+                    "error" to "Biometric login requires Android 9 or newer."
+                )
+            )
+            return
+        }
+        val status = checkBiometricStatus()
+        if (status["available"] != true || status["enrolled"] != true) {
+            result.success(
+                mapOf(
+                    "ok" to false,
+                    "cancelled" to false,
+                    "error" to (status["reason"]?.toString()
+                        ?: "Biometric authentication is not set up on this device.")
+                )
+            )
+            return
+        }
+
+        activeBiometricCancel?.cancel()
+        val cancelSignal = CancellationSignal()
+        activeBiometricCancel = cancelSignal
+        val completed = AtomicBoolean(false)
+
+        fun finishOnce(payload: Map<String, Any>) {
+            if (completed.compareAndSet(false, true)) {
+                activeBiometricCancel = null
+                runOnUiThread {
+                    result.success(payload)
+                }
+            }
+        }
+
+        try {
+            val builder = BiometricPrompt.Builder(this)
+                .setTitle(title)
+                .setSubtitle(subtitle)
+            if (description.isNotBlank()) {
+                builder.setDescription(description)
+            }
+            builder.setNegativeButton(
+                "Use Password",
+                mainExecutor,
+                DialogInterface.OnClickListener { _, _ ->
+                    cancelSignal.cancel()
+                    finishOnce(
+                        mapOf(
+                            "ok" to false,
+                            "cancelled" to true,
+                            "error" to "Biometric sign-in cancelled."
+                        )
+                    )
+                }
+            )
+            val prompt = builder.build()
+            prompt.authenticate(
+                cancelSignal,
+                mainExecutor,
+                object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(
+                        authResult: BiometricPrompt.AuthenticationResult?
+                    ) {
+                        super.onAuthenticationSucceeded(authResult)
+                        finishOnce(mapOf("ok" to true))
+                    }
+
+                    override fun onAuthenticationError(
+                        errorCode: Int,
+                        errString: CharSequence?
+                    ) {
+                        super.onAuthenticationError(errorCode, errString)
+                        val isCancel = errorCode == BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED ||
+                            errorCode == BiometricPrompt.BIOMETRIC_ERROR_CANCELED ||
+                            errorCode == BiometricPrompt.BIOMETRIC_ERROR_NEGATIVE_BUTTON
+                        finishOnce(
+                            mapOf(
+                                "ok" to false,
+                                "cancelled" to isCancel,
+                                "errorCode" to errorCode,
+                                "error" to (errString?.toString()
+                                    ?: "Biometric authentication failed.")
+                            )
+                        )
+                    }
+                }
+            )
+        } catch (e: Exception) {
+            finishOnce(
+                mapOf(
+                    "ok" to false,
+                    "cancelled" to false,
+                    "error" to (e.message ?: "Unable to open Biometric prompt.")
+                )
+            )
+        }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
@@ -53,6 +222,17 @@ class MainActivity : FlutterActivity() {
                         val link = initialDeepLink
                         initialDeepLink = null
                         result.success(link)
+                    }
+                    "checkBiometricAvailable" -> {
+                        result.success(checkBiometricStatus())
+                    }
+                    "authenticateBiometric" -> {
+                        val title = call.argument<String>("title")
+                            ?: "Preston Onboarding Sign In"
+                        val subtitle = call.argument<String>("subtitle")
+                            ?: "Authenticate with Fingerprint or Face"
+                        val description = call.argument<String>("description") ?: ""
+                        launchBiometricPrompt(title, subtitle, description, result)
                     }
                     "sha256Hex" -> {
                         val input = call.argument<String>("input") ?: ""

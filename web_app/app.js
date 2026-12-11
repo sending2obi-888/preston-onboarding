@@ -8,7 +8,7 @@ import {
   resetStandaloneWorkspace,
   validatePasswordPolicy,
   startStandaloneCloudKbLiveStream
-} from './engine/standalone_api.mjs';
+} from './engine/standalone_api.mjs?v=1.0.25';
 
 const state = {
   token: localStorage.getItem('pag_onboarding_token') || '',
@@ -34,6 +34,8 @@ const state = {
   managerHub: null,
   analytics: null,
   adminOverview: null,
+  biometricStatus: { enrolledOnDevice: false, deviceCredentials: [], myCredentials: [] },
+  pendingBiometricEnroll: false,
 
   currentView: 'ask',
   pendingChallengeId: '',
@@ -459,7 +461,7 @@ function startLiveKbSyncListeners() {
         syncAdminDirectoryNow({ forceRender: false });
       }
     }
-  }, 8000);
+  }, 25000);
 }
 
 function openModal(title, htmlContent) {
@@ -523,6 +525,283 @@ function switchAuthTab(mode, { keepSuccess = false } = {}) {
   document.getElementById('form-2fa-verify').classList.add('hidden');
 }
 
+// =========================================================
+// WEBAUTHN BIOMETRIC (FINGERPRINT / FACE) AUTHENTICATION
+// =========================================================
+function isWebAuthnAvailable() {
+  return Boolean(
+    typeof window !== 'undefined' &&
+      window.isSecureContext &&
+      typeof window.PublicKeyCredential !== 'undefined' &&
+      navigator.credentials &&
+      typeof navigator.credentials.create === 'function' &&
+      typeof navigator.credentials.get === 'function'
+  );
+}
+
+function detectBiometricDeviceLabel() {
+  const ua = navigator.userAgent || '';
+  if (/iPhone|iPad|iPod/i.test(ua)) return 'iPhone / iPad Face ID or Touch ID';
+  if (/Android/i.test(ua)) return 'Android Fingerprint / Face Unlock';
+  if (/Macintosh|Mac OS X/i.test(ua)) return 'Mac Touch ID / Passkey';
+  if (/Windows/i.test(ua)) return 'Windows Hello Fingerprint / Face';
+  return 'Device Fingerprint / Face Passkey';
+}
+
+function bufferToBase64Url(buf) {
+  const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function base64UrlToUint8Array(b64url) {
+  const std = String(b64url || '').replace(/-/g, '+').replace(/_/g, '/');
+  const pad = std.length % 4 === 0 ? '' : '='.repeat(4 - (std.length % 4));
+  const bin = atob(std + pad);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function refreshBiometricLoginUi() {
+  const section = document.getElementById('biometric-login-section');
+  const enrollRow = document.getElementById('login-biometric-enroll-row');
+  const otpEnrollRow = document.getElementById('otp-biometric-enroll-row');
+  const btnLabel = document.getElementById('biometric-login-btn-label');
+  const hintEl = document.getElementById('biometric-login-hint');
+
+  const supported = isWebAuthnAvailable();
+  if (enrollRow) enrollRow.classList.toggle('hidden', !supported);
+  if (otpEnrollRow) otpEnrollRow.classList.toggle('hidden', !supported);
+  if (!section) return;
+
+  if (!supported) {
+    if (btnLabel) btnLabel.textContent = 'Sign In with Fingerprint / Face';
+    if (hintEl) {
+      hintEl.textContent =
+        'Requires HTTPS (or localhost) on a device with Fingerprint, Face ID, Touch ID, or Windows Hello.';
+    }
+    return;
+  }
+
+  try {
+    const status = await api('/api/auth/biometric/status');
+    state.biometricStatus = status || {
+      enrolledOnDevice: false,
+      deviceCredentials: [],
+      myCredentials: []
+    };
+  } catch {
+    // Keep default status
+  }
+
+  const creds = state.biometricStatus?.deviceCredentials || [];
+  if (creds.length === 1 && creds[0]?.userName) {
+    if (btnLabel) {
+      btnLabel.textContent = `Sign In as ${creds[0].userName} (Fingerprint / Face)`;
+    }
+    if (hintEl) {
+      hintEl.textContent = `Enrolled on this device (${creds[0].deviceLabel || 'Fingerprint / Face'}) — tap for instant sign-in.`;
+    }
+  } else if (creds.length > 1) {
+    if (btnLabel) {
+      btnLabel.textContent = 'Sign In with Fingerprint / Face';
+    }
+    if (hintEl) {
+      hintEl.textContent = `${creds.length} accounts enrolled on this device — tap to choose with Fingerprint or Face.`;
+    }
+  } else {
+    if (btnLabel) {
+      btnLabel.textContent = 'Sign In with Fingerprint / Face';
+    }
+    if (hintEl) {
+      hintEl.textContent =
+        'First time on this device? Enter your username & password above and tap here (or check Enable Fingerprint / Face Sign-In) to link your biometrics.';
+    }
+  }
+}
+
+async function enrollWebAuthnBiometricForCurrentUser({ silentOnCancel = false } = {}) {
+  if (!state.user || !state.token) {
+    throw new Error('Please sign in first to enable Fingerprint / Face authentication.');
+  }
+  if (!isWebAuthnAvailable()) {
+    throw new Error(
+      'Biometric WebAuthn is not available in this browser context. Open the HTTPS web app on a device with Fingerprint, Face ID, Touch ID, or Windows Hello.'
+    );
+  }
+
+  const chRes = await api('/api/auth/biometric/challenge', {
+    method: 'POST',
+    body: JSON.stringify({ purpose: 'register', identifier: state.user.email })
+  });
+
+  const challengeBytes = base64UrlToUint8Array(chRes.challenge);
+  const userIdBytes = new TextEncoder().encode(String(state.user.id));
+  const rpId = window.location.hostname || undefined;
+
+  const basePublicKey = {
+    challenge: challengeBytes,
+    rp: {
+      name: 'Preston Automotive Onboarding',
+      ...(rpId ? { id: rpId } : {})
+    },
+    user: {
+      id: userIdBytes,
+      name: state.user.username || state.user.email,
+      displayName: `${state.user.name} (#${state.user.employeeNumber})`
+    },
+    pubKeyCredParams: [
+      { type: 'public-key', alg: -7 }, // ES256
+      { type: 'public-key', alg: -257 } // RS256
+    ],
+    timeout: 60000,
+    attestation: 'none'
+  };
+
+  let createdCred = null;
+  try {
+    createdCred = await navigator.credentials.create({
+      publicKey: {
+        ...basePublicKey,
+        authenticatorSelection: {
+          authenticatorAttachment: 'platform',
+          userVerification: 'required',
+          residentKey: 'preferred'
+        }
+      }
+    });
+  } catch (err) {
+    // Fallback if platform-only attachment threw NotSupportedError (e.g. phone passkey / security key)
+    if (err && (err.name === 'NotSupportedError' || err.name === 'ConstraintError')) {
+      createdCred = await navigator.credentials.create({
+        publicKey: {
+          ...basePublicKey,
+          authenticatorSelection: {
+            userVerification: 'preferred',
+            residentKey: 'preferred'
+          }
+        }
+      });
+    } else if (silentOnCancel && err && err.name === 'NotAllowedError') {
+      return null;
+    } else {
+      throw err;
+    }
+  }
+
+  if (!createdCred) return null;
+  const credentialId = bufferToBase64Url(createdCred.rawId);
+  let publicKeyB64 = '';
+  if (createdCred.response && typeof createdCred.response.getPublicKey === 'function') {
+    const pkBuf = createdCred.response.getPublicKey();
+    if (pkBuf) publicKeyB64 = bufferToBase64Url(pkBuf);
+  }
+  const transports =
+    createdCred.response && typeof createdCred.response.getTransports === 'function'
+      ? createdCred.response.getTransports()
+      : ['internal'];
+
+  const regRes = await api('/api/auth/biometric/register', {
+    method: 'POST',
+    body: JSON.stringify({
+      credentialId,
+      publicKeyB64,
+      transports,
+      deviceLabel: detectBiometricDeviceLabel()
+    })
+  });
+
+  await refreshBiometricLoginUi();
+  return regRes;
+}
+
+async function signInWithWebAuthnBiometric() {
+  setAuthError('');
+  setAuthSuccess('');
+  if (!isWebAuthnAvailable()) {
+    setAuthError(
+      'Fingerprint / Face login requires HTTPS on a device with Touch ID, Face ID, Android Biometrics, or Windows Hello.'
+    );
+    return;
+  }
+
+  const typedIdent = (document.getElementById('login-email')?.value || '').trim();
+  const typedPw = document.getElementById('login-password')?.value || '';
+
+  const chRes = await api('/api/auth/biometric/challenge', {
+    method: 'POST',
+    body: JSON.stringify({ purpose: 'authenticate', identifier: typedIdent })
+  });
+
+  const allowList = Array.isArray(chRes.allowCredentials) ? chRes.allowCredentials : [];
+
+  // Convenience 1-step enrollment: if no biometric passkey is enrolled on this browser yet
+  // AND the user typed their username + password and tapped "Sign In with Fingerprint / Face",
+  // verify their password login and enroll their Fingerprint / Face right away!
+  if (allowList.length === 0 && typedIdent && typedPw) {
+    const loginChk = document.getElementById('login-enable-biometric');
+    if (loginChk) loginChk.checked = true;
+    state.pendingBiometricEnroll = true;
+    document.getElementById('form-login')?.requestSubmit();
+    return;
+  }
+
+  const publicKeyRequest = {
+    challenge: base64UrlToUint8Array(chRes.challenge),
+    ...(window.location.hostname ? { rpId: window.location.hostname } : {}),
+    userVerification: 'required',
+    timeout: 60000
+  };
+  if (allowList.length > 0) {
+    publicKeyRequest.allowCredentials = allowList.map((c) => ({
+      type: 'public-key',
+      id: base64UrlToUint8Array(c.credentialId),
+      ...(Array.isArray(c.transports) && c.transports.length ? { transports: c.transports } : {})
+    }));
+  }
+
+  let assertion = null;
+  try {
+    assertion = await navigator.credentials.get({ publicKey: publicKeyRequest });
+  } catch (err) {
+    if (err && err.name === 'NotAllowedError') {
+      if (allowList.length === 0) {
+        setAuthError(
+          'No Fingerprint / Face passkey is enrolled on this browser yet. Check "Enable Fingerprint / Face Sign-In on this device" above and sign in once with your password to set it up!'
+        );
+      } else {
+        setAuthError('Fingerprint / Face authentication was cancelled or not recognized.');
+      }
+      return;
+    }
+    throw err;
+  }
+
+  if (!assertion) return;
+
+  const verifyRes = await api('/api/auth/biometric/verify', {
+    method: 'POST',
+    body: JSON.stringify({
+      challengeId: chRes.challengeId,
+      credentialId: bufferToBase64Url(assertion.rawId),
+      clientDataJsonB64: assertion.response?.clientDataJSON
+        ? bufferToBase64Url(assertion.response.clientDataJSON)
+        : '',
+      authenticatorDataB64: assertion.response?.authenticatorData
+        ? bufferToBase64Url(assertion.response.authenticatorData)
+        : '',
+      signatureB64: assertion.response?.signature
+        ? bufferToBase64Url(assertion.response.signature)
+        : ''
+    })
+  });
+
+  showToast(`Signed in with Fingerprint / Face as ${verifyRes.user?.name || 'User'}!`);
+  await enterAuthenticatedSession(verifyRes.token);
+}
+
 function show2faPrompt({ challengeId, maskedPhone, outboxVerificationCode }) {
   state.pendingChallengeId = challengeId;
   setAuthSuccess('');
@@ -539,6 +818,9 @@ function show2faPrompt({ challengeId, maskedPhone, outboxVerificationCode }) {
   if (doneBox) doneBox.classList.add('hidden');
   document.getElementById('form-admin-invite').classList.add('hidden');
   document.getElementById('form-2fa-verify').classList.remove('hidden');
+
+  const otpBioChk = document.getElementById('otp-enable-biometric');
+  if (otpBioChk) otpBioChk.checked = Boolean(state.pendingBiometricEnroll);
 
   document.getElementById('otp-destination-text').textContent =
     `Enter the 6-digit SMS code sent to ${maskedPhone || 'your phone'}.`;
@@ -560,12 +842,33 @@ function show2faPrompt({ challengeId, maskedPhone, outboxVerificationCode }) {
   document.getElementById('otp-code-input').focus();
 }
 
-async function enterAuthenticatedSession(token) {
+async function enterAuthenticatedSession(token, { enrollBiometric = false } = {}) {
   state.isGuestMode = false;
   sessionStorage.removeItem('pag_guest_mode');
   state.token = token;
   localStorage.setItem('pag_onboarding_token', token);
+  const shouldEnroll = Boolean(enrollBiometric || state.pendingBiometricEnroll);
+  state.pendingBiometricEnroll = false;
+  const loginBioChk = document.getElementById('login-enable-biometric');
+  if (loginBioChk) loginBioChk.checked = false;
+  const otpBioChk = document.getElementById('otp-enable-biometric');
+  if (otpBioChk) otpBioChk.checked = false;
+
   await bootstrapSession();
+
+  if (shouldEnroll && state.user) {
+    try {
+      const reg = await enrollWebAuthnBiometricForCurrentUser({ silentOnCancel: false });
+      if (reg?.ok) {
+        showToast(`Fingerprint / Face Sign-In enabled for ${state.user.name}!`);
+        if (state.currentView === 'account') renderCurrentView();
+      }
+    } catch (err) {
+      showToast(
+        `Signed in! Biometric setup note: ${err?.message || 'You can enable Fingerprint / Face anytime in Account & Career.'}`
+      );
+    }
+  }
 }
 
 async function enterGuestMode() {
@@ -686,6 +989,7 @@ async function bootstrapSession() {
     if (kbRes.myPendingKbEditSuggestions) state.myPendingKbEditSuggestions = kbRes.myPendingKbEditSuggestions;
     if (kbRes.pendingKbApprovalCount !== undefined) state.pendingKbApprovalCount = kbRes.pendingKbApprovalCount;
     if (kbRes.adminAlertCount !== undefined) state.adminAlertCount = kbRes.adminAlertCount;
+    await refreshBiometricLoginUi();
 
     if (!state.user.onboardingCompleted) {
       showSetupWizard();
@@ -783,6 +1087,7 @@ function showAuthScreen() {
   document.getElementById('auth-screen').classList.remove('hidden');
   document.getElementById('setup-wizard-screen').classList.add('hidden');
   document.getElementById('app-workspace').classList.add('hidden');
+  refreshBiometricLoginUi();
 
   const adminSetupTab = document.getElementById('tab-auth-admin-setup');
   if (adminSetupTab) {
@@ -3105,7 +3410,35 @@ function renderAccountView(stage) {
       </section>
 
       <section class="surface-card">
-        <h3>Two-Factor Phone Security &amp; Password</h3>
+        <h3>Biometric Sign-In, Two-Factor Security &amp; Password</h3>
+
+        <div style="padding:0.9rem 1rem; border:1px solid hsl(214, 65%, 82%); background:hsl(214, 70%, 98%); border-radius:10px; margin-bottom:1.1rem;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:0.75rem; flex-wrap:wrap;">
+            <div>
+              <strong style="display:block; font-size:0.92rem;">Fingerprint / Face Authentication (Passkey)</strong>
+              <span style="font-size:0.8rem; color:var(--text-secondary);">
+                ${
+                  !isWebAuthnAvailable()
+                    ? 'Requires HTTPS on a device with Face ID, Touch ID, Android Fingerprint / Face Unlock, or Windows Hello.'
+                    : (state.biometricStatus?.myCredentials || []).length > 0
+                      ? `Enabled on this device (${escapeHtml(state.biometricStatus.myCredentials[0].deviceLabel || 'Fingerprint / Face')}). Sign in with 1 tap from the login screen.`
+                      : 'Link your device Fingerprint or Face for 1-tap passwordless sign-in.'
+                }
+              </span>
+            </div>
+            <div style="display:flex; gap:0.45rem; flex-wrap:wrap;">
+              <button type="button" id="btn-acc-enable-biometric" class="btn btn-primary btn-sm" ${!isWebAuthnAvailable() ? 'disabled' : ''}>
+                ${(state.biometricStatus?.myCredentials || []).length > 0 ? 'Add / Re-Link Fingerprint or Face' : 'Enable Fingerprint / Face'}
+              </button>
+              ${
+                (state.biometricStatus?.myCredentials || []).length > 0
+                  ? `<button type="button" id="btn-acc-remove-biometric" class="btn btn-secondary btn-sm">Disable</button>`
+                  : ''
+              }
+            </div>
+          </div>
+        </div>
+
         <form id="form-account-security">
           <div class="form-group">
             <label for="acc-phone">SMS 2FA Mobile Phone Number</label>
@@ -3132,6 +3465,44 @@ function renderAccountView(stage) {
       </section>
     </div>
   `;
+
+  const enableBioBtn = document.getElementById('btn-acc-enable-biometric');
+  if (enableBioBtn) {
+    enableBioBtn.onclick = async () => {
+      enableBioBtn.disabled = true;
+      try {
+        const reg = await enrollWebAuthnBiometricForCurrentUser({ silentOnCancel: false });
+        if (reg?.ok) {
+          showToast('Fingerprint / Face Sign-In enabled on this device!');
+          renderAccountView(stage);
+        }
+      } catch (err) {
+        showToast(err?.message || 'Unable to enroll Fingerprint / Face on this device.');
+      } finally {
+        enableBioBtn.disabled = false;
+      }
+    };
+  }
+
+  const removeBioBtn = document.getElementById('btn-acc-remove-biometric');
+  if (removeBioBtn) {
+    removeBioBtn.onclick = async () => {
+      removeBioBtn.disabled = true;
+      try {
+        await api('/api/auth/biometric/remove', {
+          method: 'POST',
+          body: JSON.stringify({})
+        });
+        await refreshBiometricLoginUi();
+        showToast('Fingerprint / Face Sign-In disabled on this device.');
+        renderAccountView(stage);
+      } catch (err) {
+        showToast(err?.message || 'Unable to remove biometric credential.');
+      } finally {
+        removeBioBtn.disabled = false;
+      }
+    };
+  }
 
   document.getElementById('form-account-security').onsubmit = async (e) => {
     e.preventDefault();
@@ -4669,17 +5040,20 @@ function renderAdminView(stage) {
         <div class="form-row-2">
           <div class="form-group">
             <label for="admin-cred-username">Login Username <span style="font-weight:400; color:var(--text-muted);">(Optional)</span></label>
-            <input type="text" id="admin-cred-username" value="${escapeHtml(username || '')}" placeholder="e.g. sjenkins" autocomplete="off" />
+            <input type="text" id="admin-cred-username" value="${escapeHtml(username || '')}" placeholder="e.g. sjenkins" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" />
           </div>
           <div class="form-group">
             <label for="admin-cred-email">Email Address *</label>
-            <input type="email" id="admin-cred-email" required value="${escapeHtml(email || '')}" placeholder="employee@prestonmotor.com" />
+            <input type="email" id="admin-cred-email" required value="${escapeHtml(email || '')}" placeholder="employee@prestonmotor.com" autocapitalize="none" autocorrect="off" spellcheck="false" />
           </div>
         </div>
         <div class="form-row-2">
           <div class="form-group">
             <label for="admin-cred-password">New Password (Optional)</label>
-            <input type="password" id="admin-cred-password" placeholder="Leave blank to keep current password" autocomplete="new-password" />
+            <div class="pw-input-wrap">
+              <input type="password" id="admin-cred-password" placeholder="Leave blank to keep current password" autocomplete="new-password" />
+              <button type="button" id="btn-toggle-admin-cred-pw" class="pw-toggle-btn" aria-label="Toggle password visibility">Show</button>
+            </div>
           </div>
           <div class="form-group">
             <label for="admin-cred-password-confirm">Confirm New Password</label>
@@ -4696,6 +5070,19 @@ function renderAdminView(stage) {
         </div>
       </form>
     `);
+
+    const toggleCredPwBtn = document.getElementById('btn-toggle-admin-cred-pw');
+    if (toggleCredPwBtn) {
+      toggleCredPwBtn.onclick = () => {
+        const pw1El = document.getElementById('admin-cred-password');
+        const pw2El = document.getElementById('admin-cred-password-confirm');
+        if (!pw1El) return;
+        const show = pw1El.type === 'password';
+        pw1El.type = show ? 'text' : 'password';
+        if (pw2El) pw2El.type = show ? 'text' : 'password';
+        toggleCredPwBtn.textContent = show ? 'Hide' : 'Show';
+      };
+    }
 
     const errBox = document.getElementById('admin-cred-error');
     const setCredErr = (msg) => {
@@ -5156,13 +5543,44 @@ document.addEventListener('DOMContentLoaded', () => {
     };
   }
 
+  // Login Password Show/Hide Toggle
+  const toggleLoginPwBtn = document.getElementById('btn-toggle-login-pw');
+  if (toggleLoginPwBtn) {
+    toggleLoginPwBtn.onclick = () => {
+      const pwEl = document.getElementById('login-password');
+      if (!pwEl) return;
+      const show = pwEl.type === 'password';
+      pwEl.type = show ? 'text' : 'password';
+      toggleLoginPwBtn.textContent = show ? 'Hide' : 'Show';
+    };
+  }
+
+  // Biometric (Fingerprint / Face) Sign-In Button
+  const biometricLoginBtn = document.getElementById('btn-biometric-login');
+  if (biometricLoginBtn) {
+    biometricLoginBtn.onclick = async () => {
+      biometricLoginBtn.disabled = true;
+      try {
+        await signInWithWebAuthnBiometric();
+      } catch (err) {
+        setAuthError(err?.message || 'Unable to complete Fingerprint / Face authentication.');
+      } finally {
+        biometricLoginBtn.disabled = false;
+      }
+    };
+  }
+
   // Sign-In Form (supports Username OR Email Address)
   document.getElementById('form-login').onsubmit = async (e) => {
     e.preventDefault();
     setAuthError('');
     setAuthSuccess('');
+    const submitBtn = document.getElementById('btn-login-submit');
+    if (submitBtn) submitBtn.disabled = true;
     try {
       const loginIdent = document.getElementById('login-email').value.trim();
+      const wantBiometric = Boolean(document.getElementById('login-enable-biometric')?.checked);
+      state.pendingBiometricEnroll = wantBiometric;
       const res = await api('/api/auth/login', {
         method: 'POST',
         body: JSON.stringify({
@@ -5174,10 +5592,12 @@ document.addEventListener('DOMContentLoaded', () => {
       if (res.requires2fa) {
         show2faPrompt(res);
       } else if (res.token) {
-        await enterAuthenticatedSession(res.token);
+        await enterAuthenticatedSession(res.token, { enrollBiometric: wantBiometric });
       }
     } catch (err) {
       setAuthError(err.message);
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
     }
   };
 
@@ -5460,6 +5880,9 @@ document.addEventListener('DOMContentLoaded', () => {
     e.preventDefault();
     setAuthError('');
     try {
+      const wantBioOnOtp = Boolean(
+        document.getElementById('otp-enable-biometric')?.checked || state.pendingBiometricEnroll
+      );
       const res = await api('/api/auth/verify-2fa', {
         method: 'POST',
         body: JSON.stringify({
@@ -5467,7 +5890,7 @@ document.addEventListener('DOMContentLoaded', () => {
           code: document.getElementById('otp-code-input').value
         })
       });
-      await enterAuthenticatedSession(res.token);
+      await enterAuthenticatedSession(res.token, { enrollBiometric: wantBioOnOtp });
     } catch (err) {
       setAuthError(err.message);
     }

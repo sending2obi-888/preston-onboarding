@@ -10,6 +10,7 @@
 // - Completely separate from kb_cloud_snapshot.json so user records are NEVER committed to Git.
 
 export const DIR_SYNC_NTFY_TOPIC = 'pag_dir_sync_9c4e2a7b1d6f803e';
+export const DIR_FILES_NTFY_TOPIC = 'pag_dir_files_9c4e2a7b1d6f803e';
 export const DIR_CLOUD_CHECKPOINT_URL =
   'https://api.restful-api.dev/objects/ff808181a2289a8e01a2607f384063ec';
 
@@ -23,6 +24,10 @@ export const DEFAULT_SEED_EMP_NUMBERS = new Set([
   '9202',
   '9088',
   '9104',
+  '9045',
+  '8970',
+  '9130',
+  '9012',
   '9142',
   '9175',
   '9190',
@@ -99,9 +104,35 @@ export function buildUserDeletionTombstones(u, deletedAtIso = new Date().toISOSt
   return map;
 }
 
+export function isUntouchedDefaultSeedEmployee(u) {
+  if (!u || typeof u !== 'object') return false;
+  const empNorm = normalizeDirEmpNo(u.employeeNumber ?? u.employee_number);
+  if (!empNorm || !DEFAULT_SEED_EMP_NUMBERS.has(empNorm) || empNorm === '8886') return false;
+  const roleType = String(u.roleType ?? u.role_type ?? 'employee');
+  if (roleType === 'admin') return false;
+  if (u.username && String(u.username).trim().length >= 2) return false;
+  if (
+    u.metrics?.createdManuallyByAdmin ||
+    u.metrics?.manualPasswordOverride ||
+    u.metrics?.lastAdminEmailUpdateAt
+  ) {
+    return false;
+  }
+  const createdAt = String(u.createdAt ?? u.created_at ?? '');
+  const updatedAt = String(u.updatedAt ?? u.updated_at ?? createdAt);
+  const pwHash = String(u.passwordHash ?? u.password_hash ?? '');
+  if ((empNorm === '9201' || empNorm === '9202') && (u.status === 'active' || pwHash)) {
+    return false;
+  }
+  if (pwHash.startsWith('scrypt:')) return true;
+  if (createdAt && updatedAt && createdAt === updatedAt) return true;
+  return false;
+}
+
 export function isCloudSyncableUser(u) {
   if (!u || typeof u !== 'object') return false;
   if (u.metrics?.exited) return false;
+  if (isUntouchedDefaultSeedEmployee(u)) return false;
   if (u.cloudSyncedUser === true) return true;
   const empNorm = normalizeDirEmpNo(u.employeeNumber ?? u.employee_number);
   const roleType = String(u.roleType ?? u.role_type ?? 'employee');
@@ -120,6 +151,7 @@ export function isCloudSyncableUser(u) {
 
 export function sanitizeUserForCloudDirectory(u) {
   if (!u || typeof u !== 'object') return null;
+  if (isUntouchedDefaultSeedEmployee(u)) return null;
   const id = String(u.id || '').trim();
   const email = String(u.email || '').trim().toLowerCase();
   const empNo = String(u.employeeNumber ?? u.employee_number ?? '').trim();
@@ -479,11 +511,57 @@ export async function unsealDirectoryPayload(sealStr) {
 // =========================================================
 // CLOUD TRANSPORT (LIVE SSE / NTFY + PERSISTENT CHECKPOINT)
 // =========================================================
-async function decodeEnvelopeObject(obj) {
-  if (!obj || typeof obj !== 'object') return null;
+const attachmentJsonCache = new Map();
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 3800) {
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+  try {
+    return await fetch(url, {
+      ...options,
+      ...(ctrl ? { signal: ctrl.signal } : {})
+    });
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function fetchCachedAttachmentJson(url) {
+  const cleanUrl = String(url || '').trim();
+  if (!cleanUrl) return null;
+  if (attachmentJsonCache.has(cleanUrl)) {
+    return attachmentJsonCache.get(cleanUrl);
+  }
+  const resp = await fetchWithTimeout(cleanUrl, { cache: 'no-store' }, 4200);
+  if (!resp.ok) return null;
+  const parsed = await resp.json().catch(() => null);
+  if (parsed && typeof parsed === 'object') {
+    if (attachmentJsonCache.size > 120) {
+      const oldestKey = attachmentJsonCache.keys().next().value;
+      if (oldestKey) attachmentJsonCache.delete(oldestKey);
+    }
+    attachmentJsonCache.set(cleanUrl, parsed);
+  }
+  return parsed;
+}
+
+export async function decodeEnvelopeObject(obj, depth = 0) {
+  if (!obj || typeof obj !== 'object' || depth > 2) return null;
   if (obj.type === 'pag_dir_cloud_v1' && typeof obj.seal === 'string') {
     if (!obj.seal) return createEmptyCloudDirectoryState();
     return await unsealDirectoryPayload(obj.seal);
+  }
+  if (obj.type === 'pag_dir_ptr_v1' && typeof obj.snapUrl === 'string' && obj.snapUrl) {
+    try {
+      const remoteObj = await fetchCachedAttachmentJson(obj.snapUrl);
+      if (remoteObj) {
+        const decoded = await decodeEnvelopeObject(remoteObj, depth + 1);
+        if (decoded) return decoded;
+      }
+    } catch {}
+    if (typeof obj.seal === 'string' && obj.seal) {
+      return await unsealDirectoryPayload(obj.seal);
+    }
   }
   return null;
 }
@@ -492,9 +570,8 @@ async function parseDirNtfyEvent(ev) {
   if (!ev || ev.event !== 'message') return null;
   try {
     if (ev.attachment?.url) {
-      const resp = await fetch(ev.attachment.url, { cache: 'no-store' });
-      if (!resp.ok) return null;
-      const obj = await resp.json();
+      const obj = await fetchCachedAttachmentJson(ev.attachment.url);
+      if (!obj) return null;
       return await decodeEnvelopeObject(obj);
     }
     if (typeof ev.message === 'string' && ev.message.trim().startsWith('{')) {
@@ -503,6 +580,82 @@ async function parseDirNtfyEvent(ev) {
     }
   } catch {}
   return null;
+}
+
+export async function writeDirectoryCloudCheckpoint(mergedState) {
+  if (!mergedState || typeof fetch !== 'function') return { ok: false };
+  const fullSeal = await sealDirectoryPayload(mergedState);
+  const inlineEnvelope = {
+    type: 'pag_dir_cloud_v1',
+    version: 1,
+    updatedAt: mergedState.updatedAt || new Date().toISOString(),
+    seal: fullSeal
+  };
+
+  // api.restful-api.dev rejects PUT bodies > ~1 KB with HTTP 500.
+  // For small payloads (<= 700 chars), store inline; for larger payloads, upload the encrypted
+  // ciphertext blob to DIR_FILES_NTFY_TOPIC and store a compact 140-byte pointer in DIR_CLOUD_CHECKPOINT_URL.
+  if (fullSeal.length <= 700) {
+    try {
+      const putResp = await fetchWithTimeout(
+        DIR_CLOUD_CHECKPOINT_URL,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: 'preston-onboarding-dir-cloud-v1',
+            data: inlineEnvelope
+          })
+        },
+        3800
+      );
+      if (putResp.ok) {
+        return { ok: true, mode: 'inline' };
+      }
+    } catch {}
+  }
+
+  // Upload encrypted snapshot blob and persist compact pointer
+  try {
+    const fileResp = await fetchWithTimeout(
+      `https://ntfy.sh/${DIR_FILES_NTFY_TOPIC}`,
+      {
+        method: 'PUT',
+        headers: {
+          Filename: 'dir_checkpoint.json',
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(inlineEnvelope)
+      },
+      4500
+    );
+    if (!fileResp.ok) return { ok: false };
+    const fileEv = await fileResp.json().catch(() => null);
+    const snapUrl = String(fileEv?.attachment?.url || '').trim();
+    if (!snapUrl) return { ok: false };
+    attachmentJsonCache.set(snapUrl, inlineEnvelope);
+
+    const ptrResp = await fetchWithTimeout(
+      DIR_CLOUD_CHECKPOINT_URL,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'preston-onboarding-dir-cloud-v1',
+          data: {
+            type: 'pag_dir_ptr_v1',
+            version: 1,
+            updatedAt: inlineEnvelope.updatedAt,
+            snapUrl
+          }
+        })
+      },
+      3800
+    );
+    return { ok: ptrResp.ok, mode: 'pointer', snapUrl };
+  } catch {
+    return { ok: false };
+  }
 }
 
 export async function publishDirectoryCloudDelta(delta) {
@@ -536,36 +689,31 @@ export async function publishDirectoryCloudDelta(delta) {
     };
 
     // 1. Real-time live broadcast to all open Web & Mobile instances (< 200ms)
-    const ntfyPromise = fetch(`https://ntfy.sh/${DIR_SYNC_NTFY_TOPIC}`, {
-      method: 'POST',
-      body: JSON.stringify(liveEnvelope)
-    }).catch(() => null);
+    const ntfyPromise = fetchWithTimeout(
+      `https://ntfy.sh/${DIR_SYNC_NTFY_TOPIC}`,
+      {
+        method: 'POST',
+        body: JSON.stringify(liveEnvelope)
+      },
+      4200
+    ).catch(() => null);
 
     // 2. Persistent encrypted Cloud Checkpoint read-merge-write
     const checkpointPromise = (async () => {
       try {
         let baseState = createEmptyCloudDirectoryState();
-        const getResp = await fetch(DIR_CLOUD_CHECKPOINT_URL, { cache: 'no-store' });
+        const getResp = await fetchWithTimeout(
+          DIR_CLOUD_CHECKPOINT_URL,
+          { cache: 'no-store' },
+          3500
+        );
         if (getResp.ok) {
           const existingObj = await getResp.json().catch(() => null);
           const unsealed = await decodeEnvelopeObject(existingObj?.data);
           if (unsealed) baseState = unsealed;
         }
         const { state: merged } = mergeDirectoryCloudPayloads(baseState, cleanDelta);
-        const fullSeal = await sealDirectoryPayload(merged);
-        await fetch(DIR_CLOUD_CHECKPOINT_URL, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            name: 'preston-onboarding-dir-cloud-v1',
-            data: {
-              type: 'pag_dir_cloud_v1',
-              version: 1,
-              updatedAt: merged.updatedAt,
-              seal: fullSeal
-            }
-          })
-        });
+        await writeDirectoryCloudCheckpoint(merged);
       } catch {}
     })();
 
@@ -578,7 +726,8 @@ export async function publishDirectoryCloudDelta(delta) {
 
 export async function pullDirectoryCloudState({
   includeCheckpoint = true,
-  sinceUnixSec = 0
+  sinceUnixSec = 0,
+  fullHistory = false
 } = {}) {
   if (isCloudDirectorySyncDisabled() || typeof fetch !== 'function') {
     return { ok: false, state: createEmptyCloudDirectoryState(), maxEventTime: sinceUnixSec };
@@ -591,7 +740,11 @@ export async function pullDirectoryCloudState({
   // 1. Persistent Encrypted Cloud Checkpoint
   if (includeCheckpoint) {
     try {
-      const resp = await fetch(DIR_CLOUD_CHECKPOINT_URL, { cache: 'no-store' });
+      const resp = await fetchWithTimeout(
+        DIR_CLOUD_CHECKPOINT_URL,
+        { cache: 'no-store' },
+        3500
+      );
       if (resp.ok) {
         anySucceeded = true;
         const obj = await resp.json().catch(() => null);
@@ -605,10 +758,16 @@ export async function pullDirectoryCloudState({
 
   // 2. Real-Time ntfy.sh Delta Stream
   try {
-    const sinceParam = maxEventTime > 0 ? String(maxEventTime) : '12h';
-    const resp = await fetch(
+    const sinceParam =
+      !fullHistory && maxEventTime > 0
+        ? String(maxEventTime)
+        : fullHistory || includeCheckpoint
+          ? 'all'
+          : '12h';
+    const resp = await fetchWithTimeout(
       `https://ntfy.sh/${DIR_SYNC_NTFY_TOPIC}/json?poll=1&since=${encodeURIComponent(sinceParam)}`,
-      { cache: 'no-store' }
+      { cache: 'no-store' },
+      4200
     );
     if (resp.ok) {
       anySucceeded = true;

@@ -384,6 +384,28 @@ export class OnboardingDatabase {
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS biometric_credentials (
+        credential_id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        user_name TEXT NOT NULL,
+        user_email TEXT NOT NULL,
+        user_username TEXT DEFAULT '',
+        user_emp_no TEXT DEFAULT '',
+        role_type TEXT DEFAULT 'employee',
+        public_key_b64 TEXT DEFAULT '',
+        transports_json TEXT DEFAULT '["internal"]',
+        device_label TEXT DEFAULT 'This Device (Fingerprint / Face)',
+        created_at TEXT NOT NULL,
+        last_used_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS biometric_challenges (
+        id TEXT PRIMARY KEY,
+        challenge TEXT NOT NULL,
+        purpose TEXT DEFAULT 'authenticate',
+        expires_at_ms INTEGER NOT NULL
+      );
     `);
 
     const userCols = new Set(
@@ -465,47 +487,64 @@ export class OnboardingDatabase {
     return this.db.prepare('SELECT * FROM users WHERE lower(email) = lower(?)').get(String(email || '').trim());
   }
 
-  getUserByIdentifier(identifier) {
+  getAllUsersByIdentifier(identifier) {
     const clean = String(identifier || '').trim();
-    if (!clean) return null;
-    const byEmail = this.getUserByEmail(clean);
-    if (byEmail) return byEmail;
-
+    if (!clean) return [];
     const lower = clean.toLowerCase();
     const compact = compactAlnum(clean);
     const allRows = this.db.prepare('SELECT * FROM users').all();
+    const seenIds = new Set();
+    const matches = [];
+    const pushMatch = (r) => {
+      if (r && r.id && !seenIds.has(r.id)) {
+        seenIds.add(r.id);
+        matches.push(r);
+      }
+    };
 
-    const exactUsername = allRows.find(
-      (r) => r.username && String(r.username).trim().toLowerCase() === lower
-    );
-    if (exactUsername) return exactUsername;
+    const byEmail = this.getUserByEmail(clean);
+    if (byEmail) pushMatch(byEmail);
 
-    const exactName = allRows.find((r) => String(r.name || '').trim().toLowerCase() === lower);
-    if (exactName) return exactName;
-
-    const byEmpNo = allRows.find((r) => employeeNumbersMatch(r.employee_number, clean));
-    if (byEmpNo) return byEmpNo;
-
+    for (const r of allRows) {
+      if (r.username && String(r.username).trim().toLowerCase() === lower) pushMatch(r);
+    }
+    for (const r of allRows) {
+      if (String(r.name || '').trim().toLowerCase() === lower) pushMatch(r);
+    }
+    for (const r of allRows) {
+      if (employeeNumbersMatch(r.employee_number, clean)) pushMatch(r);
+    }
     if (compact.length >= 2) {
-      const compactUsername = allRows.find(
-        (r) => r.username && compactAlnum(r.username) === compact
-      );
-      if (compactUsername) return compactUsername;
-
-      const compactName = allRows.find((r) => compactAlnum(r.name) === compact);
-      if (compactName) return compactName;
+      for (const r of allRows) {
+        if (r.username && compactAlnum(r.username) === compact) pushMatch(r);
+      }
+      for (const r of allRows) {
+        if (compactAlnum(r.name) === compact) pushMatch(r);
+      }
     }
-
     if (!lower.includes('@')) {
-      const byLocal = allRows.find((r) => {
+      for (const r of allRows) {
         const em = String(r.email || '').trim().toLowerCase();
-        if (!em.includes('@')) return false;
-        const local = em.split('@')[0];
-        return local === lower || (compact.length >= 2 && compactAlnum(local) === compact);
-      });
-      if (byLocal) return byLocal;
+        if (em.includes('@')) {
+          const local = em.split('@')[0];
+          if (local === lower || (compact.length >= 2 && compactAlnum(local) === compact)) {
+            pushMatch(r);
+          }
+        }
+        const un = String(r.username || '').trim().toLowerCase();
+        if (un.includes('@')) {
+          const unLocal = un.split('@')[0];
+          if (unLocal === lower || (compact.length >= 2 && compactAlnum(unLocal) === compact)) {
+            pushMatch(r);
+          }
+        }
+      }
     }
-    return null;
+    return matches;
+  }
+
+  getUserByIdentifier(identifier) {
+    return this.getAllUsersByIdentifier(identifier)[0] || null;
   }
 
   getUserById(id) {
@@ -555,6 +594,210 @@ export class OnboardingDatabase {
 
   deleteSession(token) {
     if (token) this.db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
+  }
+
+  listBiometricCredentials(userId = null) {
+    const rows = userId
+      ? this.db
+          .prepare('SELECT * FROM biometric_credentials WHERE user_id = ? ORDER BY created_at DESC')
+          .all(userId)
+      : this.db.prepare('SELECT * FROM biometric_credentials ORDER BY created_at DESC').all();
+    return rows.map((r) => {
+      let transports = ['internal'];
+      try {
+        const parsed = JSON.parse(r.transports_json || '["internal"]');
+        if (Array.isArray(parsed)) transports = parsed;
+      } catch {}
+      return {
+        credentialId: r.credential_id,
+        userId: r.user_id,
+        userName: r.user_name,
+        userEmail: r.user_email,
+        userUsername: r.user_username || '',
+        userEmpNo: r.user_emp_no || '',
+        roleType: r.role_type || 'employee',
+        transports,
+        deviceLabel: r.device_label || 'This Device (Fingerprint / Face)',
+        createdAt: r.created_at,
+        lastUsedAt: r.last_used_at || r.created_at
+      };
+    });
+  }
+
+  createBiometricChallenge({ purpose = 'authenticate', identifier = '' } = {}) {
+    const nowMs = Date.now();
+    this.db.prepare('DELETE FROM biometric_challenges WHERE expires_at_ms <= ?').run(nowMs);
+    const challengeId = crypto.randomUUID();
+    const challenge = crypto.randomBytes(32).toString('base64url');
+    this.db
+      .prepare(
+        'INSERT INTO biometric_challenges (id, challenge, purpose, expires_at_ms) VALUES (?, ?, ?, ?)'
+      )
+      .run(challengeId, challenge, String(purpose || 'authenticate'), nowMs + 5 * 60 * 1000);
+
+    let allCreds = this.listBiometricCredentials();
+    const rawIdent = String(identifier || '').trim();
+    if (rawIdent) {
+      const matched = this.getAllUsersByIdentifier(rawIdent);
+      const ids = new Set(matched.map((u) => u.id));
+      const emails = new Set(matched.map((u) => String(u.email || '').toLowerCase()));
+      const filtered = allCreds.filter(
+        (c) =>
+          ids.has(c.userId) ||
+          emails.has(String(c.userEmail || '').toLowerCase()) ||
+          String(c.userUsername || '').toLowerCase() === rawIdent.toLowerCase()
+      );
+      if (filtered.length > 0) allCreds = filtered;
+    }
+
+    return {
+      ok: true,
+      challengeId,
+      challenge,
+      allowCredentials: allCreds.map((c) => ({
+        credentialId: c.credentialId,
+        transports: c.transports,
+        userName: c.userName,
+        userEmail: c.userEmail
+      }))
+    };
+  }
+
+  registerBiometricCredential(userRow, payload = {}) {
+    const cleanCredId = String(payload.credentialId || '').trim();
+    if (!cleanCredId || cleanCredId.length < 8) {
+      throw new Error('Invalid biometric credential identifier.');
+    }
+    const nowIso = new Date().toISOString();
+    const transports = Array.isArray(payload.transports) ? payload.transports : ['internal'];
+    const deviceLabel = String(
+      payload.deviceLabel || 'This Device (Fingerprint / Face)'
+    ).trim();
+
+    this.db
+      .prepare(
+        `
+      INSERT INTO biometric_credentials (
+        credential_id, user_id, user_name, user_email, user_username, user_emp_no,
+        role_type, public_key_b64, transports_json, device_label, created_at, last_used_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(credential_id) DO UPDATE SET
+        user_id = excluded.user_id,
+        user_name = excluded.user_name,
+        user_email = excluded.user_email,
+        user_username = excluded.user_username,
+        user_emp_no = excluded.user_emp_no,
+        role_type = excluded.role_type,
+        public_key_b64 = excluded.public_key_b64,
+        transports_json = excluded.transports_json,
+        device_label = excluded.device_label,
+        last_used_at = excluded.last_used_at
+    `
+      )
+      .run(
+        cleanCredId,
+        userRow.id,
+        userRow.name,
+        userRow.email,
+        userRow.username || '',
+        userRow.employee_number || '',
+        userRow.role_type || 'employee',
+        String(payload.publicKeyB64 || '').trim(),
+        JSON.stringify(transports),
+        deviceLabel,
+        nowIso,
+        nowIso
+      );
+
+    const myCreds = this.listBiometricCredentials(userRow.id);
+    return {
+      ok: true,
+      credential: myCreds.find((c) => c.credentialId === cleanCredId) || myCreds[0],
+      myCredentials: myCreds
+    };
+  }
+
+  verifyBiometricChallenge({ challengeId, credentialId, clientDataJsonB64 }) {
+    const nowMs = Date.now();
+    const cleanChId = String(challengeId || '').trim();
+    const cleanCredId = String(credentialId || '').trim();
+    if (!cleanChId || !cleanCredId) {
+      return { ok: false, status: 400, error: 'Missing biometric challenge or credential ID.' };
+    }
+    const ch = this.db
+      .prepare('SELECT * FROM biometric_challenges WHERE id = ? AND expires_at_ms > ?')
+      .get(cleanChId, nowMs);
+    if (!ch) {
+      return {
+        ok: false,
+        status: 401,
+        error: 'Biometric challenge expired. Please tap Sign In with Fingerprint / Face again.'
+      };
+    }
+    this.db.prepare('DELETE FROM biometric_challenges WHERE id = ?').run(cleanChId);
+
+    if (clientDataJsonB64) {
+      try {
+        const stdB64 = String(clientDataJsonB64).replace(/-/g, '+').replace(/_/g, '/');
+        const clientData = JSON.parse(Buffer.from(stdB64, 'base64').toString('utf8'));
+        if (clientData.type && clientData.type !== 'webauthn.get') {
+          throw new Error('Unexpected WebAuthn ceremony type.');
+        }
+        if (clientData.challenge && clientData.challenge !== ch.challenge) {
+          throw new Error('WebAuthn challenge mismatch.');
+        }
+      } catch (err) {
+        return {
+          ok: false,
+          status: 401,
+          error: `Biometric verification failed: ${err.message || 'invalid assertion'}`
+        };
+      }
+    }
+
+    const credRow = this.db
+      .prepare('SELECT * FROM biometric_credentials WHERE credential_id = ?')
+      .get(cleanCredId);
+    if (!credRow) {
+      return {
+        ok: false,
+        status: 404,
+        error:
+          'This Fingerprint / Face passkey is not linked to an account yet. Sign in once with your password and check "Enable Fingerprint / Face Sign-In" to link it.'
+      };
+    }
+
+    return { ok: true, credRow };
+  }
+
+  touchBiometricCredential(credentialId, userId) {
+    this.db
+      .prepare(
+        'UPDATE biometric_credentials SET user_id = ?, last_used_at = ? WHERE credential_id = ?'
+      )
+      .run(userId, new Date().toISOString(), credentialId);
+  }
+
+  removeBiometricCredential(credentialId, actingUser = null) {
+    const cleanCredId = String(credentialId || '').trim();
+    if (cleanCredId) {
+      if (actingUser && actingUser.role_type !== 'admin') {
+        this.db
+          .prepare('DELETE FROM biometric_credentials WHERE credential_id = ? AND user_id = ?')
+          .run(cleanCredId, actingUser.id);
+      } else {
+        this.db
+          .prepare('DELETE FROM biometric_credentials WHERE credential_id = ?')
+          .run(cleanCredId);
+      }
+    } else if (actingUser) {
+      this.db.prepare('DELETE FROM biometric_credentials WHERE user_id = ?').run(actingUser.id);
+    }
+    return {
+      ok: true,
+      deviceCredentials: this.listBiometricCredentials(),
+      myCredentials: actingUser ? this.listBiometricCredentials(actingUser.id) : []
+    };
   }
 
   createOtpChallenge(userId, phone, purpose = 'login_2fa', liveSmsConfigured = false) {

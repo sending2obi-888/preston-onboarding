@@ -1,8 +1,97 @@
 {
   "version": 1,
-  "kbRevision": 2,
-  "updatedAt": "2026-12-10T21:41:54.785Z",
+  "kbRevision": 9,
+  "updatedAt": "2026-12-13T06:29:26.958Z",
   "customKbArticles": [
+    {
+      "id": "kb-custom-1797135799896",
+      "title": "Dealer License Plate Policy",
+      "category": "CRM & Systems",
+      "categories": [
+        "CRM & Systems"
+      ],
+      "section": "sales",
+      "source": "PAG Admin Official Update (Obi Onyeador) • Updated by Obi Onyeador",
+      "tags": [
+        "plate",
+        "license plate",
+        "dealer plate",
+        "assumption of liability"
+      ],
+      "directAnswer": "What to do when you need a dealer plate. (View Attached File)",
+      "content": "What to do when you need a dealer plate. Remember that you are responsible for any dealer plate signed out in your name.",
+      "status": "approved",
+      "submittedByUserId": "u-admin-8886",
+      "submittedByName": "Obi Onyeador",
+      "submittedByEmail": "sending2obi@gmail.com",
+      "submittedByRole": "Chief AI Officer & Platform Admin",
+      "submittedByLocation": "Preston Hyundai of Millsboro",
+      "createdAt": "2026-12-12T23:23:19.896224",
+      "uploadedAt": "2026-12-12T23:23:19.896224",
+      "updatedAt": "2026-12-12T23:27:26.437145",
+      "uploadedDateLabel": "Dec 12, 2026",
+      "attachments": [
+        {
+          "id": "kb-att-1797135799896-0-3509",
+          "articleId": "kb-custom-1797135799896",
+          "fileName": "Dealer License Plate Operational Policy.pdf",
+          "mimeType": "application/pdf",
+          "sizeBytes": 4431478,
+          "sizeLabel": "4.23 MB",
+          "textExcerpt": "",
+          "uploadedByUserId": "u-admin-8886",
+          "uploadedByName": "Obi Onyeador",
+          "createdAt": "2026-12-12T23:23:19.896329",
+          "uploadedDateLabel": "Dec 12, 2026"
+        }
+      ],
+      "attachmentCount": 1,
+      "reviewedAt": "2026-12-12T23:27:26.437145"
+    },
+    {
+      "id": "kb-custom-1797135205790",
+      "title": "Assumption of Liability",
+      "category": "Product & Lot Operations • Sales Consultants",
+      "categories": [
+        "Product & Lot Operations",
+        "Sales Consultants"
+      ],
+      "section": "sales",
+      "source": "PAG Admin Official Update (Obi Onyeador)",
+      "tags": [
+        "assumption of liability",
+        "loaner",
+        "form"
+      ],
+      "directAnswer": "Used when providing a loaner vehicle to a guest.",
+      "content": "Used when providing a loaner vehicle to a guest.",
+      "status": "approved",
+      "submittedByUserId": "u-admin-8886",
+      "submittedByName": "Obi Onyeador",
+      "submittedByEmail": "sending2obi@gmail.com",
+      "submittedByRole": "Chief AI Officer & Platform Admin",
+      "submittedByLocation": "Preston Hyundai of Millsboro",
+      "createdAt": "2026-12-12T23:13:25.790896",
+      "uploadedAt": "2026-12-12T23:13:25.790896",
+      "updatedAt": "2026-12-12T23:13:25.790896",
+      "uploadedDateLabel": "Dec 12, 2026",
+      "attachments": [
+        {
+          "id": "kb-att-1797135205791-0-1902",
+          "articleId": "kb-custom-1797135205790",
+          "fileName": "Assumption of Liability Blank.PDF.pdf",
+          "mimeType": "application/pdf",
+          "sizeBytes": 209883,
+          "sizeLabel": "205.0 KB",
+          "textExcerpt": "",
+          "uploadedByUserId": "u-admin-8886",
+          "uploadedByName": "Obi Onyeador",
+          "createdAt": "2026-12-12T23:13:25.790985",
+          "uploadedDateLabel": "Dec 12, 2026"
+        }
+      ],
+      "attachmentCount": 1
+    },
     {
       "id": "kb-custom-1796937990762",
       "title": "How to locate a new Ford or Lincoln",
@@ -50,7 +139,74 @@
       "attachmentCount": 1
     }
   ],
-  "kbEditSuggestions": [],
+  "kbEditSuggestions": [
+    {
+      "id": "kb-edit-1797136035622",
+      "articleId": "kb-custom-1797135799896",
+      "originalTitle": "Dealer License Plate Policy",
+      "currentTitle": "Dealer License Plate Policy",
+      "currentDirectAnswer": "What to do when you need a dealer plate.",
+      "currentContent": "What to do when you need a dealer plate. Remember that you are responsible for any dealer plate signed out in your name.",
+      "currentUpdatedDateLabel": "Dec 12, 2026",
+      "proposedTitle": "Dealer License Plate Policy",
+      "proposedCategories": [
+        "CRM & Systems"
+      ],
+      "proposedCategory": "CRM & Systems",
+      "proposedTags": [
+        "plate",
+        "license plate",
+        "dealer plate",
+        "assumption of liability"
+      ],
+      "proposedDirectAnswer": "What to do when you need a dealer plate. (View Attached File)",
+      "proposedContent": "What to do when you need a dealer plate. Remember that you are responsible for any dealer plate signed out in your name.",
+      "reason": "added direction to view the attached file",
+      "status": "approved",
+      "submittedByUserId": "u-admin-8886",
+      "submittedByName": "Obi Onyeador",
+      "submittedByEmail": "sending2obi@gmail.com",
+      "submittedByRole": "Chief AI Officer & Platform Admin",
+      "submittedByLocation": "Preston Hyundai of Millsboro",
+      "createdAt": "2026-12-12T23:27:15.622878",
+      "uploadedDateLabel": "Dec 12, 2026",
+      "reviewedByName": "Obi Onyeador",
+      "reviewedAt": "2026-12-12T23:27:26.437145"
+    },
+    {
+      "id": "kb-edit-1797135971296",
+      "articleId": "kb-custom-1797135799896",
+      "originalTitle": "Dealer License Plate Policy",
+      "currentTitle": "Dealer License Plate Policy",
+      "currentDirectAnswer": "What to do when you need a dealer plate.",
+      "currentContent": "What to do when you need a dealer plate.",
+      "currentUpdatedDateLabel": "Dec 12, 2026",
+      "proposedTitle": "Dealer License Plate Policy",
+      "proposedCategories": [
+        "CRM & Systems"
+      ],
+      "proposedCategory": "CRM & Systems",
+      "proposedTags": [
+        "plate",
+        "license plate",
+        "dealer plate",
+        "assumption of liability"
+      ],
+      "proposedDirectAnswer": "What to do when you need a dealer plate.",
+      "proposedContent": "What to do when you need a dealer plate. Remember that you are responsible for any dealer plate signed out in your name.",
+      "reason": "added reminder that the salesperson is responsible for any dealer plate signed out in their name.",
+      "status": "approved",
+      "submittedByUserId": "u-admin-8886",
+      "submittedByName": "Obi Onyeador",
+      "submittedByEmail": "sending2obi@gmail.com",
+      "submittedByRole": "Chief AI Officer & Platform Admin",
+      "submittedByLocation": "Preston Hyundai of Millsboro",
+      "createdAt": "2026-12-12T23:26:11.296290",
+      "uploadedDateLabel": "Dec 12, 2026",
+      "reviewedByName": "Obi Onyeador",
+      "reviewedAt": "2026-12-12T23:26:20.898484"
+    }
+  ],
   "kbAttachments": [
     {
       "id": "kb-att-1796937990762-0-5629",
@@ -67,9 +223,44 @@
       "cloudUrl": "https://sending2obi-888.github.io/preston-onboarding/kb_files/cloud/kb-att-1796937990762-0-5629_Standard_Operating_Procedure__Locating_a_Ford_or_Lincoln_Vehicle.pdf",
       "externalUrl": "",
       "staticPath": "kb_files/cloud/kb-att-1796937990762-0-5629_Standard_Operating_Procedure__Locating_a_Ford_or_Lincoln_Vehicle.pdf"
+    },
+    {
+      "id": "kb-att-1797135205791-0-1902",
+      "articleId": "kb-custom-1797135205790",
+      "fileName": "Assumption of Liability Blank.PDF.pdf",
+      "mimeType": "application/pdf",
+      "sizeBytes": 209883,
+      "sizeLabel": "205.0 KB",
+      "textExcerpt": "",
+      "uploadedByUserId": "u-admin-8886",
+      "uploadedByName": "Obi Onyeador",
+      "createdAt": "2026-12-12T23:13:25.790985",
+      "uploadedDateLabel": "Dec 12, 2026",
+      "cloudUrl": "https://sending2obi-888.github.io/preston-onboarding/kb_files/cloud/kb-att-1797135205791-0-1902_Assumption_of_Liability_Blank.PDF.pdf",
+      "externalUrl": "",
+      "staticPath": "kb_files/cloud/kb-att-1797135205791-0-1902_Assumption_of_Liability_Blank.PDF.pdf"
+    },
+    {
+      "id": "kb-att-1797135799896-0-3509",
+      "articleId": "kb-custom-1797135799896",
+      "fileName": "Dealer License Plate Operational Policy.pdf",
+      "mimeType": "application/pdf",
+      "sizeBytes": 4431478,
+      "sizeLabel": "4.23 MB",
+      "textExcerpt": "",
+      "uploadedByUserId": "u-admin-8886",
+      "uploadedByName": "Obi Onyeador",
+      "createdAt": "2026-12-12T23:23:19.896329",
+      "uploadedDateLabel": "Dec 12, 2026",
+      "cloudUrl": "",
+      "externalUrl": "",
+      "staticPath": ""
     }
   ],
-  "deletedKbArticleIds": {},
+  "deletedKbArticleIds": {
+    "kb-cdk-crm-basics": "2026-12-13T04:28:16.826081Z",
+    "kb-vinsolutions-sop": "2026-12-13T04:28:24.938092Z"
+  },
   "deletedKbAttachmentIds": {},
   "announcements": []
 }

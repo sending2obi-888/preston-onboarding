@@ -17,6 +17,7 @@ import {
 import {
   isCloudSyncableUser,
   sanitizeUserForCloudDirectory,
+  resolveMergedRoleAndJob,
   buildUserDeletionTombstones,
   userDirectoryKeys,
   dirEmpNumbersMatch
@@ -1228,32 +1229,68 @@ export class OnboardingDatabase {
       throw new Error(pwCheck.error);
     }
 
+    const rawName = String(name || '').trim();
+    const rawEmail = String(email || '').trim().toLowerCase();
+    if (rawEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+      throw new Error('Please enter a valid email address or leave Email blank.');
+    }
+    const rawEmpNo = String(employeeNumber || '').trim();
+
     const usernameConflict = this.db
       .prepare(
-        "SELECT id, name, username, email FROM users WHERE (username != '' AND lower(username) = lower(?)) OR lower(email) = lower(?) LIMIT 1"
+        "SELECT * FROM users WHERE (username != '' AND lower(username) = lower(?)) OR lower(email) = lower(?) LIMIT 1"
       )
       .get(cleanUsername, cleanUsername);
-    if (usernameConflict) {
-      throw new Error(`Username "${cleanUsername}" is already assigned to ${usernameConflict.name}.`);
-    }
+    const emailConflict = rawEmail
+      ? this.db
+          .prepare(
+            "SELECT * FROM users WHERE lower(email) = lower(?) OR (username != '' AND lower(username) = lower(?)) LIMIT 1"
+          )
+          .get(rawEmail, rawEmail)
+      : null;
+    const empConflict = rawEmpNo
+      ? this.db
+          .prepare('SELECT * FROM users')
+          .all()
+          .find((r) => dirEmpNumbersMatch(r.employee_number, rawEmpNo)) || null
+      : null;
 
-    const cleanName = String(name || '').trim() || cleanUsername;
-    const rawEmail = String(email || '').trim().toLowerCase();
-    let cleanEmail = '';
+    const matchedMap = new Map();
+    if (usernameConflict) matchedMap.set(usernameConflict.id, usernameConflict);
+    if (emailConflict) matchedMap.set(emailConflict.id, emailConflict);
+    if (empConflict) matchedMap.set(empConflict.id, empConflict);
 
-    if (rawEmail) {
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
-        throw new Error('Please enter a valid email address or leave Email blank.');
+    let existingToPromote = null;
+    if (matchedMap.size > 1) {
+      if (usernameConflict && (!empConflict || usernameConflict.id !== empConflict.id)) {
+        throw new Error(`Username "${cleanUsername}" is already assigned to ${usernameConflict.name}.`);
       }
-      const emailConflict = this.db
-        .prepare(
-          "SELECT id, name FROM users WHERE lower(email) = lower(?) OR (username != '' AND lower(username) = lower(?)) LIMIT 1"
-        )
-        .get(rawEmail, rawEmail);
-      if (emailConflict) {
+      if (emailConflict && (!empConflict || emailConflict.id !== empConflict.id)) {
         throw new Error(`Email "${rawEmail}" is already assigned to ${emailConflict.name}.`);
       }
+      if (empConflict) {
+        throw new Error(`Employee Number "${rawEmpNo}" is already assigned to ${empConflict.name}.`);
+      }
+    } else if (matchedMap.size === 1) {
+      const matchedRow = Array.from(matchedMap.values())[0];
+      if (matchedRow.role_type === 'admin' || dirEmpNumbersMatch(matchedRow.employee_number, '8886')) {
+        if (usernameConflict) {
+          throw new Error(`Username "${cleanUsername}" is already assigned to ${usernameConflict.name}.`);
+        }
+        if (emailConflict) {
+          throw new Error(`Email "${rawEmail}" is already assigned to ${emailConflict.name}.`);
+        }
+        throw new Error(`Employee Number "${rawEmpNo}" is already assigned to ${empConflict.name}.`);
+      }
+      existingToPromote = matchedRow;
+    }
+
+    const cleanName = rawName || existingToPromote?.name || cleanUsername;
+    let cleanEmail = '';
+    if (rawEmail) {
       cleanEmail = rawEmail;
+    } else if (existingToPromote?.email) {
+      cleanEmail = existingToPromote.email;
     } else if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanUsername)) {
       cleanEmail = cleanUsername.toLowerCase();
     } else {
@@ -1271,15 +1308,8 @@ export class OnboardingDatabase {
       cleanEmail = candidate;
     }
 
-    let cleanEmpNo = String(employeeNumber || '').trim();
-    if (cleanEmpNo) {
-      const empConflict = this.db
-        .prepare('SELECT id, name FROM users WHERE lower(employee_number) = lower(?) LIMIT 1')
-        .get(cleanEmpNo);
-      if (empConflict) {
-        throw new Error(`Employee Number "${cleanEmpNo}" is already assigned to ${empConflict.name}.`);
-      }
-    } else {
+    let cleanEmpNo = rawEmpNo || existingToPromote?.employee_number || '';
+    if (!cleanEmpNo) {
       let generated = `ADM-${Math.floor(1000 + Math.random() * 9000)}`;
       while (
         this.db.prepare('SELECT id FROM users WHERE lower(employee_number) = lower(?) LIMIT 1').get(generated)
@@ -1290,11 +1320,14 @@ export class OnboardingDatabase {
     }
 
     const now = new Date().toISOString();
-    const userId = crypto.randomUUID();
     const creatorName = createdByUser?.name || 'Obi Onyeador';
     const creatorEmail = createdByUser?.email || 'oonyeador@prestonmotor.com';
-    const cleanLoc = String(location || '').trim() || 'PAG Corporate & Central BDC';
+    const cleanLoc =
+      String(location || '').trim() ||
+      existingToPromote?.location ||
+      'PAG Corporate & Central BDC';
     const cleanJobRole = String(jobRole || '').trim() || 'Platform Administrator';
+    const cleanPhone = String(phone || '').trim() || existingToPromote?.phone || '';
     const systemAccess = {
       crm: {
         label: 'CDK Modern Retail CRM & VinSolutions',
@@ -1311,9 +1344,60 @@ export class OnboardingDatabase {
         provisionedAt: now
       }
     };
+
+    const deletedKeys = this.getDeletedUserKeysMap();
+    for (const k of userDirectoryKeys({
+      id: existingToPromote?.id || '',
+      employeeNumber: cleanEmpNo,
+      username: cleanUsername,
+      email: cleanEmail
+    })) {
+      delete deletedKeys[k];
+    }
+    this.setSetting('dir_deleted_user_keys', JSON.stringify(deletedKeys));
+
+    if (existingToPromote) {
+      let prevMetrics = {};
+      try {
+        prevMetrics = JSON.parse(existingToPromote.metrics_json || '{}');
+      } catch {
+        prevMetrics = {};
+      }
+      const nextMetrics = {
+        ...prevMetrics,
+        createdManuallyByAdmin: creatorName,
+        createdManuallyAt: now,
+        roleUpdatedByAdminAt: now
+      };
+      this.db.prepare(`
+        UPDATE users
+        SET name = ?, username = ?, email = ?, employee_number = ?, password_hash = ?, phone = ?,
+            two_factor_enabled = 1, role_type = 'admin', job_role = ?, location = ?,
+            manager_welcome_sent = 1, status = 'active', onboarding_completed = 1,
+            system_access_json = ?, metrics_json = ?, updated_at = ?
+        WHERE id = ?
+      `).run(
+        cleanName,
+        cleanUsername,
+        cleanEmail,
+        cleanEmpNo,
+        hashPassword(password),
+        cleanPhone,
+        cleanJobRole,
+        cleanLoc,
+        JSON.stringify(systemAccess),
+        JSON.stringify(nextMetrics),
+        now,
+        existingToPromote.id
+      );
+      return this.sanitizeUser(this.getUserById(existingToPromote.id));
+    }
+
+    const userId = crypto.randomUUID();
     const metrics = {
       createdManuallyByAdmin: creatorName,
-      createdManuallyAt: now
+      createdManuallyAt: now,
+      roleUpdatedByAdminAt: now
     };
 
     this.db.prepare(`
@@ -1330,7 +1414,7 @@ export class OnboardingDatabase {
       cleanEmail,
       cleanEmpNo,
       hashPassword(password),
-      String(phone || '').trim(),
+      cleanPhone,
       cleanJobRole,
       cleanLoc,
       now.slice(0, 10),
@@ -2465,7 +2549,13 @@ export class OnboardingDatabase {
   }
 
   listAllUsersForAdmin() {
-    const users = this.db.prepare('SELECT * FROM users ORDER BY created_at DESC').all();
+    const users = this.db
+      .prepare(
+        `SELECT * FROM users
+         ORDER BY CASE role_type WHEN 'admin' THEN 0 WHEN 'manager' THEN 1 ELSE 2 END ASC,
+                  created_at DESC`
+      )
+      .all();
     return users.map((u) => {
       const sanitized = this.sanitizeUser(u);
       const sCount = this.db.prepare('SELECT count(*) as c FROM search_logs WHERE user_id = ?').get(u.id)?.c || 0;
@@ -2516,6 +2606,7 @@ export class OnboardingDatabase {
       email,
       newPassword,
       password,
+      roleType,
       assignedMentorName,
       assignedMentorEmail,
       supervisorName,
@@ -2589,6 +2680,36 @@ export class OnboardingDatabase {
       passwordChanged = true;
     }
 
+    let nextRoleType = raw.role_type;
+    let nextOnboardingCompleted = Number(raw.onboarding_completed) ? 1 : 0;
+    let nextJobRole = jobRole ?? raw.job_role;
+    let roleChanged = false;
+    if (roleType !== undefined && roleType !== null && String(roleType).trim() !== '') {
+      const cleanRole = String(roleType).trim().toLowerCase();
+      if (!['admin', 'manager', 'employee'].includes(cleanRole)) {
+        throw new Error('Role type must be admin, manager, or employee.');
+      }
+      if (raw.role_type === 'admin' && cleanRole !== 'admin') {
+        if (dirEmpNumbersMatch(raw.employee_number, '8886')) {
+          throw new Error('Primary Administrator (#8886) cannot be demoted from Administrator.');
+        }
+        if (raw.status === 'active' && this.listActiveAdmins().length <= 1) {
+          throw new Error('Cannot remove Administrator privileges from the only active Administrator.');
+        }
+      }
+      if (cleanRole !== raw.role_type) {
+        nextRoleType = cleanRole;
+        roleChanged = true;
+        if (cleanRole === 'admin') {
+          nextStatus = 'active';
+          nextOnboardingCompleted = 1;
+          if (jobRole === undefined && (!nextJobRole || nextJobRole === 'Sales Consultant')) {
+            nextJobRole = 'Platform Administrator';
+          }
+        }
+      }
+    }
+
     const systems = { ...user.systemAccess };
     if (
       emailChanged &&
@@ -2605,6 +2726,9 @@ export class OnboardingDatabase {
     }
 
     const metrics = { ...user.metrics };
+    if (roleChanged) {
+      metrics.roleUpdatedByAdminAt = nowIso;
+    }
     if (addCertification) {
       const certs = Array.isArray(metrics.certifications) ? [...metrics.certifications] : [];
       if (!certs.includes(addCertification)) certs.push(addCertification);
@@ -2620,7 +2744,7 @@ export class OnboardingDatabase {
 
     this.db.prepare(`
       UPDATE users
-      SET username = ?, email = ?, password_hash = ?, status = ?,
+      SET username = ?, email = ?, password_hash = ?, status = ?, role_type = ?, onboarding_completed = ?,
           assigned_mentor_name = ?, assigned_mentor_email = ?, supervisor_name = ?,
           location = ?, job_role = ?, system_access_json = ?, metrics_json = ?, updated_at = ?
       WHERE id = ?
@@ -2629,11 +2753,13 @@ export class OnboardingDatabase {
       nextEmail,
       nextPasswordHash,
       nextStatus,
+      nextRoleType,
+      nextOnboardingCompleted,
       assignedMentorName ?? raw.assigned_mentor_name,
       assignedMentorEmail ?? raw.assigned_mentor_email,
       supervisorName ?? raw.supervisor_name,
       location ?? raw.location,
-      jobRole ?? raw.job_role,
+      nextJobRole,
       JSON.stringify(systems),
       JSON.stringify(metrics),
       nowIso,
@@ -2716,6 +2842,7 @@ export class OnboardingDatabase {
     const safe = this.sanitizeUser(raw);
     return sanitizeUserForCloudDirectory({
       ...safe,
+      roleUpdatedByAdminAt: safe.metrics?.roleUpdatedByAdminAt || '',
       passwordHash: raw.password_hash || '',
       cloudSyncedUser: true
     });
@@ -2728,6 +2855,7 @@ export class OnboardingDatabase {
       const safe = this.sanitizeUser(row);
       const candidate = {
         ...safe,
+        roleUpdatedByAdminAt: safe.metrics?.roleUpdatedByAdminAt || '',
         passwordHash: row.password_hash || ''
       };
       if (isCloudSyncableUser(candidate)) {
@@ -2833,9 +2961,12 @@ export class OnboardingDatabase {
               loginUrl: 'https://www.dealertrack.com'
             }
           };
-          const metrics = isAdmin
-            ? { createdManuallyByAdmin: 'Cloud Directory Sync', createdManuallyAt: inc.createdAt }
-            : {};
+          const metrics = {
+            ...(isAdmin
+              ? { createdManuallyByAdmin: 'Cloud Directory Sync', createdManuallyAt: inc.createdAt }
+              : {}),
+            ...(inc.roleUpdatedByAdminAt ? { roleUpdatedByAdminAt: inc.roleUpdatedByAdminAt } : {})
+          };
           this.db.prepare(`
             INSERT INTO users (
               id, name, username, email, employee_number, password_hash, phone, two_factor_enabled,
@@ -2875,18 +3006,37 @@ export class OnboardingDatabase {
           changed = true;
         } else {
           const curTs = String(matchedRow.updated_at || matchedRow.created_at || '');
+          let curMetrics = {};
+          try {
+            curMetrics = JSON.parse(matchedRow.metrics_json || '{}');
+          } catch {
+            curMetrics = {};
+          }
+          const roleRes = resolveMergedRoleAndJob(
+            {
+              ...matchedRow,
+              roleType: matchedRow.role_type,
+              jobRole: matchedRow.job_role,
+              onboardingCompleted: Boolean(matchedRow.onboarding_completed),
+              metrics: curMetrics
+            },
+            inc
+          );
           if (
             incTs > curTs ||
             (!matchedRow.password_hash && Boolean(inc.passwordHash)) ||
             (!matchedRow.username && Boolean(inc.username)) ||
-            (matchedRow.role_type !== 'admin' && inc.roleType === 'admin')
+            matchedRow.role_type !== roleRes.roleType
           ) {
+            if (roleRes.roleUpdatedByAdminAt) {
+              curMetrics = { ...curMetrics, roleUpdatedByAdminAt: roleRes.roleUpdatedByAdminAt };
+            }
             this.db.prepare(`
               UPDATE users
               SET name = ?, username = ?, email = ?, password_hash = ?, phone = ?,
                   role_type = ?, job_role = ?, location = ?, supervisor_name = ?,
                   assigned_mentor_name = ?, assigned_mentor_email = ?, status = ?,
-                  onboarding_completed = ?, updated_at = ?
+                  onboarding_completed = ?, metrics_json = ?, updated_at = ?
               WHERE id = ?
             `).run(
               inc.name || matchedRow.name,
@@ -2894,14 +3044,15 @@ export class OnboardingDatabase {
               inc.email || matchedRow.email,
               inc.passwordHash || matchedRow.password_hash || '',
               inc.phone || matchedRow.phone || '',
-              inc.roleType || matchedRow.role_type,
-              inc.jobRole || matchedRow.job_role,
+              roleRes.roleType,
+              roleRes.jobRole,
               inc.location || matchedRow.location,
               inc.supervisorName || matchedRow.supervisor_name,
               inc.assignedMentorName || matchedRow.assigned_mentor_name,
               inc.assignedMentorEmail || matchedRow.assigned_mentor_email,
-              inc.status || matchedRow.status,
-              inc.onboardingCompleted || matchedRow.onboarding_completed ? 1 : 0,
+              roleRes.status,
+              roleRes.onboardingCompleted ? 1 : 0,
+              JSON.stringify(curMetrics),
               incTs >= curTs ? incTs : curTs,
               matchedRow.id
             );

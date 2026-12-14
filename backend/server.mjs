@@ -713,6 +713,8 @@ export const server = http.createServer(async (req, res) => {
       const syncToken = encodePortableToken({
         t: 'pwd_ready',
         id: sanitizedUser.id,
+        roleType: sanitizedUser.roleType,
+        username: sanitizedUser.username,
         name: sanitizedUser.name,
         email: sanitizedUser.email,
         empNo: sanitizedUser.employeeNumber,

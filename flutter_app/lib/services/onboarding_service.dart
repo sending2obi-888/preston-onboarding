@@ -3016,7 +3016,10 @@ class OnboardingService extends ChangeNotifier {
         (u['status'] == 'active' || pwHash.isNotEmpty)) {
       return false;
     }
-    if (pwHash.startsWith('scrypt:')) return true;
+    if (pwHash.startsWith('scrypt:') ||
+        RegExp(r'^[0-9a-fA-F]{32}:[0-9a-fA-F]{128}$').hasMatch(pwHash)) {
+      return true;
+    }
     final createdAt = (u['createdAt'] ?? '').toString();
     final updatedAt = (u['updatedAt'] ?? createdAt).toString();
     if (createdAt.isNotEmpty && createdAt == updatedAt) return true;
@@ -3032,6 +3035,9 @@ class OnboardingService extends ChangeNotifier {
     if (roleType == 'admin' && empNorm != '8886') return true;
     final uname = (u['username'] ?? '').toString().trim();
     if (uname.length >= 2) return true;
+    if ((u['roleUpdatedByAdminAt'] ?? '').toString().trim().isNotEmpty) {
+      return true;
+    }
     if (empNorm.isNotEmpty && !_defaultSeedEmpNumbers.contains(empNorm)) {
       return true;
     }
@@ -3062,6 +3068,22 @@ class OnboardingService extends ChangeNotifier {
     final nowIso = DateTime.now().toUtc().toIso8601String();
     final createdAt = (u['createdAt'] ?? nowIso).toString();
     final updatedAt = (u['updatedAt'] ?? createdAt).toString();
+    final roleUpdatedByAdminAt = (u['roleUpdatedByAdminAt'] ??
+            (u['metrics'] is Map
+                ? (u['metrics'] as Map)['roleUpdatedByAdminAt']
+                : '') ??
+            '')
+        .toString()
+        .trim();
+    final rawJobRole = (u['jobRole'] ?? '').toString().trim();
+    final jobRole = roleType == 'admin' &&
+            (rawJobRole.isEmpty || rawJobRole == 'Sales Consultant')
+        ? 'Platform Administrator'
+        : (rawJobRole.isNotEmpty
+            ? rawJobRole
+            : (roleType == 'admin'
+                ? 'Platform Administrator'
+                : 'Sales Consultant'));
 
     return <String, dynamic>{
       'id': id,
@@ -3073,11 +3095,7 @@ class OnboardingService extends ChangeNotifier {
       'phone': (u['phone'] ?? '').toString().trim(),
       'twoFactorEnabled': u['twoFactorEnabled'] != false,
       'roleType': roleType,
-      'jobRole': (u['jobRole'] ??
-              (roleType == 'admin'
-                  ? 'Platform Administrator'
-                  : 'Sales Consultant'))
-          .toString(),
+      'jobRole': jobRole,
       'location': (u['location'] ??
               (roleType == 'admin'
                   ? 'PAG Corporate & Central BDC'
@@ -3094,12 +3112,97 @@ class OnboardingService extends ChangeNotifier {
           (u['assignedMentorName'] ?? 'Theresa Whalen').toString(),
       'assignedMentorEmail':
           (u['assignedMentorEmail'] ?? 'twhalen@prestonmotor.com').toString(),
-      'status': u['status'] == 'active' ? 'active' : 'pending_claim',
+      'status': (u['status'] == 'active' || roleType == 'admin')
+          ? 'active'
+          : 'pending_claim',
       'onboardingCompleted':
           u['onboardingCompleted'] == true || roleType == 'admin',
+      if (roleUpdatedByAdminAt.isNotEmpty)
+        'roleUpdatedByAdminAt': roleUpdatedByAdminAt,
       'cloudSyncedUser': true,
       'createdAt': createdAt,
       'updatedAt': updatedAt,
+    };
+  }
+
+  Map<String, dynamic> _resolveMergedRoleAndJob(
+    Map<String, dynamic> cur,
+    Map<String, dynamic> inc,
+  ) {
+    final curRole = (cur['roleType'] ?? 'employee').toString();
+    final incRole = (inc['roleType'] ?? 'employee').toString();
+    final curRoleTs = (cur['roleUpdatedByAdminAt'] ??
+            (cur['metrics'] is Map
+                ? (cur['metrics'] as Map)['roleUpdatedByAdminAt']
+                : '') ??
+            '')
+        .toString()
+        .trim();
+    final incRoleTs = (inc['roleUpdatedByAdminAt'] ??
+            (inc['metrics'] is Map
+                ? (inc['metrics'] as Map)['roleUpdatedByAdminAt']
+                : '') ??
+            '')
+        .toString()
+        .trim();
+    final curTs = (cur['updatedAt'] ?? cur['createdAt'] ?? '').toString();
+    final incTs = (inc['updatedAt'] ?? inc['createdAt'] ?? '').toString();
+
+    var roleType = incTs.compareTo(curTs) >= 0 ? incRole : curRole;
+    if (curRole == 'admin' && incRole != 'admin') {
+      if (!(incRoleTs.isNotEmpty &&
+          incRoleTs.compareTo(curRoleTs) > 0 &&
+          incRoleTs.compareTo(curTs) >= 0)) {
+        roleType = 'admin';
+      }
+    } else if (incRole == 'admin' && curRole != 'admin') {
+      if (!(curRoleTs.isNotEmpty &&
+          curRoleTs.compareTo(incRoleTs) > 0 &&
+          curRoleTs.compareTo(incTs) > 0)) {
+        roleType = 'admin';
+      }
+    }
+
+    var jobRole = ((incTs.compareTo(curTs) >= 0
+                ? inc['jobRole']
+                : cur['jobRole']) ??
+            cur['jobRole'] ??
+            inc['jobRole'] ??
+            (roleType == 'admin'
+                ? 'Platform Administrator'
+                : 'Sales Consultant'))
+        .toString();
+    if (roleType == 'admin' &&
+        (jobRole.isEmpty || jobRole == 'Sales Consultant')) {
+      final adminJob = curRole == 'admin'
+          ? (cur['jobRole'] ?? '').toString()
+          : (incRole == 'admin' ? (inc['jobRole'] ?? '').toString() : '');
+      jobRole = adminJob.isNotEmpty && adminJob != 'Sales Consultant'
+          ? adminJob
+          : 'Platform Administrator';
+    }
+
+    final roleUpdatedByAdminAt = incRoleTs.isNotEmpty &&
+            (curRoleTs.isEmpty || incRoleTs.compareTo(curRoleTs) >= 0)
+        ? incRoleTs
+        : curRoleTs;
+    final status = cur['status'] == 'active' ||
+            inc['status'] == 'active' ||
+            roleType == 'admin' ||
+            (inc['passwordHash'] ?? '').toString().isNotEmpty ||
+            (cur['passwordHash'] ?? '').toString().isNotEmpty
+        ? 'active'
+        : 'pending_claim';
+    final onboardingCompleted = roleType == 'admin' ||
+        cur['onboardingCompleted'] == true ||
+        inc['onboardingCompleted'] == true;
+
+    return <String, dynamic>{
+      'roleType': roleType,
+      'jobRole': jobRole,
+      'roleUpdatedByAdminAt': roleUpdatedByAdminAt,
+      'status': status,
+      'onboardingCompleted': onboardingCompleted,
     };
   }
 
@@ -3198,14 +3301,17 @@ class OnboardingService extends ChangeNotifier {
           final curPwHash = (cur['passwordHash'] ?? '').toString();
           final incPwHash = (inc['passwordHash'] ?? '').toString();
           final curUname = (cur['username'] ?? '').toString();
+          final roleRes = _resolveMergedRoleAndJob(cur, inc);
           final shouldUpdate = cur['cloudSyncedUser'] != true ||
               incTs.compareTo(curTs) > 0 ||
               (curPwHash.isEmpty && incPwHash.isNotEmpty) ||
               (curUname.isEmpty && incUname.isNotEmpty) ||
-              (cur['roleType'] != 'admin' && inc['roleType'] == 'admin') ||
-              (cur['status'] != 'active' && inc['status'] == 'active');
+              cur['roleType'] != roleRes['roleType'] ||
+              (cur['status'] != 'active' && roleRes['status'] == 'active');
 
           if (shouldUpdate) {
+            final roleAdminTs =
+                (roleRes['roleUpdatedByAdminAt'] ?? '').toString();
             final updated = <String, dynamic>{
               ...cur,
               'name': inc['name'] ?? cur['name'],
@@ -3220,17 +3326,17 @@ class OnboardingService extends ChangeNotifier {
                   ? inc['phone']
                   : (cur['phone'] ?? ''),
               'twoFactorEnabled': inc['twoFactorEnabled'] != false,
-              'roleType': inc['roleType'] ?? cur['roleType'],
-              'jobRole': inc['jobRole'] ?? cur['jobRole'],
+              'roleType': roleRes['roleType'],
+              'jobRole': roleRes['jobRole'],
               'location': inc['location'] ?? cur['location'],
               'supervisorName': inc['supervisorName'] ?? cur['supervisorName'],
               'assignedMentorName':
                   inc['assignedMentorName'] ?? cur['assignedMentorName'],
               'assignedMentorEmail':
                   inc['assignedMentorEmail'] ?? cur['assignedMentorEmail'],
-              'status': inc['status'] ?? cur['status'],
-              'onboardingCompleted':
-                  inc['onboardingCompleted'] == true || cur['onboardingCompleted'] == true,
+              'status': roleRes['status'],
+              'onboardingCompleted': roleRes['onboardingCompleted'],
+              if (roleAdminTs.isNotEmpty) 'roleUpdatedByAdminAt': roleAdminTs,
               'cloudSyncedUser': true,
               'updatedAt': incTs.compareTo(curTs) >= 0 ? incTs : curTs,
             };
@@ -3300,6 +3406,64 @@ class OnboardingService extends ChangeNotifier {
     return null;
   }
 
+  Map<String, dynamic>? _expandCompactFallbackDirState(
+      Map<String, dynamic>? unsealed) {
+    if (unsealed == null) return null;
+    if (unsealed['m'] == 1 && unsealed['u'] is List) {
+      final users = <Map<String, dynamic>>[];
+      for (final row in unsealed['u'] as List) {
+        if (row is! List || row.length < 8) continue;
+        final id = (row[0] ?? '').toString();
+        final name = (row[1] ?? '').toString();
+        final username = (row[2] ?? '').toString();
+        final email = (row[3] ?? '').toString();
+        final empNo = (row[4] ?? '').toString();
+        final pwHash = (row[5] ?? '').toString();
+        final roleCode = (row[6] ?? 'e').toString();
+        final statusCode = (row[7] ?? 'a').toString();
+        final updatedAtRaw =
+            row.length > 8 ? (row[8] ?? '').toString() : '';
+        final normalizedTs = updatedAtRaw.isNotEmpty
+            ? (updatedAtRaw.endsWith('Z') ? updatedAtRaw : '$updatedAtRaw.000Z')
+            : DateTime.now().toUtc().toIso8601String();
+        final rawRoleTs = row.length > 9 ? (row[9] ?? '').toString() : '';
+        final roleTs = rawRoleTs == '1' ? normalizedTs : rawRoleTs;
+        final roleType = roleCode == 'a'
+            ? 'admin'
+            : (roleCode == 'm' ? 'manager' : 'employee');
+        final sanitized = _sanitizeLocalUserForCloudDirectory({
+          'id': id,
+          'name': name,
+          'username': username,
+          'email': email,
+          'employeeNumber': empNo,
+          'passwordHash': pwHash,
+          'roleType': roleType,
+          'jobRole': roleType == 'admin'
+              ? 'Platform Administrator'
+              : 'Sales Consultant',
+          'status': (statusCode == 'a' || roleType == 'admin')
+              ? 'active'
+              : 'pending_claim',
+          'onboardingCompleted': roleType == 'admin' || statusCode == 'a',
+          if (roleTs.isNotEmpty) 'roleUpdatedByAdminAt': roleTs,
+          'createdAt': normalizedTs,
+          'updatedAt': normalizedTs,
+        });
+        if (sanitized != null) users.add(sanitized);
+      }
+      return <String, dynamic>{
+        'version': 1,
+        'dirRevision': 1,
+        'updatedAt': (unsealed['t'] ?? '').toString(),
+        'users': users,
+        'adminInvites': <Map<String, dynamic>>[],
+        'deletedUserKeys': <String, String>{},
+      };
+    }
+    return unsealed;
+  }
+
   Future<Map<String, dynamic>?> _decodeDirEnvelopeObject(
     dynamic obj, {
     int depth = 0,
@@ -3314,7 +3478,7 @@ class OnboardingService extends ChangeNotifier {
           'deletedUserKeys': <String, String>{},
         };
       }
-      return unsealDirectoryPayload(seal);
+      return _expandCompactFallbackDirState(unsealDirectoryPayload(seal));
     }
     if (obj['type'] == 'pag_dir_ptr_v1' && obj['snapUrl'] is String) {
       final snapUrl = (obj['snapUrl'] as String).trim();
@@ -3329,7 +3493,8 @@ class OnboardingService extends ChangeNotifier {
         } catch (_) {}
       }
       if (obj['seal'] is String && (obj['seal'] as String).trim().isNotEmpty) {
-        return unsealDirectoryPayload((obj['seal'] as String).trim());
+        return _expandCompactFallbackDirState(
+            unsealDirectoryPayload((obj['seal'] as String).trim()));
       }
     }
     return null;
@@ -3502,7 +3667,7 @@ class OnboardingService extends ChangeNotifier {
       'seal': fullSeal,
     };
 
-    if (fullSeal.length <= 700) {
+    if (fullSeal.length <= 850) {
       try {
         final putResp = await http
             .put(
@@ -3517,6 +3682,50 @@ class OnboardingService extends ChangeNotifier {
         if (putResp.statusCode == 200) return;
       } catch (_) {}
     }
+
+    var permanentBackupSeal = '';
+    try {
+      final rawUsers = fullState['users'] is List
+          ? (fullState['users'] as List)
+              .whereType<Map>()
+              .map((m) => Map<String, dynamic>.from(m))
+              .toList()
+          : <Map<String, dynamic>>[];
+      rawUsers.sort((a, b) =>
+          (a['roleType'] == 'admin' ? 0 : 1) -
+          (b['roleType'] == 'admin' ? 0 : 1));
+      for (var count = min(rawUsers.length, 3); count >= 1; count--) {
+        final compactTuples = rawUsers.take(count).map((u) {
+          final r = (u['roleType'] ?? 'employee').toString();
+          final rc = r == 'admin' ? 'a' : (r == 'manager' ? 'm' : 'e');
+          final sc = (u['status'] == 'active' || r == 'admin') ? 'a' : 'p';
+          final tsStr = (u['updatedAt'] ?? u['createdAt'] ?? '').toString();
+          final shortTs = tsStr.length > 19 ? tsStr.substring(0, 19) : tsStr;
+          final hasRoleTs =
+              (u['roleUpdatedByAdminAt'] ?? '').toString().isNotEmpty;
+          return <dynamic>[
+            (u['id'] ?? '').toString(),
+            (u['name'] ?? '').toString(),
+            (u['username'] ?? '').toString(),
+            (u['email'] ?? '').toString(),
+            (u['employeeNumber'] ?? '').toString(),
+            (u['passwordHash'] ?? '').toString(),
+            rc,
+            sc,
+            shortTs,
+            hasRoleTs ? '1' : '',
+          ];
+        }).toList();
+        final candidateSeal = sealDirectoryPayload(<String, dynamic>{
+          'm': 1,
+          'u': compactTuples,
+        });
+        if (candidateSeal.length <= 770) {
+          permanentBackupSeal = candidateSeal;
+          break;
+        }
+      }
+    } catch (_) {}
 
     final fileResp = await http
         .put(
@@ -3535,6 +3744,28 @@ class OnboardingService extends ChangeNotifier {
         : '';
     if (snapUrl.isEmpty) return;
     _dirAttachmentCache[snapUrl] = inlineEnvelope;
+
+    if (permanentBackupSeal.isNotEmpty) {
+      try {
+        final withBackupResp = await http
+            .put(
+              Uri.parse(_dirCloudCheckpointUrl),
+              headers: {'Content-Type': 'application/json'},
+              body: jsonEncode({
+                'name': 'preston-onboarding-dir-cloud-v1',
+                'data': {
+                  'type': 'pag_dir_ptr_v1',
+                  'version': 1,
+                  'updatedAt': nowIso,
+                  'snapUrl': snapUrl,
+                  'seal': permanentBackupSeal,
+                },
+              }),
+            )
+            .timeout(const Duration(seconds: 5));
+        if (withBackupResp.statusCode == 200) return;
+      } catch (_) {}
+    }
 
     await http
         .put(
@@ -5478,53 +5709,100 @@ class OnboardingService extends ChangeNotifier {
           (u['email'] ?? '').toString().trim().toLowerCase() ==
               cleanUsername.toLowerCase(),
     );
-    if (usernameConflict >= 0) {
-      final cname = _localUsers[usernameConflict]['name'] ?? 'another user';
-      throw Exception('Username "$cleanUsername" is already assigned to $cname.');
-    }
+    final emailConflict = rawEmail.isNotEmpty
+        ? _localUsers.indexWhere(
+            (u) =>
+                (u['email'] ?? '').toString().trim().toLowerCase() ==
+                    rawEmail ||
+                ((u['username'] ?? '').toString().trim().toLowerCase() ==
+                        rawEmail &&
+                    (u['username'] ?? '').toString().trim().isNotEmpty),
+          )
+        : -1;
+    final empConflict = rawEmpNo.isNotEmpty
+        ? _localUsers.indexWhere((u) => _employeeNumbersMatch(
+            (u['employeeNumber'] ?? '').toString(), rawEmpNo))
+        : -1;
 
-    String cleanEmail = rawEmail;
-    if (cleanEmail.isNotEmpty) {
-      final emailConflict = _localUsers.indexWhere(
-        (u) =>
-            (u['email'] ?? '').toString().trim().toLowerCase() == cleanEmail ||
-            ((u['username'] ?? '').toString().trim().toLowerCase() ==
-                    cleanEmail &&
-                (u['username'] ?? '').toString().trim().isNotEmpty),
-      );
-      if (emailConflict >= 0) {
+    final matchedIndices = <int>{};
+    if (usernameConflict >= 0) matchedIndices.add(usernameConflict);
+    if (emailConflict >= 0) matchedIndices.add(emailConflict);
+    if (empConflict >= 0) matchedIndices.add(empConflict);
+
+    int promoteIdx = -1;
+    if (matchedIndices.length > 1) {
+      if (usernameConflict >= 0 && usernameConflict != empConflict) {
+        final cname = _localUsers[usernameConflict]['name'] ?? 'another user';
+        throw Exception(
+            'Username "$cleanUsername" is already assigned to $cname.');
+      }
+      if (emailConflict >= 0 && emailConflict != empConflict) {
         final cname = _localUsers[emailConflict]['name'] ?? 'another user';
-        throw Exception('Email "$cleanEmail" is already assigned to $cname.');
+        throw Exception('Email "$rawEmail" is already assigned to $cname.');
       }
-    } else if (emailRegex.hasMatch(cleanUsername)) {
-      cleanEmail = cleanUsername.toLowerCase();
-    } else {
-      var slug = cleanUsername
-          .toLowerCase()
-          .replaceAll(RegExp(r'[^a-z0-9._-]+'), '.')
-          .replaceAll(RegExp(r'^\.+|\.+$'), '');
-      if (slug.isEmpty) slug = 'admin';
-      var candidate = '$slug@admin.prestonmotor.com';
-      var suffix = 2;
-      while (_localUsers.any((u) =>
-          (u['email'] ?? '').toString().trim().toLowerCase() == candidate)) {
-        candidate = '$slug.$suffix@admin.prestonmotor.com';
-        suffix += 1;
-      }
-      cleanEmail = candidate;
-    }
-
-    String cleanEmpNo = rawEmpNo;
-    if (cleanEmpNo.isNotEmpty) {
-      final empConflict = _localUsers.indexWhere((u) =>
-          _employeeNumbersMatch(
-              (u['employeeNumber'] ?? '').toString(), cleanEmpNo));
       if (empConflict >= 0) {
         final cname = _localUsers[empConflict]['name'] ?? 'another user';
         throw Exception(
-            'Employee Number "$cleanEmpNo" is already assigned to $cname.');
+            'Employee Number "$rawEmpNo" is already assigned to $cname.');
       }
-    } else {
+    } else if (matchedIndices.length == 1) {
+      final idx = matchedIndices.first;
+      final matched = _localUsers[idx];
+      if (matched['roleType'] == 'admin' ||
+          _employeeNumbersMatch(
+              (matched['employeeNumber'] ?? '').toString(), '8886')) {
+        final cname = matched['name'] ?? 'another user';
+        if (usernameConflict >= 0) {
+          throw Exception(
+              'Username "$cleanUsername" is already assigned to $cname.');
+        }
+        if (emailConflict >= 0) {
+          throw Exception('Email "$rawEmail" is already assigned to $cname.');
+        }
+        throw Exception(
+            'Employee Number "$rawEmpNo" is already assigned to $cname.');
+      }
+      promoteIdx = idx;
+    }
+
+    final existingToPromote = promoteIdx >= 0 ? _localUsers[promoteIdx] : null;
+    final resolvedName = (name ?? '').trim().isNotEmpty
+        ? name!.trim()
+        : ((existingToPromote?['name'] ?? '').toString().trim().isNotEmpty
+            ? (existingToPromote!['name']).toString().trim()
+            : cleanUsername);
+
+    String cleanEmail = rawEmail;
+    if (cleanEmail.isEmpty && existingToPromote != null) {
+      cleanEmail =
+          (existingToPromote['email'] ?? '').toString().trim().toLowerCase();
+    }
+    if (cleanEmail.isEmpty) {
+      if (emailRegex.hasMatch(cleanUsername)) {
+        cleanEmail = cleanUsername.toLowerCase();
+      } else {
+        var slug = cleanUsername
+            .toLowerCase()
+            .replaceAll(RegExp(r'[^a-z0-9._-]+'), '.')
+            .replaceAll(RegExp(r'^\.+|\.+$'), '');
+        if (slug.isEmpty) slug = 'admin';
+        var candidate = '$slug@admin.prestonmotor.com';
+        var suffix = 2;
+        while (_localUsers.any((u) =>
+            (u['email'] ?? '').toString().trim().toLowerCase() == candidate)) {
+          candidate = '$slug.$suffix@admin.prestonmotor.com';
+          suffix += 1;
+        }
+        cleanEmail = candidate;
+      }
+    }
+
+    String cleanEmpNo = rawEmpNo;
+    if (cleanEmpNo.isEmpty && existingToPromote != null) {
+      cleanEmpNo =
+          (existingToPromote['employeeNumber'] ?? '').toString().trim();
+    }
+    if (cleanEmpNo.isEmpty) {
       final rng = Random();
       var generated = 'ADM-${1000 + rng.nextInt(9000)}';
       while (_localUsers.any((u) => _employeeNumbersMatch(
@@ -5540,50 +5818,74 @@ class OnboardingService extends ChangeNotifier {
     final creatorEmail =
         (currentUser?['email'] ?? 'oonyeador@prestonmotor.com').toString();
     final nowIso = DateTime.now().toUtc().toIso8601String();
+    final resolvedPhone = cleanPhone.isNotEmpty
+        ? cleanPhone
+        : (existingToPromote?['phone'] ?? '').toString().trim();
 
-    final newAdmin = <String, dynamic>{
-      'id': 'u-adm-${DateTime.now().millisecondsSinceEpoch}',
-      'name': cleanName,
-      'username': cleanUsername,
-      'email': cleanEmail,
-      'employeeNumber': cleanEmpNo,
-      'password': '',
-      'passwordHash': hashed,
-      'phone': cleanPhone,
-      'twoFactorEnabled': true,
-      'roleType': 'admin',
-      'jobRole': 'Platform Administrator',
-      'location': 'PAG Corporate & Central BDC',
-      'startDate': nowIso.substring(0, 10),
-      'soldCarsBefore': false,
-      'soldWhere': '',
-      'soldAtPrestonBefore': false,
-      'supervisorName': creatorName,
-      'assignedMentorName': creatorName,
-      'assignedMentorEmail': creatorEmail,
-      'status': 'active',
-      'onboardingCompleted': true,
-      'cloudSyncedUser': true,
-      'createdAt': nowIso,
-      'updatedAt': nowIso,
-      'systemAccess': <String, dynamic>{},
-      'certifications': <String>[],
-    };
+    Map<String, dynamic> newAdmin;
+    if (promoteIdx >= 0 && existingToPromote != null) {
+      existingToPromote['name'] = resolvedName;
+      existingToPromote['username'] = cleanUsername;
+      existingToPromote['email'] = cleanEmail;
+      existingToPromote['employeeNumber'] = cleanEmpNo;
+      existingToPromote['password'] = '';
+      existingToPromote['passwordHash'] = hashed;
+      existingToPromote['phone'] = resolvedPhone;
+      existingToPromote['twoFactorEnabled'] = true;
+      existingToPromote['roleType'] = 'admin';
+      existingToPromote['jobRole'] = 'Platform Administrator';
+      existingToPromote['status'] = 'active';
+      existingToPromote['onboardingCompleted'] = true;
+      existingToPromote['roleUpdatedByAdminAt'] = nowIso;
+      existingToPromote['cloudSyncedUser'] = true;
+      existingToPromote['updatedAt'] = nowIso;
+      newAdmin = existingToPromote;
+    } else {
+      newAdmin = <String, dynamic>{
+        'id': 'u-adm-${DateTime.now().millisecondsSinceEpoch}',
+        'name': resolvedName,
+        'username': cleanUsername,
+        'email': cleanEmail,
+        'employeeNumber': cleanEmpNo,
+        'password': '',
+        'passwordHash': hashed,
+        'phone': resolvedPhone,
+        'twoFactorEnabled': true,
+        'roleType': 'admin',
+        'jobRole': 'Platform Administrator',
+        'location': 'PAG Corporate & Central BDC',
+        'startDate': nowIso.substring(0, 10),
+        'soldCarsBefore': false,
+        'soldWhere': '',
+        'soldAtPrestonBefore': false,
+        'supervisorName': creatorName,
+        'assignedMentorName': creatorName,
+        'assignedMentorEmail': creatorEmail,
+        'status': 'active',
+        'onboardingCompleted': true,
+        'roleUpdatedByAdminAt': nowIso,
+        'cloudSyncedUser': true,
+        'createdAt': nowIso,
+        'updatedAt': nowIso,
+        'systemAccess': <String, dynamic>{},
+        'certifications': <String>[],
+      };
+      _localUsers.insert(0, newAdmin);
+    }
     for (final k in _userDirectoryKeys(newAdmin)) {
       _deletedUserKeys.remove(k);
     }
-    _localUsers.insert(0, newAdmin);
 
     String signInUrl = effectiveWebAppUrl;
     if (hashed.isNotEmpty) {
       final syncPayload = jsonEncode({
         't': 'pwd_ready',
         'roleType': 'admin',
-        'name': cleanName,
+        'name': resolvedName,
         'username': cleanUsername,
         'email': cleanEmail,
         'empNo': cleanEmpNo,
-        'phone': cleanPhone,
+        'phone': resolvedPhone,
         'pwHash': hashed,
         'role': 'Platform Administrator',
         'loc': 'PAG Corporate & Central BDC',
@@ -5625,10 +5927,20 @@ class OnboardingService extends ChangeNotifier {
 
   Future<Map<String, dynamic>> adminUpdateUserCredentials({
     required String userId,
+    String? roleType,
     String? username,
     String? email,
     String? newPassword,
   }) async {
+    final cleanRoleType = roleType?.trim().toLowerCase();
+    if (cleanRoleType != null &&
+        cleanRoleType.isNotEmpty &&
+        cleanRoleType != 'admin' &&
+        cleanRoleType != 'manager' &&
+        cleanRoleType != 'employee') {
+      throw Exception('Role type must be admin, manager, or employee.');
+    }
+
     final cleanUsername = username?.trim();
     if (cleanUsername != null &&
         cleanUsername.isNotEmpty &&
@@ -5654,6 +5966,9 @@ class OnboardingService extends ChangeNotifier {
 
     if (isOnlineBackend && !_token.startsWith('local-session:')) {
       final body = <String, dynamic>{};
+      if (cleanRoleType != null && cleanRoleType.isNotEmpty) {
+        body['roleType'] = cleanRoleType;
+      }
       if (cleanUsername != null) body['username'] = cleanUsername;
       if (cleanEmail != null) body['email'] = cleanEmail;
       if (rawNewPw.isNotEmpty) body['newPassword'] = rawNewPw;
@@ -5683,6 +5998,37 @@ class OnboardingService extends ChangeNotifier {
 
     final idx = _localUsers.indexWhere((u) => u['id'] == userId);
     if (idx < 0) throw Exception('Employee record not found.');
+
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    if (cleanRoleType != null && cleanRoleType.isNotEmpty) {
+      final curRole = (_localUsers[idx]['roleType'] ?? 'employee').toString();
+      if (curRole == 'admin' && cleanRoleType != 'admin') {
+        if (_employeeNumbersMatch(
+            (_localUsers[idx]['employeeNumber'] ?? '').toString(), '8886')) {
+          throw Exception(
+              'Primary Administrator (#8886) cannot be demoted from Administrator.');
+        }
+        final activeAdminsCount = _localUsers
+            .where((u) => u['roleType'] == 'admin' && u['status'] == 'active')
+            .length;
+        if (_localUsers[idx]['status'] == 'active' && activeAdminsCount <= 1) {
+          throw Exception(
+              'Cannot remove Administrator privileges from the only active Administrator.');
+        }
+      }
+      if (cleanRoleType != curRole) {
+        _localUsers[idx]['roleType'] = cleanRoleType;
+        _localUsers[idx]['roleUpdatedByAdminAt'] = nowIso;
+        if (cleanRoleType == 'admin') {
+          _localUsers[idx]['status'] = 'active';
+          _localUsers[idx]['onboardingCompleted'] = true;
+          final curJob = (_localUsers[idx]['jobRole'] ?? '').toString();
+          if (curJob.isEmpty || curJob == 'Sales Consultant') {
+            _localUsers[idx]['jobRole'] = 'Platform Administrator';
+          }
+        }
+      }
+    }
 
     if (cleanUsername != null) {
       if (cleanUsername.isNotEmpty) {
@@ -5737,7 +6083,7 @@ class OnboardingService extends ChangeNotifier {
       _localUsers[idx]['status'] = 'active';
     }
     _localUsers[idx]['cloudSyncedUser'] = true;
-    _localUsers[idx]['updatedAt'] = DateTime.now().toUtc().toIso8601String();
+    _localUsers[idx]['updatedAt'] = nowIso;
 
     if (currentUser != null && currentUser!['id'] == userId) {
       currentUser = Map<String, dynamic>.from(_localUsers[idx]);
@@ -6084,8 +6430,19 @@ class OnboardingService extends ChangeNotifier {
       pendingKbApprovalCount = filteredPendingKb.length;
     }
 
+    final sortedAdminUsers = List<Map<String, dynamic>>.from(_localUsers)
+      ..sort((a, b) {
+        int tier(dynamic r) =>
+            r == 'admin' ? 0 : (r == 'manager' ? 1 : 2);
+        final diff = tier(a['roleType']) - tier(b['roleType']);
+        if (diff != 0) return diff;
+        return (b['createdAt'] ?? '')
+            .toString()
+            .compareTo((a['createdAt'] ?? '').toString());
+      });
+
     adminOverview = {
-      'users': _localUsers
+      'users': sortedAdminUsers
           .map((u) => {
                 ...u,
                 'searchCount': _localSearches

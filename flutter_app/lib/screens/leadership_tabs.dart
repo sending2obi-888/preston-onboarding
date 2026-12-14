@@ -570,6 +570,7 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
   final _manualAdminUsernameCtrl = TextEditingController();
   final _manualAdminNameCtrl = TextEditingController();
   final _manualAdminEmailCtrl = TextEditingController();
+  final _manualAdminEmpNoCtrl = TextEditingController();
   final _manualAdminPwCtrl = TextEditingController();
   final _manualAdminConfirmPwCtrl = TextEditingController();
   bool _obscureManualAdminPw = true;
@@ -699,6 +700,7 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
     final username = _manualAdminUsernameCtrl.text.trim();
     final name = _manualAdminNameCtrl.text.trim();
     final email = _manualAdminEmailCtrl.text.trim();
+    final empNo = _manualAdminEmpNoCtrl.text.trim();
     final pw = _manualAdminPwCtrl.text;
     final confirmPw = _manualAdminConfirmPwCtrl.text;
 
@@ -734,6 +736,7 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
         password: pw,
         name: name.isNotEmpty ? name : username,
         email: email.isNotEmpty ? email : null,
+        employeeNumber: empNo.isNotEmpty ? empNo : null,
       );
       final created = Map<String, dynamic>.from(res['user'] as Map);
       setState(() {
@@ -747,6 +750,7 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
         _manualAdminUsernameCtrl.clear();
         _manualAdminNameCtrl.clear();
         _manualAdminEmailCtrl.clear();
+        _manualAdminEmpNoCtrl.clear();
         _manualAdminPwCtrl.clear();
         _manualAdminConfirmPwCtrl.clear();
       });
@@ -754,7 +758,7 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-                'Created active Administrator "${created['username'] ?? username}"!'),
+                'Created active Administrator "${created['username'] ?? username}" (#${created['employeeNumber']})!'),
           ),
         );
       }
@@ -813,7 +817,8 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
               children: [
                 Text('Email: ${u['email']}'),
                 Text('Assigned Mentor: ${u['assignedMentorName']}'),
-                Text('Location: ${u['location']} • Role: ${u['jobRole']}'),
+                Text(
+                    'Location: ${u['location']} • Role: ${u['jobRole']} (${u['roleType'] == 'admin' ? 'Administrator' : (u['roleType'] ?? 'employee')})'),
                 const Divider(height: 22),
                 Text(
                   'Knowledge Base Searches (${searches.length})',
@@ -861,7 +866,7 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
               _showEditCredentialsDialog(u);
             },
             icon: const Icon(Icons.lock_reset_outlined, size: 18),
-            label: const Text('Edit Email / Password'),
+            label: const Text('Edit Role / Login'),
           ),
           TextButton.icon(
             onPressed: () {
@@ -903,6 +908,10 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
     final name = (u['name'] ?? 'Employee').toString();
     final empNo = (u['employeeNumber'] ?? '').toString();
     final isActive = u['status'] == 'active';
+    final initialRole = u['roleType'] == 'admin'
+        ? 'admin'
+        : (u['roleType'] == 'manager' ? 'manager' : 'employee');
+    var selectedRole = initialRole;
     var obscurePw = true;
     var isSaving = false;
     String? dialogError;
@@ -911,7 +920,7 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          title: Text('Edit Login: $name (#$empNo)'),
+          title: Text('Edit Login & Role: $name (#$empNo)'),
           content: SizedBox(
             width: 460,
             child: SingleChildScrollView(
@@ -930,7 +939,7 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
                     ),
                     child: Text(
                       isActive
-                          ? 'Status: Active — leave password blank to update only username/email.'
+                          ? 'Status: Active — leave password blank to update only role/username/email.'
                           : 'Status: Pending Claim — setting a password activates login immediately.',
                       style: TextStyle(
                         fontSize: 12.5,
@@ -961,6 +970,33 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
                       ),
                     ),
                   ],
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    initialValue: selectedRole,
+                    decoration: const InputDecoration(
+                      labelText: 'Account Access Role *',
+                      prefixIcon: Icon(Icons.admin_panel_settings_outlined),
+                    ),
+                    items: const [
+                      DropdownMenuItem(
+                        value: 'employee',
+                        child: Text('Employee'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'manager',
+                        child: Text('Manager'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'admin',
+                        child: Text('Administrator (Full Admin Back-End)'),
+                      ),
+                    ],
+                    onChanged: (val) {
+                      if (val != null) {
+                        setDialogState(() => selectedRole = val);
+                      }
+                    },
+                  ),
                   const SizedBox(height: 12),
                   TextField(
                     controller: usernameCtrl,
@@ -1077,6 +1113,7 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
                       try {
                         await _svc.adminUpdateUserCredentials(
                           userId: userId,
+                          roleType: selectedRole,
                           username: nextUsername,
                           email: nextEmail,
                           newPassword: nextPw.isNotEmpty ? nextPw : null,
@@ -1085,6 +1122,9 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
                         Navigator.pop(dialogContext);
                         if (!mounted) return;
                         final changed = <String>[];
+                        if (selectedRole != initialRole) {
+                          changed.add('role');
+                        }
                         if (nextUsername !=
                             (u['username'] ?? '').toString().trim()) {
                           changed.add('username');
@@ -1987,16 +2027,26 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
                         const SizedBox(width: 10),
                         Expanded(
                           child: TextField(
-                            controller: _manualAdminEmailCtrl,
-                            keyboardType: TextInputType.emailAddress,
+                            controller: _manualAdminEmpNoCtrl,
                             decoration: const InputDecoration(
-                              labelText: 'Email (Optional)',
-                              hintText: 'leader@prestonmotor.com',
+                              labelText: 'Employee # (Optional)',
+                              hintText: 'Auto ADM-####',
                               border: OutlineInputBorder(),
                             ),
                           ),
                         ),
                       ],
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: _manualAdminEmailCtrl,
+                      keyboardType: TextInputType.emailAddress,
+                      decoration: const InputDecoration(
+                        labelText: 'Email Address (Optional)',
+                        hintText: 'leader@prestonmotor.com',
+                        prefixIcon: Icon(Icons.alternate_email),
+                        border: OutlineInputBorder(),
+                      ),
                     ),
                     const SizedBox(height: 10),
                     TextField(
@@ -2096,6 +2146,58 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
                         ),
                       ),
                     ],
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: Colors.black12),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'ACTIVE PLATFORM ADMINISTRATORS (${users.where((u) => u['roleType'] == 'admin').length})',
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 0.4,
+                              color: Colors.black54,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: users
+                                .where((u) => u['roleType'] == 'admin')
+                                .map((u) {
+                              final uname =
+                                  (u['username'] ?? '').toString().trim();
+                              return Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 9, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFEFF6FF),
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(
+                                      color: const Color(0xFFBFDBFE)),
+                                ),
+                                child: Text(
+                                  '${u['name']} (#${u['employeeNumber']})${uname.isNotEmpty ? ' • $uname' : ''}',
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    color: Color(0xFF1E40AF),
+                                  ),
+                                ),
+                              );
+                            }).toList(),
+                          ),
+                        ],
+                      ),
+                    ),
                   ],
                 ),
               ),
@@ -2143,7 +2245,7 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
             ),
             const SizedBox(height: 14),
             const Text(
-              'User Directory — Searches & AI Coaching Feedback',
+              'Employee & Admin Directory — Searches & AI Coaching Feedback',
               style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
             ),
             const SizedBox(height: 8),
@@ -2151,6 +2253,10 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
               final isSelf = u['id'] == _svc.currentUser?['id'];
               final isActive = u['status'] == 'active';
               final isAdminRole = u['roleType'] == 'admin';
+              final isManagerRole = u['roleType'] == 'manager';
+              final roleDisplay = isAdminRole
+                  ? 'Administrator'
+                  : (isManagerRole ? 'Manager' : 'Employee');
               final uname = (u['username'] ?? '').toString().trim();
               return Card(
                 margin: const EdgeInsets.only(bottom: 8),
@@ -2178,11 +2284,29 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
                                 borderRadius: BorderRadius.circular(12),
                               ),
                               child: const Text(
-                                'Admin',
+                                'Administrator',
                                 style: TextStyle(
                                   fontSize: 11.5,
                                   fontWeight: FontWeight.w700,
                                   color: Color(0xFF1E40AF),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                          ] else if (isManagerRole) ...[
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 8, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFFEF3C7),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: const Text(
+                                'Manager',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: Color(0xFF92400E),
                                 ),
                               ),
                             ),
@@ -2212,7 +2336,7 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        '${uname.isNotEmpty ? 'Username: $uname • ' : ''}${u['email']}\nMentor: ${u['assignedMentorName']} • Searches: ${u['searchCount'] ?? 0} • Coaching: ${u['coachingSessionCount'] ?? 0}',
+                        '${uname.isNotEmpty ? 'Username: $uname • ' : ''}${u['email']}\nRole: ${u['jobRole'] ?? (isAdminRole ? 'Platform Administrator' : 'Sales Consultant')} ($roleDisplay) • Mentor: ${u['assignedMentorName']} • Searches: ${u['searchCount'] ?? 0} • Coaching: ${u['coachingSessionCount'] ?? 0}',
                         style: const TextStyle(
                             fontSize: 13, color: Colors.black87),
                       ),

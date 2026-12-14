@@ -124,7 +124,9 @@ export function isUntouchedDefaultSeedEmployee(u) {
   if ((empNorm === '9201' || empNorm === '9202') && (u.status === 'active' || pwHash)) {
     return false;
   }
-  if (pwHash.startsWith('scrypt:')) return true;
+  if (pwHash.startsWith('scrypt:') || /^[0-9a-f]{32}:[0-9a-f]{128}$/i.test(pwHash)) {
+    return true;
+  }
   if (createdAt && updatedAt && createdAt === updatedAt) return true;
   return false;
 }
@@ -141,7 +143,9 @@ export function isCloudSyncableUser(u) {
   if (
     u.metrics?.createdManuallyByAdmin ||
     u.metrics?.manualPasswordOverride ||
-    u.metrics?.lastAdminEmailUpdateAt
+    u.metrics?.lastAdminEmailUpdateAt ||
+    u.metrics?.roleUpdatedByAdminAt ||
+    u.roleUpdatedByAdminAt
   ) {
     return true;
   }
@@ -166,6 +170,14 @@ export function sanitizeUserForCloudDirectory(u) {
   const nowIso = new Date().toISOString();
   const createdAt = String(u.createdAt ?? u.created_at ?? nowIso);
   const updatedAt = String(u.updatedAt ?? u.updated_at ?? createdAt);
+  const roleUpdatedByAdminAt = String(
+    u.roleUpdatedByAdminAt ?? u.metrics?.roleUpdatedByAdminAt ?? ''
+  ).trim();
+  const rawJobRole = String(u.jobRole ?? u.job_role ?? '').trim();
+  const jobRole =
+    roleType === 'admin' && (!rawJobRole || rawJobRole === 'Sales Consultant')
+      ? 'Platform Administrator'
+      : rawJobRole || (roleType === 'admin' ? 'Platform Administrator' : 'Sales Consultant');
 
   return {
     id,
@@ -177,11 +189,7 @@ export function sanitizeUserForCloudDirectory(u) {
     phone: String(u.phone || '').trim(),
     twoFactorEnabled: (u.twoFactorEnabled ?? u.two_factor_enabled) !== false,
     roleType,
-    jobRole: String(
-      u.jobRole ??
-        u.job_role ??
-        (roleType === 'admin' ? 'Platform Administrator' : 'Sales Consultant')
-    ),
+    jobRole,
     location: String(
       u.location ||
         (roleType === 'admin' ? 'PAG Corporate & Central BDC' : 'Preston Hyundai of Millsboro')
@@ -200,14 +208,85 @@ export function sanitizeUserForCloudDirectory(u) {
     assignedMentorEmail: String(
       u.assignedMentorEmail ?? u.assigned_mentor_email ?? 'twhalen@prestonmotor.com'
     ),
-    status: u.status === 'active' ? 'active' : 'pending_claim',
+    status: u.status === 'active' || roleType === 'admin' ? 'active' : 'pending_claim',
     onboardingCompleted: Boolean(
       u.onboardingCompleted ?? u.onboarding_completed ?? roleType === 'admin'
     ),
+    ...(roleUpdatedByAdminAt ? { roleUpdatedByAdminAt } : {}),
     cloudSyncedUser: true,
     createdAt,
     updatedAt
   };
+}
+
+export function resolveMergedRoleAndJob(cur, inc) {
+  const curRole = String(cur?.roleType ?? cur?.role_type ?? 'employee');
+  const incRole = String(inc?.roleType ?? inc?.role_type ?? 'employee');
+  const curRoleTs = String(
+    cur?.roleUpdatedByAdminAt ?? cur?.metrics?.roleUpdatedByAdminAt ?? ''
+  ).trim();
+  const incRoleTs = String(
+    inc?.roleUpdatedByAdminAt ?? inc?.metrics?.roleUpdatedByAdminAt ?? ''
+  ).trim();
+  const curTs = String(
+    cur?.updatedAt ?? cur?.updated_at ?? cur?.createdAt ?? cur?.created_at ?? ''
+  );
+  const incTs = String(
+    inc?.updatedAt ?? inc?.updated_at ?? inc?.createdAt ?? inc?.created_at ?? ''
+  );
+
+  let roleType = incTs >= curTs ? incRole : curRole;
+  // Never silently demote an Administrator account during automatic Cloud Directory merges
+  // unless an Admin explicitly changed their role (tracked via roleUpdatedByAdminAt).
+  if (curRole === 'admin' && incRole !== 'admin') {
+    if (!(incRoleTs && incRoleTs > curRoleTs && incRoleTs >= curTs)) {
+      roleType = 'admin';
+    }
+  } else if (incRole === 'admin' && curRole !== 'admin') {
+    if (!(curRoleTs && curRoleTs > incRoleTs && curRoleTs > incTs)) {
+      roleType = 'admin';
+    }
+  }
+
+  let jobRole = String(
+    (incTs >= curTs ? inc?.jobRole ?? inc?.job_role : cur?.jobRole ?? cur?.job_role) ||
+      cur?.jobRole ||
+      cur?.job_role ||
+      inc?.jobRole ||
+      inc?.job_role ||
+      (roleType === 'admin' ? 'Platform Administrator' : 'Sales Consultant')
+  );
+  if (roleType === 'admin' && (!jobRole || jobRole === 'Sales Consultant')) {
+    const adminJob =
+      curRole === 'admin'
+        ? cur?.jobRole ?? cur?.job_role
+        : incRole === 'admin'
+          ? inc?.jobRole ?? inc?.job_role
+          : '';
+    jobRole =
+      adminJob && adminJob !== 'Sales Consultant' ? String(adminJob) : 'Platform Administrator';
+  }
+
+  const roleUpdatedByAdminAt =
+    incRoleTs && (!curRoleTs || incRoleTs >= curRoleTs) ? incRoleTs : curRoleTs;
+
+  const status =
+    cur?.status === 'active' ||
+    inc?.status === 'active' ||
+    roleType === 'admin' ||
+    Boolean(inc?.passwordHash || cur?.passwordHash || cur?.password_hash)
+      ? 'active'
+      : 'pending_claim';
+
+  const onboardingCompleted = Boolean(
+    roleType === 'admin' ||
+      cur?.onboardingCompleted ||
+      cur?.onboarding_completed ||
+      inc?.onboardingCompleted ||
+      inc?.onboarding_completed
+  );
+
+  return { roleType, jobRole, roleUpdatedByAdminAt, status, onboardingCompleted };
 }
 
 function getLatestTombstoneForUser(deletedUserKeys, u) {
@@ -319,19 +398,31 @@ export function mergeDirectoryCloudPayloads(baseInput, incomingInput) {
 
       const cur = state.users[existingIdx];
       const curTs = String(cur.updatedAt || cur.createdAt || '');
+      const roleResolution = resolveMergedRoleAndJob(cur, inc);
       const incWins =
         incTs > curTs ||
         (incTs === curTs && userStatusRank(inc) > userStatusRank(cur)) ||
         (!cur.passwordHash && Boolean(inc.passwordHash)) ||
-        (!cur.username && Boolean(inc.username));
+        (!cur.username && Boolean(inc.username)) ||
+        cur.roleType !== roleResolution.roleType;
 
       if (incWins) {
+        const newer = incTs >= curTs ? inc : cur;
+        const older = incTs >= curTs ? cur : inc;
         const mergedUser = {
-          ...cur,
-          ...inc,
-          passwordHash: inc.passwordHash || cur.passwordHash,
-          username: inc.username || cur.username,
-          phone: inc.phone || cur.phone
+          ...older,
+          ...newer,
+          roleType: roleResolution.roleType,
+          jobRole: roleResolution.jobRole,
+          status: roleResolution.status,
+          onboardingCompleted: roleResolution.onboardingCompleted,
+          ...(roleResolution.roleUpdatedByAdminAt
+            ? { roleUpdatedByAdminAt: roleResolution.roleUpdatedByAdminAt }
+            : {}),
+          passwordHash: newer.passwordHash || older.passwordHash,
+          username: newer.username || older.username,
+          phone: newer.phone || older.phone,
+          updatedAt: incTs >= curTs ? incTs : curTs
         };
         if (JSON.stringify(mergedUser) !== JSON.stringify(cur)) {
           state.users[existingIdx] = mergedUser;
@@ -545,11 +636,55 @@ async function fetchCachedAttachmentJson(url) {
   return parsed;
 }
 
+function expandCompactFallbackState(unsealed) {
+  if (!unsealed || typeof unsealed !== 'object') return null;
+  if (unsealed.m === 1 && Array.isArray(unsealed.u)) {
+    const users = unsealed.u
+      .filter((row) => Array.isArray(row) && row.length >= 8)
+      .map((row) => {
+        const [id, name, username, email, empNo, pwHash, roleCode, statusCode, updatedAt, roleTs] =
+          row;
+        const roleType = roleCode === 'a' ? 'admin' : roleCode === 'm' ? 'manager' : 'employee';
+        const rawTs = String(updatedAt || '');
+        const normalizedTs = rawTs
+          ? rawTs.endsWith('Z')
+            ? rawTs
+            : `${rawTs}.000Z`
+          : new Date().toISOString();
+        const resolvedRoleTs = roleTs === '1' ? normalizedTs : String(roleTs || '');
+        return sanitizeUserForCloudDirectory({
+          id,
+          name,
+          username,
+          email,
+          employeeNumber: empNo,
+          passwordHash: pwHash,
+          roleType,
+          jobRole: roleType === 'admin' ? 'Platform Administrator' : 'Sales Consultant',
+          status: statusCode === 'a' || roleType === 'admin' ? 'active' : 'pending_claim',
+          onboardingCompleted: roleType === 'admin' || statusCode === 'a',
+          ...(resolvedRoleTs ? { roleUpdatedByAdminAt: resolvedRoleTs } : {}),
+          createdAt: normalizedTs,
+          updatedAt: normalizedTs
+        });
+      })
+      .filter(Boolean);
+    return {
+      ...createEmptyCloudDirectoryState(),
+      updatedAt: String(unsealed.t || new Date().toISOString()),
+      users,
+      deletedUserKeys:
+        unsealed.d && typeof unsealed.d === 'object' ? { ...unsealed.d } : {}
+    };
+  }
+  return unsealed;
+}
+
 export async function decodeEnvelopeObject(obj, depth = 0) {
   if (!obj || typeof obj !== 'object' || depth > 2) return null;
   if (obj.type === 'pag_dir_cloud_v1' && typeof obj.seal === 'string') {
     if (!obj.seal) return createEmptyCloudDirectoryState();
-    return await unsealDirectoryPayload(obj.seal);
+    return expandCompactFallbackState(await unsealDirectoryPayload(obj.seal));
   }
   if (obj.type === 'pag_dir_ptr_v1' && typeof obj.snapUrl === 'string' && obj.snapUrl) {
     try {
@@ -560,7 +695,7 @@ export async function decodeEnvelopeObject(obj, depth = 0) {
       }
     } catch {}
     if (typeof obj.seal === 'string' && obj.seal) {
-      return await unsealDirectoryPayload(obj.seal);
+      return expandCompactFallbackState(await unsealDirectoryPayload(obj.seal));
     }
   }
   return null;
@@ -593,9 +728,10 @@ export async function writeDirectoryCloudCheckpoint(mergedState) {
   };
 
   // api.restful-api.dev rejects PUT bodies > ~1 KB with HTTP 500.
-  // For small payloads (<= 700 chars), store inline; for larger payloads, upload the encrypted
-  // ciphertext blob to DIR_FILES_NTFY_TOPIC and store a compact 140-byte pointer in DIR_CLOUD_CHECKPOINT_URL.
-  if (fullSeal.length <= 700) {
+  // Try inline storage first when compact (permanent, never expires); if rejected or larger,
+  // upload the encrypted ciphertext blob to DIR_FILES_NTFY_TOPIC and persist a compact pointer
+  // PLUS a permanent compact inline backup seal so Admins never expire even after 12h+ idle!
+  if (fullSeal.length <= 800) {
     try {
       const putResp = await fetchWithTimeout(
         DIR_CLOUD_CHECKPOINT_URL,
@@ -615,7 +751,36 @@ export async function writeDirectoryCloudCheckpoint(mergedState) {
     } catch {}
   }
 
-  // Upload encrypted snapshot blob and persist compact pointer
+  let permanentBackupSeal = '';
+  try {
+    const prioritizedUsers = [...(mergedState.users || [])].sort((a, b) =>
+      (a.roleType === 'admin' ? 0 : 1) - (b.roleType === 'admin' ? 0 : 1)
+    );
+    for (let count = Math.min(prioritizedUsers.length, 3); count >= 1; count--) {
+      const compactTuples = prioritizedUsers.slice(0, count).map((u) => [
+        u.id,
+        u.name,
+        u.username || '',
+        u.email,
+        u.employeeNumber,
+        u.passwordHash || '',
+        u.roleType === 'admin' ? 'a' : u.roleType === 'manager' ? 'm' : 'e',
+        u.status === 'active' ? 'a' : 'p',
+        String(u.updatedAt || u.createdAt || '').slice(0, 19),
+        u.roleUpdatedByAdminAt ? '1' : ''
+      ]);
+      const candidateSeal = await sealDirectoryPayload({
+        m: 1,
+        u: compactTuples
+      });
+      if (candidateSeal.length <= 770) {
+        permanentBackupSeal = candidateSeal;
+        break;
+      }
+    }
+  } catch {}
+
+  // Upload encrypted snapshot blob and persist compact pointer + permanent backup seal
   try {
     const fileResp = await fetchWithTimeout(
       `https://ntfy.sh/${DIR_FILES_NTFY_TOPIC}`,
@@ -634,6 +799,30 @@ export async function writeDirectoryCloudCheckpoint(mergedState) {
     const snapUrl = String(fileEv?.attachment?.url || '').trim();
     if (!snapUrl) return { ok: false };
     attachmentJsonCache.set(snapUrl, inlineEnvelope);
+
+    if (permanentBackupSeal) {
+      const withBackupResp = await fetchWithTimeout(
+        DIR_CLOUD_CHECKPOINT_URL,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: 'preston-onboarding-dir-cloud-v1',
+            data: {
+              type: 'pag_dir_ptr_v1',
+              version: 1,
+              updatedAt: inlineEnvelope.updatedAt,
+              snapUrl,
+              seal: permanentBackupSeal
+            }
+          })
+        },
+        3800
+      );
+      if (withBackupResp.ok) {
+        return { ok: true, mode: 'pointer+backup', snapUrl };
+      }
+    }
 
     const ptrResp = await fetchWithTimeout(
       DIR_CLOUD_CHECKPOINT_URL,

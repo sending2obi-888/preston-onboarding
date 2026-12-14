@@ -111,6 +111,50 @@ void main() {
     expect(svc.currentUser, isNotNull);
     expect(svc.currentUser!['employeeNumber'], '8886');
 
+    // Verify Test Account (#0001) added via Manually Add Another Administrator is listed as admin at top of Admin Directory
+    final created0001 = await svc.adminCreateManualAdmin(
+      username: 'test_admin_0001',
+      password: 'Valid9!Password',
+      name: 'Test Account',
+      employeeNumber: '0001',
+    );
+    expect((created0001['user'] as Map)['roleType'], 'admin');
+    expect((created0001['user'] as Map)['jobRole'], 'Platform Administrator');
+
+    final overviewUsers =
+        List<Map<String, dynamic>>.from(svc.adminOverview!['users'] as List);
+    final found0001 = overviewUsers
+        .firstWhere((u) => u['employeeNumber'].toString() == '0001');
+    expect(found0001['roleType'], 'admin');
+
+    // Verify all admins sort at the top of adminOverview['users']
+    final firstNonAdmin =
+        overviewUsers.indexWhere((u) => u['roleType'] != 'admin');
+    final lastAdmin =
+        overviewUsers.lastIndexWhere((u) => u['roleType'] == 'admin');
+    if (firstNonAdmin >= 0) {
+      expect(lastAdmin < firstNonAdmin, isTrue);
+    }
+
+    // Verify Edit Login & Role (adminUpdateUserCredentials with roleType)
+    await svc.adminUpdateUserCredentials(
+      userId: found0001['id'].toString(),
+      roleType: 'manager',
+    );
+    final afterDemote = List<Map<String, dynamic>>.from(
+            svc.adminOverview!['users'] as List)
+        .firstWhere((u) => u['employeeNumber'].toString() == '0001');
+    expect(afterDemote['roleType'], 'manager');
+
+    await svc.adminUpdateUserCredentials(
+      userId: found0001['id'].toString(),
+      roleType: 'admin',
+    );
+    final afterRePromote = List<Map<String, dynamic>>.from(
+            svc.adminOverview!['users'] as List)
+        .firstWhere((u) => u['employeeNumber'].toString() == '0001');
+    expect(afterRePromote['roleType'], 'admin');
+
     // Disable Biometric Sign-In
     await svc.disableBiometricLogin();
     expect(svc.isBiometricEnrolledOnDevice, isFalse);

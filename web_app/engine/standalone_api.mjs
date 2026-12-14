@@ -16,8 +16,8 @@ import {
   SALES_TRAINING_MODULES,
   CAREER_PATHS,
   parseAndAnswerQuestion
-} from './knowledge_base.mjs?v=1.0.25';
-import { ROLEPLAY_SCENARIOS, processRoleplayTurn } from './ai_roleplay.mjs?v=1.0.25';
+} from './knowledge_base.mjs?v=1.0.26';
+import { ROLEPLAY_SCENARIOS, processRoleplayTurn } from './ai_roleplay.mjs?v=1.0.26';
 import {
   mergeKbCloudPayloads,
   publishKbCloudDelta,
@@ -25,18 +25,19 @@ import {
   subscribeKbCloudSse,
   fetchAttachmentDataUrlFromCloudUrl,
   isCloudKbSyncDisabled
-} from './cloud_kb_sync.mjs?v=1.0.25';
+} from './cloud_kb_sync.mjs?v=1.0.26';
 import {
   isCloudDirectorySyncDisabled,
   isCloudSyncableUser,
   sanitizeUserForCloudDirectory,
+  resolveMergedRoleAndJob,
   buildUserDeletionTombstones,
   userDirectoryKeys,
   dirEmpNumbersMatch,
   publishDirectoryCloudDelta,
   pullDirectoryCloudState,
   subscribeDirectoryCloudSse
-} from './cloud_directory_sync.mjs?v=1.0.25';
+} from './cloud_directory_sync.mjs?v=1.0.26';
 
 const STORAGE_KEY = 'pag_gh_webapp_db_v1';
 const IDB_NAME = 'pag_kb_files_idb_v1';
@@ -1434,18 +1435,25 @@ function applyCloudDirectoryPayloadIntoStore(store, incomingDirPayload) {
       } else {
         const cur = store.users[existingIdx];
         const curTs = String(cur.updatedAt || cur.createdAt || '');
-        // Incoming wins if newer, OR if local record was an un-synced default seed, OR if incoming adds passwordHash/username/admin
+        const roleRes = resolveMergedRoleAndJob(cur, inc);
+        // Incoming wins if newer, OR if local record was an un-synced default seed, OR if incoming adds passwordHash/username/admin role upgrade
         const shouldUpdate =
           !cur.cloudSyncedUser ||
           incTs > curTs ||
           (!cur.passwordHash && Boolean(inc.passwordHash)) ||
           (!cur.username && Boolean(inc.username)) ||
-          (cur.roleType !== 'admin' && inc.roleType === 'admin') ||
-          (cur.status !== 'active' && inc.status === 'active');
+          cur.roleType !== roleRes.roleType ||
+          (cur.status !== 'active' && roleRes.status === 'active');
 
         if (shouldUpdate) {
           // Never overwrite Admin #8886 canonical password hash with an empty hash
           const nextPwHash = inc.passwordHash || cur.passwordHash || '';
+          const nextMetrics = {
+            ...(cur.metrics || buildDefaultMetrics()),
+            ...(roleRes.roleUpdatedByAdminAt
+              ? { roleUpdatedByAdminAt: roleRes.roleUpdatedByAdminAt }
+              : {})
+          };
           const updated = {
             ...cur,
             name: inc.name || cur.name,
@@ -1455,16 +1463,20 @@ function applyCloudDirectoryPayloadIntoStore(store, incomingDirPayload) {
             passwordHash: nextPwHash,
             phone: inc.phone || cur.phone || '',
             twoFactorEnabled: inc.twoFactorEnabled !== false,
-            roleType: inc.roleType || cur.roleType,
-            jobRole: inc.jobRole || cur.jobRole,
+            roleType: roleRes.roleType,
+            jobRole: roleRes.jobRole,
             location: inc.location || cur.location,
             startDate: inc.startDate || cur.startDate || '',
             supervisorName: inc.supervisorName || cur.supervisorName,
             supervisorEmail: inc.supervisorEmail || cur.supervisorEmail,
             assignedMentorName: inc.assignedMentorName || cur.assignedMentorName,
             assignedMentorEmail: inc.assignedMentorEmail || cur.assignedMentorEmail,
-            status: inc.status || cur.status,
-            onboardingCompleted: Boolean(inc.onboardingCompleted ?? cur.onboardingCompleted),
+            status: roleRes.status,
+            onboardingCompleted: roleRes.onboardingCompleted,
+            ...(roleRes.roleUpdatedByAdminAt
+              ? { roleUpdatedByAdminAt: roleRes.roleUpdatedByAdminAt }
+              : {}),
+            metrics: nextMetrics,
             cloudSyncedUser: true,
             updatedAt: incTs >= curTs ? incTs : curTs
           };
@@ -2505,9 +2517,19 @@ function computeWorkforceAnalytics(store) {
   };
 }
 
+function roleTierRank(roleType) {
+  if (roleType === 'admin') return 0;
+  if (roleType === 'manager') return 1;
+  return 2;
+}
+
 function listAllUsersForAdmin(store) {
   return [...store.users]
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .sort((a, b) => {
+      const rankDiff = roleTierRank(a.roleType) - roleTierRank(b.roleType);
+      if (rankDiff !== 0) return rankDiff;
+      return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+    })
     .map((u) => {
       const safe = sanitizeUser(u);
       const userSearches = store.searchLogs
@@ -3455,6 +3477,8 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
     const syncToken = encodeClaimToken({
       t: 'pwd_ready',
       id: rawUser.id,
+      roleType: rawUser.roleType,
+      username: rawUser.username || '',
       name: rawUser.name,
       email: rawUser.email,
       empNo: rawUser.employeeNumber,
@@ -4964,6 +4988,36 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
     if (body.supervisorName !== undefined) raw.supervisorName = body.supervisorName;
     if (body.location !== undefined) raw.location = body.location;
     if (body.jobRole !== undefined) raw.jobRole = body.jobRole;
+
+    let roleChanged = false;
+    if (body.roleType !== undefined && body.roleType !== null && String(body.roleType).trim() !== '') {
+      const nextRole = String(body.roleType).trim().toLowerCase();
+      if (!['admin', 'manager', 'employee'].includes(nextRole)) {
+        throw HttpError(400, 'Role type must be admin, manager, or employee.');
+      }
+      if (raw.roleType === 'admin' && nextRole !== 'admin') {
+        if (dirEmpNumbersMatch(raw.employeeNumber, '8886')) {
+          throw HttpError(400, 'Primary Administrator (#8886) cannot be demoted from Administrator.');
+        }
+        if (raw.status === 'active' && listActiveAdmins(store).length <= 1) {
+          throw HttpError(400, 'Cannot remove Administrator privileges from the only active Administrator.');
+        }
+      }
+      if (nextRole !== raw.roleType) {
+        raw.roleType = nextRole;
+        raw.roleUpdatedByAdminAt = nowIso;
+        roleChanged = true;
+        if (nextRole === 'admin') {
+          raw.status = 'active';
+          raw.onboardingCompleted = true;
+          raw.managerWelcomeSent = true;
+          if (body.jobRole === undefined && (!raw.jobRole || raw.jobRole === 'Sales Consultant')) {
+            raw.jobRole = 'Platform Administrator';
+          }
+        }
+      }
+    }
+
     if (
       emailChanged &&
       raw.systemAccess?.crm?.username &&
@@ -4982,6 +5036,9 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
       };
     }
     raw.metrics = { ...(raw.metrics || buildDefaultMetrics()) };
+    if (roleChanged) {
+      raw.metrics.roleUpdatedByAdminAt = nowIso;
+    }
     if (body.addCertification) {
       const certs = Array.isArray(raw.metrics.certifications) ? [...raw.metrics.certifications] : [];
       if (!certs.includes(body.addCertification)) certs.push(body.addCertification);
@@ -5093,31 +5150,67 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
       throw HttpError(400, pwCheck.error);
     }
 
+    const rawName = String(body.name || '').trim();
+    const rawEmail = String(body.email || '').trim().toLowerCase();
+    if (rawEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+      throw HttpError(400, 'Please enter a valid email address or leave Email blank.');
+    }
+    const rawEmpNo = String(body.employeeNumber || '').trim();
+
     const usernameConflict = store.users.find(
       (u) =>
         (u.username && String(u.username).trim().toLowerCase() === cleanUsername.toLowerCase()) ||
         String(u.email || '').trim().toLowerCase() === cleanUsername.toLowerCase()
     );
-    if (usernameConflict) {
-      throw HttpError(400, `Username "${cleanUsername}" is already assigned to ${usernameConflict.name}.`);
-    }
+    const emailConflict = rawEmail
+      ? store.users.find(
+          (u) =>
+            String(u.email || '').trim().toLowerCase() === rawEmail ||
+            (u.username && String(u.username).trim().toLowerCase() === rawEmail)
+        )
+      : null;
+    const empConflict = rawEmpNo
+      ? store.users.find((u) => employeeNumbersMatch(u.employeeNumber, rawEmpNo))
+      : null;
 
-    const cleanName = String(body.name || '').trim() || cleanUsername;
-    const rawEmail = String(body.email || '').trim().toLowerCase();
-    let cleanEmail = '';
-    if (rawEmail) {
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
-        throw HttpError(400, 'Please enter a valid email address or leave Email blank.');
+    const matchedExistingMap = new Map();
+    if (usernameConflict) matchedExistingMap.set(usernameConflict.id, usernameConflict);
+    if (emailConflict) matchedExistingMap.set(emailConflict.id, emailConflict);
+    if (empConflict) matchedExistingMap.set(empConflict.id, empConflict);
+
+    // If identifiers match two different accounts, or match an already-active Administrator, surface a clear conflict error.
+    // If they match a single non-admin account (e.g. a pre-registered or stale employee record like #0001), promote that record to Administrator in-place!
+    let existingToPromote = null;
+    if (matchedExistingMap.size > 1) {
+      if (usernameConflict && (!empConflict || usernameConflict.id !== empConflict.id)) {
+        throw HttpError(400, `Username "${cleanUsername}" is already assigned to ${usernameConflict.name}.`);
       }
-      const emailConflict = store.users.find(
-        (u) =>
-          String(u.email || '').trim().toLowerCase() === rawEmail ||
-          (u.username && String(u.username).trim().toLowerCase() === rawEmail)
-      );
-      if (emailConflict) {
+      if (emailConflict && (!empConflict || emailConflict.id !== empConflict.id)) {
         throw HttpError(400, `Email "${rawEmail}" is already assigned to ${emailConflict.name}.`);
       }
+      if (empConflict) {
+        throw HttpError(400, `Employee Number "${rawEmpNo}" is already assigned to ${empConflict.name}.`);
+      }
+    } else if (matchedExistingMap.size === 1) {
+      const matchedUser = Array.from(matchedExistingMap.values())[0];
+      if (matchedUser.roleType === 'admin' || dirEmpNumbersMatch(matchedUser.employeeNumber, '8886')) {
+        if (usernameConflict) {
+          throw HttpError(400, `Username "${cleanUsername}" is already assigned to ${usernameConflict.name}.`);
+        }
+        if (emailConflict) {
+          throw HttpError(400, `Email "${rawEmail}" is already assigned to ${emailConflict.name}.`);
+        }
+        throw HttpError(400, `Employee Number "${rawEmpNo}" is already assigned to ${empConflict.name}.`);
+      }
+      existingToPromote = matchedUser;
+    }
+
+    const cleanName = rawName || existingToPromote?.name || cleanUsername;
+    let cleanEmail = '';
+    if (rawEmail) {
       cleanEmail = rawEmail;
+    } else if (existingToPromote?.email) {
+      cleanEmail = existingToPromote.email;
     } else if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanUsername)) {
       cleanEmail = cleanUsername.toLowerCase();
     } else {
@@ -5135,13 +5228,8 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
       cleanEmail = candidate;
     }
 
-    let cleanEmpNo = String(body.employeeNumber || '').trim();
-    if (cleanEmpNo) {
-      const empConflict = store.users.find((u) => employeeNumbersMatch(u.employeeNumber, cleanEmpNo));
-      if (empConflict) {
-        throw HttpError(400, `Employee Number "${cleanEmpNo}" is already assigned to ${empConflict.name}.`);
-      }
-    } else {
+    let cleanEmpNo = rawEmpNo || existingToPromote?.employeeNumber || '';
+    if (!cleanEmpNo) {
       let generated = `ADM-${Math.floor(1000 + Math.random() * 9000)}`;
       while (store.users.some((u) => employeeNumbersMatch(u.employeeNumber, generated))) {
         generated = `ADM-${Math.floor(1000 + Math.random() * 9000)}`;
@@ -5151,49 +5239,82 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
 
     const now = new Date().toISOString();
     const pwHash = await hashPasswordWeb(String(body.password));
-    const cleanPhone = String(body.phone || '').trim();
-    const cleanLoc = String(body.location || '').trim() || 'PAG Corporate & Central BDC';
+    const cleanPhone = String(body.phone || '').trim() || existingToPromote?.phone || '';
+    const cleanLoc =
+      String(body.location || '').trim() ||
+      existingToPromote?.location ||
+      'PAG Corporate & Central BDC';
     const cleanJobRole = String(body.jobRole || '').trim() || 'Platform Administrator';
 
-    const newAdmin = {
-      id: randomUuid(),
-      name: cleanName,
-      username: cleanUsername,
-      email: cleanEmail,
-      employeeNumber: cleanEmpNo,
-      passwordHash: pwHash,
-      phone: cleanPhone,
-      twoFactorEnabled: true,
-      roleType: 'admin',
-      jobRole: cleanJobRole,
-      location: cleanLoc,
-      startDate: now.slice(0, 10),
-      soldCarsBefore: false,
-      soldWhere: '',
-      soldAtPrestonBefore: false,
-      supervisorName: adminUser.name,
-      supervisorEmail: adminUser.email,
-      assignedMentorName: adminUser.name,
-      assignedMentorEmail: adminUser.email,
-      managerWelcomeSent: true,
-      status: 'active',
-      onboardingCompleted: true,
-      cloudSyncedUser: true,
-      systemAccess: buildProvisionedSystems(cleanEmpNo, cleanUsername),
-      metrics: {
-        ...buildDefaultMetrics(),
+    let newAdmin;
+    if (existingToPromote) {
+      existingToPromote.name = cleanName;
+      existingToPromote.username = cleanUsername;
+      existingToPromote.email = cleanEmail;
+      existingToPromote.employeeNumber = cleanEmpNo;
+      existingToPromote.passwordHash = pwHash;
+      existingToPromote.phone = cleanPhone;
+      existingToPromote.twoFactorEnabled = true;
+      existingToPromote.roleType = 'admin';
+      existingToPromote.jobRole = cleanJobRole;
+      existingToPromote.location = cleanLoc;
+      existingToPromote.managerWelcomeSent = true;
+      existingToPromote.status = 'active';
+      existingToPromote.onboardingCompleted = true;
+      existingToPromote.roleUpdatedByAdminAt = now;
+      existingToPromote.cloudSyncedUser = true;
+      existingToPromote.systemAccess = buildProvisionedSystems(cleanEmpNo, cleanUsername);
+      existingToPromote.metrics = {
+        ...(existingToPromote.metrics || buildDefaultMetrics()),
         createdManuallyByAdmin: adminUser.name,
-        createdManuallyAt: now
-      },
-      createdAt: now,
-      updatedAt: now
-    };
+        createdManuallyAt: now,
+        roleUpdatedByAdminAt: now
+      };
+      existingToPromote.updatedAt = now;
+      newAdmin = existingToPromote;
+    } else {
+      newAdmin = {
+        id: randomUuid(),
+        name: cleanName,
+        username: cleanUsername,
+        email: cleanEmail,
+        employeeNumber: cleanEmpNo,
+        passwordHash: pwHash,
+        phone: cleanPhone,
+        twoFactorEnabled: true,
+        roleType: 'admin',
+        jobRole: cleanJobRole,
+        location: cleanLoc,
+        startDate: now.slice(0, 10),
+        soldCarsBefore: false,
+        soldWhere: '',
+        soldAtPrestonBefore: false,
+        supervisorName: adminUser.name,
+        supervisorEmail: adminUser.email,
+        assignedMentorName: adminUser.name,
+        assignedMentorEmail: adminUser.email,
+        managerWelcomeSent: true,
+        status: 'active',
+        onboardingCompleted: true,
+        roleUpdatedByAdminAt: now,
+        cloudSyncedUser: true,
+        systemAccess: buildProvisionedSystems(cleanEmpNo, cleanUsername),
+        metrics: {
+          ...buildDefaultMetrics(),
+          createdManuallyByAdmin: adminUser.name,
+          createdManuallyAt: now,
+          roleUpdatedByAdminAt: now
+        },
+        createdAt: now,
+        updatedAt: now
+      };
+      store.users.unshift(newAdmin);
+    }
     if (store.deletedUserKeys && typeof store.deletedUserKeys === 'object') {
       for (const k of userDirectoryKeys(newAdmin)) {
         delete store.deletedUserKeys[k];
       }
     }
-    store.users.unshift(newAdmin);
 
     const webAppUrl = String(body.webAppUrl || store.settings.public_web_app_url || DEFAULT_PUBLIC_WEB_APP_URL)
       .trim()

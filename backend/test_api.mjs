@@ -846,6 +846,78 @@ assert.equal(replayAttempt.ok, false, 'Single-use biometric challenge rejects re
 const afterRemove = testDb.removeBiometricCredential(fakeCredId, malexisRaw);
 assert.equal(afterRemove.myCredentials.length, 0, 'Biometric credential removed cleanly');
 
+// 7. Verify Administrator role protection (never silently demoted by conflicting employee delta),
+//    Admin-first directory sorting, in-place non-admin promotion via createManualAdmin, and roleType updates
+const futureTs = new Date(Date.now() + 60_000).toISOString();
+testDb.mergeDirectoryCloudPayload({
+  users: [
+    {
+      id: malexisCreated.id,
+      name: 'Test Account',
+      username: 'malexis@prestonmotor.com',
+      email: 'sendit2obi@gmail.com',
+      employeeNumber: '0001',
+      passwordHash: malexisRaw.password_hash,
+      roleType: 'employee',
+      jobRole: 'Sales Consultant',
+      status: 'active',
+      createdAt: malexisCreated.createdAt,
+      updatedAt: futureTs
+    }
+  ]
+});
+const afterConflictingEmpMerge = testDb.sanitizeUser(testDb.getUserById(malexisCreated.id));
+assert.equal(
+  afterConflictingEmpMerge.roleType,
+  'admin',
+  'Account (#0001) added via Manually Add Another Administrator is never silently demoted to employee'
+);
+assert.equal(afterConflictingEmpMerge.jobRole, 'Platform Administrator');
+
+const sortedDirUsers = testDb.listAllUsersForAdmin();
+const firstNonAdminIdx = sortedDirUsers.findIndex((u) => u.roleType !== 'admin');
+const lastAdminIdx = sortedDirUsers.map((u) => u.roleType).lastIndexOf('admin');
+assert.ok(
+  firstNonAdminIdx === -1 || lastAdminIdx < firstNonAdminIdx,
+  'All Administrators sort at the top of listAllUsersForAdmin()'
+);
+
+// Pre-register a non-admin employee (#0002), then promote them via createManualAdmin
+const preReg0002 = testDb.createPreRegisteredEmployee({
+  name: 'Test Promote Account',
+  email: 'promote0002@prestonmotor.com',
+  employeeNumber: '0002',
+  location: 'Preston Hyundai of Millsboro',
+  jobRole: 'Sales Consultant',
+  supervisorName: 'Theresa Whalen',
+  assignedMentorName: 'Obi Onyeador',
+  assignedMentorEmail: 'oonyeador@prestonmotor.com'
+});
+assert.equal(preReg0002.roleType, 'employee');
+const promoted0002 = testDb.createManualAdmin({
+  username: 'promote_admin_0002',
+  password: `Promoted9-${crypto.randomBytes(4).toString('hex')}!`,
+  employeeNumber: '0002',
+  createdByUser: actingObi
+});
+assert.equal(promoted0002.id, preReg0002.id, 'Existing non-admin #0002 promoted in-place');
+assert.equal(promoted0002.roleType, 'admin');
+assert.equal(promoted0002.jobRole, 'Platform Administrator');
+
+// Explicit Admin role edit via updateUserAdminFields
+const editedRole0002 = testDb.updateUserAdminFields(
+  promoted0002.id,
+  { roleType: 'manager' },
+  actingObi
+);
+assert.equal(editedRole0002.roleType, 'manager');
+const rePromoted0002 = testDb.updateUserAdminFields(
+  promoted0002.id,
+  { roleType: 'admin' },
+  actingObi
+);
+assert.equal(rePromoted0002.roleType, 'admin');
+
 try { fs.unlinkSync(tmpDbPath2); } catch {}
 console.log('ALL BACKEND TESTS PASSED SUCCESSFULLY!');
 try { fs.unlinkSync(tmpDbPath); } catch {}

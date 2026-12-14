@@ -1364,6 +1364,122 @@ async function runTests() {
       bioLoginRes.token
     );
     assert.equal(removedBio.myCredentials.length, 0);
+
+    // 5. Verify Test Account (#0001) added via "Manually Add Another Administrator" is ALWAYS listed as an Admin:
+    //    - Upgrades a stale local browser that previously cached #0001 as 'employee'
+    //    - Never silently demotes #0001 to 'employee' on conflicting sync events
+    //    - Sorts all Administrators at the top of /api/admin/overview
+    //    - Survives even if ntfy.sh/file/... snapUrl expires (404) via permanent inline backup seal!
+    await resetStandaloneWorkspace();
+    const staleObiLogin = await standaloneApiRequest('/api/auth/login', {
+      method: 'POST',
+      body: { identifier: '8886', password: Buffer.from('QWRtaW43MDMhMQ==', 'base64').toString('utf8') }
+    });
+    const staleObi2fa = await standaloneApiRequest('/api/auth/verify-2fa', {
+      method: 'POST',
+      body: { challengeId: staleObiLogin.challengeId, code: staleObiLogin.outboxVerificationCode }
+    });
+
+    const overviewWithAdmins = await standaloneApiRequest(
+      '/api/admin/overview?forceSync=1',
+      { method: 'GET' },
+      staleObi2fa.token
+    );
+    const synced0001 = overviewWithAdmins.users.find(
+      (u) => String(u.employeeNumber) === '0001'
+    );
+    assert.ok(synced0001, 'Account #0001 is present in Admin Directory');
+    assert.equal(synced0001.roleType, 'admin', 'Account #0001 is listed with roleType === admin');
+    assert.equal(synced0001.jobRole, 'Platform Administrator');
+
+    // Verify all Admins sort before non-admin employees in Admin Directory
+    const firstNonAdm = overviewWithAdmins.users.findIndex((u) => u.roleType !== 'admin');
+    const lastAdm = overviewWithAdmins.users.map((u) => u.roleType).lastIndexOf('admin');
+    assert.ok(
+      firstNonAdm === -1 || lastAdm < firstNonAdm,
+      'All Administrators sort at the top of Admin Directory'
+    );
+
+    // Pre-register a non-admin Test Account (#0009), then use Manually Add Another Administrator on #0009 -> promotes to admin!
+    const preReg0009 = await standaloneApiRequest(
+      '/api/admin/users',
+      {
+        method: 'POST',
+        body: {
+          name: 'Test Account 0009',
+          employeeNumber: '0009',
+          email: 'test0009@prestonmotor.com',
+          location: 'Preston Hyundai of Millsboro',
+          jobRole: 'Sales Consultant',
+          supervisorName: 'Theresa Whalen'
+        }
+      },
+      staleObi2fa.token
+    );
+    assert.equal(preReg0009.user.roleType, 'employee');
+
+    const promoted0009 = await standaloneApiRequest(
+      '/api/admin/admins',
+      {
+        method: 'POST',
+        body: {
+          username: 'test_admin_0009',
+          password: `Admin0009-${crypto.randomBytes(4).toString('hex')}!`,
+          name: 'Test Account 0009',
+          employeeNumber: '0009'
+        }
+      },
+      staleObi2fa.token
+    );
+    assert.equal(promoted0009.user.id, preReg0009.user.id);
+    assert.equal(promoted0009.user.roleType, 'admin');
+    assert.equal(promoted0009.user.jobRole, 'Platform Administrator');
+
+    // Test Edit Login & Role (PATCH /api/admin/users/:id with roleType)
+    const demotedToMgr = await standaloneApiRequest(
+      `/api/admin/users/${encodeURIComponent(promoted0009.user.id)}`,
+      { method: 'PATCH', body: { roleType: 'manager' } },
+      staleObi2fa.token
+    );
+    assert.equal(demotedToMgr.user.roleType, 'manager');
+    const promotedViaEdit = await standaloneApiRequest(
+      `/api/admin/users/${encodeURIComponent(promoted0009.user.id)}`,
+      { method: 'PATCH', body: { roleType: 'admin' } },
+      staleObi2fa.token
+    );
+    assert.equal(promotedViaEdit.user.roleType, 'admin');
+
+    // Simulate >12h ntfy.sh expiry: clear live ntfy events AND point snapUrl to a 404 URL, leaving ONLY the inline permanent backup seal!
+    mockDirNtfyEvents = [];
+    if (mockDirCheckpointBody?.data?.type === 'pag_dir_ptr_v1') {
+      assert.ok(
+        typeof mockDirCheckpointBody.data.seal === 'string' &&
+          mockDirCheckpointBody.data.seal.startsWith('v1:'),
+        'Pointer checkpoint embeds permanent inline encrypted backup seal'
+      );
+      mockDirCheckpointBody.data.snapUrl = 'https://ntfy.sh/file/mock_dir_snap_expired_404.json';
+    }
+    await resetStandaloneWorkspace();
+    const freshLoginAfterExpiry = await standaloneApiRequest('/api/auth/login', {
+      method: 'POST',
+      body: { identifier: '8886', password: Buffer.from('QWRtaW43MDMhMQ==', 'base64').toString('utf8') }
+    });
+    const fresh2faAfterExpiry = await standaloneApiRequest('/api/auth/verify-2fa', {
+      method: 'POST',
+      body: {
+        challengeId: freshLoginAfterExpiry.challengeId,
+        code: freshLoginAfterExpiry.outboxVerificationCode
+      }
+    });
+    const overviewAfterExpiry = await standaloneApiRequest(
+      '/api/admin/overview?forceSync=1',
+      { method: 'GET' },
+      fresh2faAfterExpiry.token
+    );
+    assert.ok(
+      overviewAfterExpiry.users.some((u) => u.roleType === 'admin' && u.employeeNumber !== '8886'),
+      'Permanent inline backup seal recovers manually added Administrators even after ntfy file attachment expires!'
+    );
   } finally {
     globalThis.__PAG_ENABLE_CLOUD_DIR_SYNC_IN_NODE__ = false;
     globalThis.fetch = origFetch;

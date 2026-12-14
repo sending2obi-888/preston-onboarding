@@ -8,7 +8,7 @@ import {
   resetStandaloneWorkspace,
   validatePasswordPolicy,
   startStandaloneCloudKbLiveStream
-} from './engine/standalone_api.mjs?v=1.0.25';
+} from './engine/standalone_api.mjs?v=1.0.26';
 
 const state = {
   token: localStorage.getItem('pag_onboarding_token') || '',
@@ -4218,7 +4218,28 @@ function renderAdminView(stage) {
 
           <div id="latest-manual-admin-callout" class="matched-emp-box hidden" style="margin-top:0.9rem;"></div>
 
-          <hr style="border:none; border-top:1px solid var(--border-subtle); margin:1.35rem 0 1.1rem;" />
+          <div style="margin-top:1rem; padding:0.75rem 0.9rem; background:var(--bg-surface-subtle); border:1px solid var(--border-subtle); border-radius:8px;">
+            <div style="font-size:0.78rem; font-weight:700; text-transform:uppercase; letter-spacing:0.04em; color:var(--text-secondary); margin-bottom:0.45rem;">
+              Active Platform Administrators (${adm.users.filter((u) => u.roleType === 'admin').length})
+            </div>
+            <div style="display:flex; flex-wrap:wrap; gap:0.45rem;">
+              ${adm.users
+                .filter((u) => u.roleType === 'admin')
+                .map(
+                  (u) => `
+                  <span style="display:inline-flex; align-items:center; gap:0.35rem; padding:0.3rem 0.6rem; background:var(--bg-surface); border:1px solid var(--border-subtle); border-radius:999px; font-size:0.8rem;">
+                    <span class="badge badge-info" style="font-size:0.68rem;">Administrator</span>
+                    <strong>${escapeHtml(u.name)}</strong>
+                    <code class="mono-text" style="font-size:0.76rem;">#${escapeHtml(u.employeeNumber)}</code>
+                    ${u.username ? `<span style="color:var(--text-muted); font-size:0.75rem;">(${escapeHtml(u.username)})</span>` : ''}
+                  </span>
+                `
+                )
+                .join('')}
+            </div>
+          </div>
+
+          <hr style="border:none; border-top:1px solid var(--border-subtle); margin:1.25rem 0 1.05rem;" />
 
           <h3 style="margin-bottom:0.25rem;">Or Invite Administrator by Email Link</h3>
           <p style="font-size:0.82rem; color:var(--text-secondary); margin-bottom:0.7rem;">Sends an invitation email with an activation code so the recipient chooses their own password.</p>
@@ -4255,7 +4276,7 @@ function renderAdminView(stage) {
 
       <section class="surface-card">
         <h2>Employee &amp; Admin Directory — Search History &amp; AI Coaching Inspector</h2>
-        <p class="stage-subtitle" style="margin-bottom:0.95rem;">Click <strong>Inspect</strong> on any user to view their Name, Email, Assigned Mentor, Employee Number, every Knowledge Base search query, and AI Role-Play coaching feedback—or click <strong>Edit Login</strong> to change any user's Username, Email, or Password.</p>
+        <p class="stage-subtitle" style="margin-bottom:0.95rem;">Click <strong>Inspect</strong> on any user to view their Name, Email, Assigned Mentor, Employee Number, every Knowledge Base search query, and AI Role-Play coaching feedback—or click <strong>Edit Login</strong> to change any user's Role, Username, Email, or Password.</p>
         <div id="directory-resend-callout" class="matched-emp-box hidden" style="margin-bottom:1rem;"></div>
         <div class="table-wrap">
           <table class="data-table">
@@ -4272,13 +4293,20 @@ function renderAdminView(stage) {
               </tr>
             </thead>
             <tbody>
-              ${adm.users.map((u) => `
+              ${adm.users.map((u) => {
+                const roleLabel =
+                  u.roleType === 'admin'
+                    ? 'Administrator'
+                    : u.roleType === 'manager'
+                      ? 'Manager'
+                      : 'Employee';
+                return `
                 <tr>
                   <td class="mono-text"><strong>#${escapeHtml(u.employeeNumber)}</strong></td>
                   <td>
                     <div style="display:flex; align-items:center; gap:0.4rem; flex-wrap:wrap;">
                       <strong>${escapeHtml(u.name)}</strong>
-                      ${u.roleType === 'admin' ? '<span class="badge badge-info" style="font-size:0.7rem;">Admin</span>' : ''}
+                      ${u.roleType === 'admin' ? '<span class="badge badge-info" style="font-size:0.7rem;">Administrator</span>' : u.roleType === 'manager' ? '<span class="badge badge-warn" style="font-size:0.7rem;">Manager</span>' : ''}
                     </div>
                     ${u.username ? `<div style="font-size:0.78rem; color:var(--brand-cobalt); font-weight:600;">Username: <code class="mono-text">${escapeHtml(u.username)}</code></div>` : ''}
                     <div style="font-size:0.79rem; color:var(--text-secondary);">${escapeHtml(u.email)}</div>
@@ -4286,7 +4314,7 @@ function renderAdminView(stage) {
                   <td>${escapeHtml(u.assignedMentorName || '—')}</td>
                   <td>
                     <div>${escapeHtml(u.location)}</div>
-                    <span style="font-size:0.78rem; color:var(--text-muted);">${escapeHtml(u.jobRole)} (${escapeHtml(u.roleType)})</span>
+                    <span style="font-size:0.78rem; color:${u.roleType === 'admin' ? 'var(--brand-cobalt)' : 'var(--text-muted)'}; font-weight:${u.roleType === 'admin' ? '600' : '400'};">${escapeHtml(u.jobRole)} (${roleLabel})</span>
                   </td>
                   <td><span class="badge ${u.status === 'active' ? 'badge-ok' : 'badge-warn'}">${u.status === 'active' ? 'Active' : 'Pending Claim'}</span></td>
                   <td><strong>${u.searchCount}</strong> ${u.lastSearchQuery ? `<div style="font-size:0.75rem; color:var(--text-muted); max-width:170px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">"${escapeHtml(u.lastSearchQuery)}"</div>` : ''}</td>
@@ -4296,7 +4324,7 @@ function renderAdminView(stage) {
                   <td>
                     <div style="display:flex; gap:0.45rem; flex-wrap:wrap; align-items:center;">
                       <button type="button" class="btn btn-secondary btn-sm btn-inspect-user" data-uid="${escapeHtml(u.id)}">Inspect</button>
-                      <button type="button" class="btn btn-secondary btn-sm btn-edit-credentials" data-uid="${escapeHtml(u.id)}" data-name="${escapeHtml(u.name)}" data-username="${escapeHtml(u.username || '')}" data-email="${escapeHtml(u.email)}" data-empno="${escapeHtml(u.employeeNumber)}" data-status="${escapeHtml(u.status)}">Edit Login</button>
+                      <button type="button" class="btn btn-secondary btn-sm btn-edit-credentials" data-uid="${escapeHtml(u.id)}" data-name="${escapeHtml(u.name)}" data-username="${escapeHtml(u.username || '')}" data-email="${escapeHtml(u.email)}" data-empno="${escapeHtml(u.employeeNumber)}" data-status="${escapeHtml(u.status)}" data-roletype="${escapeHtml(u.roleType)}">Edit Login</button>
                       <button type="button" class="btn btn-secondary btn-sm btn-resend-welcome" data-uid="${escapeHtml(u.id)}" data-name="${escapeHtml(u.name)}" data-email="${escapeHtml(u.email)}" data-empno="${escapeHtml(u.employeeNumber)}">Resend Welcome</button>
                       ${u.id !== state.user?.id ? `
                         <button type="button" class="btn btn-danger-outline btn-sm btn-delete-user" data-uid="${escapeHtml(u.id)}" data-name="${escapeHtml(u.name)}" data-empno="${escapeHtml(u.employeeNumber)}">Delete</button>
@@ -4304,7 +4332,8 @@ function renderAdminView(stage) {
                     </div>
                   </td>
                 </tr>
-              `).join('')}
+              `;
+              }).join('')}
             </tbody>
           </table>
         </div>
@@ -5027,16 +5056,28 @@ function renderAdminView(stage) {
     };
   });
 
-  function openEditUserCredentialsModal({ userId, name, username, email, empNo, status }) {
-    openModal(`Edit User Login Credentials: ${name}`, `
+  function openEditUserCredentialsModal({ userId, name, username, email, empNo, status, roleType = 'employee' }) {
+    const cleanRole = roleType === 'admin' ? 'admin' : roleType === 'manager' ? 'manager' : 'employee';
+    openModal(`Edit User Login & Role: ${name}`, `
       <div style="padding:0.75rem 0.9rem; background:var(--bg-surface-subtle); border-radius:8px; font-size:0.85rem; margin-bottom:1rem; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
         <div><strong>${escapeHtml(name)}</strong> • <code class="mono-text">#${escapeHtml(empNo)}</code></div>
-        <span class="badge ${status === 'active' ? 'badge-ok' : 'badge-warn'}">${status === 'active' ? 'Active' : 'Pending Claim'}</span>
+        <div style="display:flex; gap:0.4rem; align-items:center;">
+          ${cleanRole === 'admin' ? '<span class="badge badge-info">Administrator</span>' : cleanRole === 'manager' ? '<span class="badge badge-warn">Manager</span>' : ''}
+          <span class="badge ${status === 'active' ? 'badge-ok' : 'badge-warn'}">${status === 'active' ? 'Active' : 'Pending Claim'}</span>
+        </div>
       </div>
 
       <div id="admin-cred-error" class="alert-box alert-error hidden" style="margin-bottom:0.9rem;"></div>
 
       <form id="form-admin-edit-credentials">
+        <div class="form-group" style="margin-bottom:0.75rem;">
+          <label for="admin-cred-roletype">Account Access Role *</label>
+          <select id="admin-cred-roletype">
+            <option value="employee" ${cleanRole === 'employee' ? 'selected' : ''}>Employee (Knowledge Base, Coaching &amp; Career Hub)</option>
+            <option value="manager" ${cleanRole === 'manager' ? 'selected' : ''}>Manager (Manager Hub &amp; Check-In Workflows)</option>
+            <option value="admin" ${cleanRole === 'admin' ? 'selected' : ''}>Administrator (Full Admin Back-End &amp; Directory Control)</option>
+          </select>
+        </div>
         <div class="form-row-2">
           <div class="form-group">
             <label for="admin-cred-username">Login Username <span style="font-weight:400; color:var(--text-muted);">(Optional)</span></label>
@@ -5062,11 +5103,11 @@ function renderAdminView(stage) {
         </div>
         <p style="font-size:0.8rem; color:var(--text-secondary); margin:0.15rem 0 1rem; line-height:1.45;">
           <strong>Password Rules:</strong> At least 8 characters total, 1 capital letter, 1 number, and 1 special character.
-          ${status !== 'active' ? ' Setting a password on a <strong>Pending Claim</strong> employee activates their login immediately.' : ' Leave the password fields blank to update only their username or email address.'}
+          ${status !== 'active' ? ' Setting a password on a <strong>Pending Claim</strong> employee activates their login immediately.' : ' Leave the password fields blank to update only their role, username, or email address.'}
         </p>
         <div style="display:flex; justify-content:flex-end; gap:0.55rem;">
           <button type="button" id="btn-cancel-admin-cred" class="btn btn-secondary">Cancel</button>
-          <button type="submit" id="btn-save-admin-cred" class="btn btn-primary">Save Login Credentials</button>
+          <button type="submit" id="btn-save-admin-cred" class="btn btn-primary">Save Login &amp; Role</button>
         </div>
       </form>
     `);
@@ -5102,6 +5143,7 @@ function renderAdminView(stage) {
     document.getElementById('form-admin-edit-credentials').onsubmit = async (ev) => {
       ev.preventDefault();
       setCredErr('');
+      const nextRoleType = document.getElementById('admin-cred-roletype').value;
       const nextUsername = document.getElementById('admin-cred-username').value.trim();
       const nextEmail = document.getElementById('admin-cred-email').value.trim().toLowerCase();
       const nextPw = document.getElementById('admin-cred-password').value;
@@ -5130,7 +5172,7 @@ function renderAdminView(stage) {
       const saveBtn = document.getElementById('btn-save-admin-cred');
       if (saveBtn) saveBtn.disabled = true;
       try {
-        const payload = { username: nextUsername, email: nextEmail };
+        const payload = { roleType: nextRoleType, username: nextUsername, email: nextEmail };
         if (nextPw) payload.newPassword = nextPw;
         const res = await api(`/api/admin/users/${encodeURIComponent(userId)}`, {
           method: 'PATCH',
@@ -5142,6 +5184,7 @@ function renderAdminView(stage) {
         state.adminOverview = await api('/api/admin/overview');
         closeModal();
         const changedParts = [];
+        if (nextRoleType !== cleanRole) changedParts.push('role');
         if (nextUsername !== String(username || '').trim()) changedParts.push('username');
         if (nextEmail !== String(email || '').trim().toLowerCase()) changedParts.push('email');
         if (nextPw) changedParts.push('password');
@@ -5167,7 +5210,8 @@ function renderAdminView(stage) {
         username: btn.dataset.username,
         email: btn.dataset.email,
         empNo: btn.dataset.empno,
-        status: btn.dataset.status
+        status: btn.dataset.status,
+        roleType: btn.dataset.roletype || 'employee'
       });
     };
   });

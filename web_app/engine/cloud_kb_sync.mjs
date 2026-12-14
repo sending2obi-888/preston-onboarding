@@ -170,19 +170,48 @@ export function mergeKbCloudPayloads(baseInput, incomingInput) {
       changed = true;
       continue;
     }
-    const mergedAtt = {
-      ...curAtt,
-      ...incAtt,
-      cloudUrl:
-        // Prefer permanent GitHub Pages URL over temporary ntfy URL if available
+    const curIsFallback = Boolean(curAtt.reconstructedFallback);
+    const incIsFallback = Boolean(incAtt.reconstructedFallback);
+    let bestCloudUrl = '';
+    let isReconstructedFallback = false;
+
+    if (curIsFallback && incAtt.cloudUrl && !incIsFallback) {
+      // Real original/re-uploaded attachment supersedes a reconstructed policy fallback
+      bestCloudUrl = incAtt.cloudUrl;
+      isReconstructedFallback = false;
+    } else if (incIsFallback && curAtt.cloudUrl && !curIsFallback) {
+      bestCloudUrl = curAtt.cloudUrl;
+      isReconstructedFallback = false;
+    } else {
+      bestCloudUrl =
+        // Prefer permanent GitHub Pages URL over temporary ntfy URL when same tier
         (curAtt.cloudUrl && curAtt.cloudUrl.includes('github.io') ? curAtt.cloudUrl : '') ||
         (incAtt.cloudUrl && incAtt.cloudUrl.includes('github.io') ? incAtt.cloudUrl : '') ||
         incAtt.cloudUrl ||
         curAtt.cloudUrl ||
-        '',
+        '';
+      isReconstructedFallback = Boolean(
+        bestCloudUrl &&
+          ((bestCloudUrl === curAtt.cloudUrl && curIsFallback) ||
+            (bestCloudUrl === incAtt.cloudUrl && incIsFallback))
+      );
+    }
+
+    const mergedAtt = {
+      ...curAtt,
+      ...incAtt,
+      cloudUrl: bestCloudUrl,
       externalUrl: incAtt.externalUrl || curAtt.externalUrl || '',
-      staticPath: incAtt.staticPath || curAtt.staticPath || ''
+      staticPath:
+        bestCloudUrl && bestCloudUrl.includes('github.io')
+          ? incAtt.staticPath || curAtt.staticPath || ''
+          : ''
     };
+    if (isReconstructedFallback) {
+      mergedAtt.reconstructedFallback = true;
+    } else {
+      delete mergedAtt.reconstructedFallback;
+    }
     if (mergedAtt.cloudUrl || mergedAtt.externalUrl || mergedAtt.staticPath) {
       delete mergedAtt.inlineDataUrl;
     }
@@ -356,26 +385,79 @@ export function bytesToDataUrl(bytes, mimeType = 'application/octet-stream') {
   return `data:${mimeType || 'application/octet-stream'};base64,${b64}`;
 }
 
+export const KB_MAX_SINGLE_UPLOAD_BYTES = 1_600_000;
+export const KB_CHUNK_SIZE_BYTES = 1_450_000;
+
+async function putBinaryToNtfyFiles(safeName, contentType, bodyBytes) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const resp = await fetch(`https://ntfy.sh/${KB_FILES_NTFY_TOPIC}`, {
+        method: 'PUT',
+        headers: {
+          Filename: safeName,
+          'Content-Type': contentType || 'application/octet-stream'
+        },
+        body: bodyBytes
+      });
+      if (resp.ok) {
+        const data = await resp.json().catch(() => ({}));
+        const url = String(data?.attachment?.url || '');
+        if (url) return url;
+      }
+    } catch {}
+  }
+  return '';
+}
+
 export async function uploadAttachmentBlobToCloud({ id, fileName, mimeType, dataUrl }) {
   if (isCloudKbSyncDisabled() || typeof fetch !== 'function') return '';
   const parsed = dataUrlToBytes(dataUrl);
   if (!parsed || !parsed.bytes.length) return '';
-  const safeName = `${String(id || 'att').replace(/[^a-zA-Z0-9_-]/g, '')}_${String(
-    fileName || 'file.bin'
-  ).replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+  const safeId = String(id || 'att').replace(/[^a-zA-Z0-9_-]/g, '');
+  const safeBaseName = String(fileName || 'file.bin').replace(/[^a-zA-Z0-9._-]/g, '_');
+  const resolvedMime = mimeType || parsed.mimeType || 'application/octet-stream';
 
+  // Single-request fast path for <= 1.6 MB (safely below ntfy.sh's 2.0 MB single-attachment limit)
+  if (parsed.bytes.length <= KB_MAX_SINGLE_UPLOAD_BYTES) {
+    return putBinaryToNtfyFiles(`${safeId}_${safeBaseName}`, resolvedMime, parsed.bytes);
+  }
+
+  // Multi-part chunked upload for > 1.6 MB files (e.g. 4.23 MB operational policy PDFs up to 25 MB+)
   try {
-    const resp = await fetch(`https://ntfy.sh/${KB_FILES_NTFY_TOPIC}`, {
-      method: 'PUT',
-      headers: {
-        Filename: safeName,
-        'Content-Type': mimeType || parsed.mimeType || 'application/octet-stream'
-      },
-      body: parsed.bytes
+    const totalBytes = parsed.bytes.length;
+    const totalChunks = Math.ceil(totalBytes / KB_CHUNK_SIZE_BYTES);
+    const chunkUrls = [];
+    for (let i = 0; i < totalChunks; i++) {
+      const start = i * KB_CHUNK_SIZE_BYTES;
+      const end = Math.min(start + KB_CHUNK_SIZE_BYTES, totalBytes);
+      const slice = parsed.bytes.subarray(start, end);
+      const chunkUrl = await putBinaryToNtfyFiles(
+        `${safeId}_part${i + 1}of${totalChunks}.bin`,
+        'application/octet-stream',
+        slice
+      );
+      if (!chunkUrl) return '';
+      chunkUrls.push(chunkUrl);
+    }
+
+    const manifestJson = JSON.stringify({
+      type: 'pag_kb_chunked_file_v1',
+      version: 1,
+      id: String(id || ''),
+      fileName: String(fileName || 'attachment.bin'),
+      mimeType: resolvedMime,
+      totalBytes,
+      chunks: chunkUrls
     });
-    if (!resp.ok) return '';
-    const data = await resp.json().catch(() => ({}));
-    return String(data?.attachment?.url || '');
+    const manifestBytes =
+      typeof Buffer !== 'undefined'
+        ? new Uint8Array(Buffer.from(manifestJson, 'utf8'))
+        : new TextEncoder().encode(manifestJson);
+    return putBinaryToNtfyFiles(
+      `${safeId}_chunk_manifest.json`,
+      'application/json',
+      manifestBytes
+    );
   } catch {
     return '';
   }
@@ -388,7 +470,48 @@ export async function fetchAttachmentDataUrlFromCloudUrl(cloudUrl, fallbackMimeT
     if (!resp.ok) return '';
     const contentType = resp.headers.get('content-type') || fallbackMimeType;
     const ab = await resp.arrayBuffer();
-    return bytesToDataUrl(new Uint8Array(ab), fallbackMimeType || contentType);
+    let u8 = new Uint8Array(ab);
+    let finalMime = fallbackMimeType || contentType;
+
+    // Transparently reassemble multi-part chunked attachments (pag_kb_chunked_file_v1)
+    if (u8.length > 0 && u8.length < 65536 && u8[0] === 0x7b) {
+      try {
+        const text =
+          typeof Buffer !== 'undefined'
+            ? Buffer.from(u8).toString('utf8')
+            : new TextDecoder().decode(u8);
+        const maybeManifest = JSON.parse(text);
+        if (
+          maybeManifest &&
+          maybeManifest.type === 'pag_kb_chunked_file_v1' &&
+          Array.isArray(maybeManifest.chunks) &&
+          maybeManifest.chunks.length > 0
+        ) {
+          const chunkArrays = [];
+          let totalLen = 0;
+          for (const chunkUrl of maybeManifest.chunks) {
+            const cResp = await fetch(String(chunkUrl || ''), { cache: 'no-store' });
+            if (!cResp.ok) return '';
+            const cBytes = new Uint8Array(await cResp.arrayBuffer());
+            chunkArrays.push(cBytes);
+            totalLen += cBytes.length;
+          }
+          const combined = new Uint8Array(totalLen);
+          let offset = 0;
+          for (const arr of chunkArrays) {
+            combined.set(arr, offset);
+            offset += arr.length;
+          }
+          u8 = combined;
+          if (maybeManifest.mimeType) finalMime = maybeManifest.mimeType;
+        }
+      } catch {
+        // Not a chunk manifest; return u8 directly
+      }
+    }
+
+    if (!u8.length) return '';
+    return bytesToDataUrl(u8, finalMime);
   } catch {
     return '';
   }

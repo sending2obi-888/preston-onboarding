@@ -1485,6 +1485,88 @@ async function runTests() {
     globalThis.fetch = origFetch;
   }
 
+  // 6. Verify >2MB (4.23 MB = 4,431,478 bytes) Knowledge Base PDF attachment upload & download reassembly
+  //    against ntfy.sh's strict 2 MB single-PUT HTTP 413 limit!
+  {
+    const {
+      KB_FILES_NTFY_TOPIC,
+      uploadAttachmentBlobToCloud,
+      fetchAttachmentDataUrlFromCloudUrl,
+      dataUrlToBytes,
+      bytesToDataUrl
+    } = await import('../web_app/engine/cloud_kb_sync.mjs?v=1.0.27');
+
+    const prevDisableKb = globalThis.__PAG_DISABLE_CLOUD_KB_SYNC__;
+    globalThis.__PAG_DISABLE_CLOUD_KB_SYNC__ = false;
+    globalThis.__PAG_ENABLE_CLOUD_KB_SYNC_IN_NODE__ = true;
+    const savedFetch = globalThis.fetch;
+    const mockBlobStore = new Map();
+    let blobSeq = 0;
+
+    globalThis.fetch = async (urlInput, init = {}) => {
+      const urlStr = String(urlInput || '');
+      const method = String(init?.method || 'GET').toUpperCase();
+      if (urlStr.includes(`ntfy.sh/${KB_FILES_NTFY_TOPIC}`) && method === 'PUT') {
+        const bodyBuf = Buffer.from(init.body);
+        // Strictly enforce ntfy.sh's 2 MB single-attachment limit (HTTP 413)!
+        if (bodyBuf.length > 2 * 1024 * 1024) {
+          return new Response(JSON.stringify({ code: 41301, http: 413, error: 'attachment too large' }), {
+            status: 413,
+            headers: { 'Content-Type': 'application/json' }
+          });
+        }
+        blobSeq += 1;
+        const fileUrl = `https://ntfy.sh/file/mock_chunk_${blobSeq}.bin`;
+        mockBlobStore.set(fileUrl, bodyBuf);
+        return new Response(
+          JSON.stringify({ id: `chunk-${blobSeq}`, attachment: { url: fileUrl } }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (urlStr.startsWith('https://ntfy.sh/file/mock_chunk_')) {
+        const stored = mockBlobStore.get(urlStr);
+        if (!stored) return new Response('Not found', { status: 404 });
+        return new Response(stored, { status: 200 });
+      }
+      return new Response('{}', { status: 200 });
+    };
+
+    try {
+      const largePdfBytes = crypto.randomBytes(4_431_478); // Exact 4.23 MB size of Dealer License Plate Operational Policy.pdf!
+      largePdfBytes.write('%PDF-1.7\n', 0, 'utf8');
+      const largeDataUrl = bytesToDataUrl(largePdfBytes, 'application/pdf');
+
+      const manifestCloudUrl = await uploadAttachmentBlobToCloud({
+        id: 'kb-att-1797135799896-0-3509',
+        fileName: 'Dealer License Plate Operational Policy.pdf',
+        mimeType: 'application/pdf',
+        dataUrl: largeDataUrl
+      });
+      assert.ok(
+        manifestCloudUrl.startsWith('https://ntfy.sh/file/mock_chunk_'),
+        '4.23 MB PDF succeeds via multi-part chunked upload despite 2 MB single-PUT HTTP 413 limit'
+      );
+      assert.equal(blobSeq, 5, '4.23 MB PDF uploaded as 4 binary chunks (<=1.45 MB each) + 1 JSON manifest');
+
+      const reassembledDataUrl = await fetchAttachmentDataUrlFromCloudUrl(
+        manifestCloudUrl,
+        'application/pdf'
+      );
+      assert.ok(reassembledDataUrl.startsWith('data:application/pdf;base64,'));
+      const decoded = dataUrlToBytes(reassembledDataUrl);
+      assert.equal(decoded.bytes.length, 4_431_478, 'Reassembled PDF matches exact 4,431,478 byte length');
+      assert.equal(
+        Buffer.compare(Buffer.from(decoded.bytes), largePdfBytes),
+        0,
+        'Reassembled 4.23 MB PDF matches original byte-for-byte!'
+      );
+    } finally {
+      globalThis.fetch = savedFetch;
+      globalThis.__PAG_ENABLE_CLOUD_KB_SYNC_IN_NODE__ = false;
+      globalThis.__PAG_DISABLE_CLOUD_KB_SYNC__ = prevDisableKb;
+    }
+  }
+
   console.log('ALL GITHUB PAGES STANDALONE WEB APP E2E TESTS PASSED!');
 }
 

@@ -16,16 +16,17 @@ import {
   SALES_TRAINING_MODULES,
   CAREER_PATHS,
   parseAndAnswerQuestion
-} from './knowledge_base.mjs?v=1.0.26';
-import { ROLEPLAY_SCENARIOS, processRoleplayTurn } from './ai_roleplay.mjs?v=1.0.26';
+} from './knowledge_base.mjs?v=1.0.27';
+import { ROLEPLAY_SCENARIOS, processRoleplayTurn } from './ai_roleplay.mjs?v=1.0.27';
 import {
   mergeKbCloudPayloads,
   publishKbCloudDelta,
   pullKbCloudState,
   subscribeKbCloudSse,
   fetchAttachmentDataUrlFromCloudUrl,
+  dataUrlToBytes,
   isCloudKbSyncDisabled
-} from './cloud_kb_sync.mjs?v=1.0.26';
+} from './cloud_kb_sync.mjs?v=1.0.27';
 import {
   isCloudDirectorySyncDisabled,
   isCloudSyncableUser,
@@ -37,7 +38,7 @@ import {
   publishDirectoryCloudDelta,
   pullDirectoryCloudState,
   subscribeDirectoryCloudSse
-} from './cloud_directory_sync.mjs?v=1.0.26';
+} from './cloud_directory_sync.mjs?v=1.0.27';
 
 const STORAGE_KEY = 'pag_gh_webapp_db_v1';
 const IDB_NAME = 'pag_kb_files_idb_v1';
@@ -1686,6 +1687,37 @@ export async function syncStandaloneKbFromCloud({ store = null, force = false } 
 
       const targetStore = store || (await loadStore());
       const changed = applyCloudKbPayloadIntoStore(targetStore, pulled.state);
+
+      // Automatic self-healing backfill: if this browser holds the original binary in IndexedDB
+      // for any attachment whose cloud manifest had empty cloudUrl (e.g. >2MB prior upload) or reconstructedFallback,
+      // upload it via multi-part chunking and broadcast the repaired cloudUrl to all devices!
+      if (isFirstBoot || force) {
+        const candidatesToBackfill = [];
+        for (const att of targetStore.kbAttachments || []) {
+          if (!att?.id) continue;
+          if (!att.cloudUrl || att.reconstructedFallback) {
+            const localDataUrl = await getStandaloneAttachmentBlob(att.id, att.inlineDataUrl || '');
+            if (localDataUrl) {
+              if (att.reconstructedFallback) {
+                const parsed = dataUrlToBytes(localDataUrl);
+                if (!parsed || parsed.bytes.length === Number(att.fallbackSizeBytes || 0)) {
+                  continue;
+                }
+              }
+              candidatesToBackfill.push({
+                ...att,
+                cloudUrl: '',
+                reconstructedFallback: false,
+                dataUrl: localDataUrl
+              });
+            }
+          }
+        }
+        if (candidatesToBackfill.length > 0) {
+          pushStandaloneKbDeltaToCloud({ kbAttachments: candidatesToBackfill }).catch(() => {});
+        }
+      }
+
       if (changed) {
         emitGlobalKbSyncSignal('kb_cloud_pulled');
       }
@@ -1712,8 +1744,9 @@ async function pushStandaloneKbDeltaToCloud(delta) {
       for (const uploaded of res.kbAttachments) {
         if (!uploaded?.id || !uploaded.cloudUrl) continue;
         const found = (latestStore.kbAttachments || []).find((a) => a.id === uploaded.id);
-        if (found && !found.cloudUrl) {
+        if (found && (!found.cloudUrl || found.reconstructedFallback)) {
           found.cloudUrl = uploaded.cloudUrl;
+          delete found.reconstructedFallback;
           updatedUrls = true;
         }
       }
@@ -3790,6 +3823,10 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
     }
     if (found) {
       let dataUrl = await getStandaloneAttachmentBlob(found.id, found.inlineDataUrl || '');
+      if (!dataUrl && !found.cloudUrl && !found.externalUrl) {
+        await syncStandaloneKbFromCloud({ store, force: true });
+        found = (store.kbAttachments || []).find((a) => a.id === attId) || found;
+      }
       if (!dataUrl && (found.cloudUrl || found.externalUrl)) {
         dataUrl = await fetchAttachmentDataUrlFromCloudUrl(
           found.cloudUrl || found.externalUrl,

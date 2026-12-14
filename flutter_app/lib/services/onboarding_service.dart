@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -121,6 +123,8 @@ class OnboardingService extends ChangeNotifier {
   List<Map<String, dynamic>> _localPendingKb = [];
   List<Map<String, dynamic>> _localKbEditSuggestions = [];
   List<Map<String, dynamic>> _localKbAttachments = [];
+  String _attachmentCacheDir = '';
+  final Map<String, String> _memoryAttachmentDataUrls = {};
   Map<String, String> _deletedKbArticleIds = {};
   Map<String, String> _deletedKbAttachmentIds = {};
   Map<String, String> _deletedUserKeys = {};
@@ -858,6 +862,31 @@ class OnboardingService extends ChangeNotifier {
         }
       } catch (_) {}
     }
+    if (!kIsWeb) {
+      try {
+        final dirPath = await _filesChannel
+            .invokeMethod<String>('getAttachmentCacheDir');
+        if (dirPath != null && dirPath.trim().isNotEmpty) {
+          _attachmentCacheDir = dirPath.trim();
+        } else {
+          final fallbackDir =
+              Directory('${Directory.systemTemp.path}/pag_kb_attachments');
+          if (!fallbackDir.existsSync()) {
+            fallbackDir.createSync(recursive: true);
+          }
+          _attachmentCacheDir = fallbackDir.path;
+        }
+      } catch (_) {
+        try {
+          final fallbackDir =
+              Directory('${Directory.systemTemp.path}/pag_kb_attachments');
+          if (!fallbackDir.existsSync()) {
+            fallbackDir.createSync(recursive: true);
+          }
+          _attachmentCacheDir = fallbackDir.path;
+        } catch (_) {}
+      }
+    }
     _initLocalFallbackDb();
 
     if (!kIsWeb) {
@@ -1426,6 +1455,14 @@ class OnboardingService extends ChangeNotifier {
     if (savedKbAttachments != null) {
       _localKbAttachments =
           List<Map<String, dynamic>>.from(jsonDecode(savedKbAttachments));
+      for (final att in _localKbAttachments) {
+        final id = (att['id'] ?? '').toString();
+        final existingDataUrl = (att['dataUrl'] ?? '').toString();
+        if (id.isNotEmpty && existingDataUrl.length > 90000) {
+          _cacheLocalAttachmentDataUrl(id, existingDataUrl);
+          att.remove('dataUrl');
+        }
+      }
     }
     final savedDelArt = _prefs?.getString('pag_deleted_kb_articles_v1');
     if (savedDelArt != null) {
@@ -1483,6 +1520,75 @@ class OnboardingService extends ChangeNotifier {
     ];
   }
 
+  String _diskCachePathForAttachmentId(String attId) {
+    if (_attachmentCacheDir.isEmpty) return '';
+    final safeId = attId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
+    if (safeId.isEmpty) return '';
+    return '$_attachmentCacheDir/$safeId.bin';
+  }
+
+  void _cacheLocalAttachmentDataUrl(String attId, String dataUrl) {
+    if (attId.isEmpty || dataUrl.isEmpty) return;
+    _memoryAttachmentDataUrls[attId] = dataUrl;
+    if (kIsWeb || _attachmentCacheDir.isEmpty) return;
+    try {
+      var b64 = dataUrl.trim();
+      if (b64.startsWith('data:')) {
+        final commaIdx = b64.indexOf(',');
+        if (commaIdx < 0) return;
+        b64 = b64.substring(commaIdx + 1);
+      }
+      b64 = b64.replaceAll(RegExp(r'\s+'), '');
+      if (b64.isEmpty) return;
+      final bytes = base64Decode(b64);
+      final filePath = _diskCachePathForAttachmentId(attId);
+      if (filePath.isNotEmpty) {
+        File(filePath).writeAsBytesSync(bytes, flush: true);
+      }
+    } catch (_) {}
+  }
+
+  String _readLocalAttachmentDataUrl(Map<String, dynamic> att) {
+    final attId = (att['id'] ?? '').toString();
+    final direct = (att['dataUrl'] ?? '').toString();
+    if (direct.isNotEmpty) return direct;
+    if (attId.isNotEmpty) {
+      final mem = _memoryAttachmentDataUrls[attId];
+      if (mem != null && mem.isNotEmpty) return mem;
+      if (!kIsWeb && _attachmentCacheDir.isNotEmpty) {
+        try {
+          final filePath = _diskCachePathForAttachmentId(attId);
+          if (filePath.isNotEmpty) {
+            final f = File(filePath);
+            if (f.existsSync()) {
+              final bytes = f.readAsBytesSync();
+              if (bytes.isNotEmpty) {
+                final mime =
+                    (att['mimeType'] ?? 'application/octet-stream').toString();
+                final built = 'data:$mime;base64,${base64Encode(bytes)}';
+                _memoryAttachmentDataUrls[attId] = built;
+                return built;
+              }
+            }
+          }
+        } catch (_) {}
+      }
+    }
+    return (att['inlineDataUrl'] ?? '').toString();
+  }
+
+  void _deleteLocalCachedAttachmentFile(String attId) {
+    _memoryAttachmentDataUrls.remove(attId);
+    if (kIsWeb || _attachmentCacheDir.isEmpty) return;
+    try {
+      final filePath = _diskCachePathForAttachmentId(attId);
+      if (filePath.isNotEmpty) {
+        final f = File(filePath);
+        if (f.existsSync()) f.deleteSync();
+      }
+    } catch (_) {}
+  }
+
   void _rebuildOfflineArticles() {
     articles = _cachedServerKb.isNotEmpty
         ? mergeKbArticles(_localApprovedCustomKb, _cachedServerKb,
@@ -1506,8 +1612,18 @@ class OnboardingService extends ChangeNotifier {
         'pag_local_pending_kb_v1', jsonEncode(_localPendingKb));
     _prefs?.setString('pag_local_kb_edit_suggestions_v1',
         jsonEncode(_localKbEditSuggestions));
+    final compactAttachments = _localKbAttachments.map((att) {
+      final id = (att['id'] ?? '').toString();
+      final dataUrl = (att['dataUrl'] ?? '').toString();
+      if (id.isNotEmpty && dataUrl.length > 90000 && !kIsWeb) {
+        _cacheLocalAttachmentDataUrl(id, dataUrl);
+        final slim = Map<String, dynamic>.from(att)..remove('dataUrl');
+        return slim;
+      }
+      return att;
+    }).toList();
     _prefs?.setString(
-        'pag_local_kb_attachments_v1', jsonEncode(_localKbAttachments));
+        'pag_local_kb_attachments_v1', jsonEncode(compactAttachments));
     _prefs?.setString(
         'pag_deleted_kb_articles_v1', jsonEncode(_deletedKbArticleIds));
     _prefs?.setString(
@@ -2494,18 +2610,50 @@ class OnboardingService extends ChangeNotifier {
         final cur = _localKbAttachments[existingIdx];
         final curCloud = (cur['cloudUrl'] ?? '').toString();
         final incCloud = (incAtt['cloudUrl'] ?? '').toString();
-        final bestCloud = curCloud.contains('github.io')
-            ? curCloud
-            : (incCloud.contains('github.io')
-                ? incCloud
-                : (incCloud.isNotEmpty ? incCloud : curCloud));
-        if (bestCloud != curCloud) {
-          _localKbAttachments[existingIdx] = {
+        final curFallback = cur['reconstructedFallback'] == true;
+        final incFallback = incAtt['reconstructedFallback'] == true;
+
+        String bestCloud;
+        bool nextFallback;
+        if (curFallback && incCloud.isNotEmpty && !incFallback) {
+          bestCloud = incCloud;
+          nextFallback = false;
+        } else if (incFallback && curCloud.isNotEmpty && !curFallback) {
+          bestCloud = curCloud;
+          nextFallback = false;
+        } else {
+          bestCloud = curCloud.contains('github.io')
+              ? curCloud
+              : (incCloud.contains('github.io')
+                  ? incCloud
+                  : (incCloud.isNotEmpty ? incCloud : curCloud));
+          nextFallback = bestCloud.isNotEmpty &&
+              ((bestCloud == curCloud && curFallback) ||
+                  (bestCloud == incCloud && incFallback));
+        }
+
+        if (bestCloud != curCloud || curFallback != nextFallback) {
+          final nextMap = <String, dynamic>{
             ...cur,
             'cloudUrl': bestCloud,
-            if ((incAtt['staticPath'] ?? '').toString().isNotEmpty)
+            if (incAtt['sizeBytes'] is int && !incFallback)
+              'sizeBytes': incAtt['sizeBytes'],
+            if ((incAtt['sizeLabel'] ?? '').toString().isNotEmpty && !incFallback)
+              'sizeLabel': incAtt['sizeLabel'],
+            if ((incAtt['staticPath'] ?? '').toString().isNotEmpty &&
+                bestCloud.contains('github.io'))
               'staticPath': incAtt['staticPath'],
           };
+          if (nextFallback) {
+            nextMap['reconstructedFallback'] = true;
+            if (incAtt['fallbackSizeBytes'] != null) {
+              nextMap['fallbackSizeBytes'] = incAtt['fallbackSizeBytes'];
+            }
+          } else {
+            nextMap.remove('reconstructedFallback');
+            nextMap.remove('fallbackSizeBytes');
+          }
+          _localKbAttachments[existingIdx] = nextMap;
           changed = true;
         }
       }
@@ -2767,7 +2915,84 @@ class OnboardingService extends ChangeNotifier {
     } catch (_) {}
 
     _cloudInitialBootDone = true;
+
+    // Automatic self-healing backfill: if this device holds the original local binary
+    // for any synced attachment whose cloudUrl is empty or holding a reconstructedFallback,
+    // upload the original binary via multi-part chunked upload and share it with all devices!
+    if (firstBoot || fullSync) {
+      final toBackfill = <Map<String, dynamic>>[];
+      for (final att in _localKbAttachments) {
+        final attId = (att['id'] ?? '').toString();
+        if (attId.isEmpty) continue;
+        final curCloud = (att['cloudUrl'] ?? '').toString();
+        final isFallback = att['reconstructedFallback'] == true;
+        if (curCloud.isEmpty || isFallback) {
+          final localDataUrl = _readLocalAttachmentDataUrl(att);
+          if (localDataUrl.isNotEmpty) {
+            if (isFallback) {
+              final fbSize = int.tryParse(
+                      (att['fallbackSizeBytes'] ?? '0').toString()) ??
+                  0;
+              var b64 = localDataUrl;
+              final comma = b64.indexOf(',');
+              if (comma >= 0) b64 = b64.substring(comma + 1);
+              try {
+                final decodedLen = base64Decode(b64.trim()).length;
+                if (fbSize > 0 && decodedLen == fbSize) continue;
+              } catch (_) {
+                continue;
+              }
+            }
+            final pushCopy = Map<String, dynamic>.from(att)
+              ..['cloudUrl'] = ''
+              ..remove('reconstructedFallback')
+              ..remove('fallbackSizeBytes')
+              ..['dataUrl'] = localDataUrl;
+            toBackfill.add(pushCopy);
+          }
+        }
+      }
+      if (toBackfill.isNotEmpty) {
+        unawaited(_pushKbDeltaToCloud(kbAttachments: toBackfill));
+      }
+    }
+
     return anyChanged;
+  }
+
+  static const int _kbMaxSingleUploadBytes = 1600000;
+  static const int _kbChunkSizeBytes = 1450000;
+
+  Future<String> _putBinaryToNtfyFiles({
+    required String fileName,
+    required String contentType,
+    required List<int> bytes,
+  }) async {
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        final resp = await http
+            .put(
+              Uri.parse('https://ntfy.sh/$_kbFilesNtfyTopic'),
+              headers: {
+                'Filename': fileName,
+                'Content-Type': contentType.isNotEmpty
+                    ? contentType
+                    : 'application/octet-stream',
+              },
+              body: bytes,
+            )
+            .timeout(const Duration(seconds: 40));
+        if (resp.statusCode == 200 && resp.body.isNotEmpty) {
+          final decoded = jsonDecode(resp.body);
+          if (decoded is Map && decoded['attachment'] is Map) {
+            final url =
+                ((decoded['attachment'] as Map)['url'] ?? '').toString();
+            if (url.isNotEmpty) return url;
+          }
+        }
+      } catch (_) {}
+    }
+    return '';
   }
 
   Future<String> _uploadAttachmentBlobToCloud({
@@ -2789,23 +3014,49 @@ class OnboardingService extends ChangeNotifier {
       if (bytes.isEmpty) return '';
       final safeId = id.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
       final safeName = fileName.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
-      final resp = await http
-          .put(
-            Uri.parse('https://ntfy.sh/$_kbFilesNtfyTopic'),
-            headers: {
-              'Filename': '${safeId}_$safeName',
-              'Content-Type':
-                  mimeType.isNotEmpty ? mimeType : 'application/octet-stream',
-            },
-            body: bytes,
-          )
-          .timeout(const Duration(seconds: 25));
-      if (resp.statusCode == 200 && resp.body.isNotEmpty) {
-        final decoded = jsonDecode(resp.body);
-        if (decoded is Map && decoded['attachment'] is Map) {
-          return ((decoded['attachment'] as Map)['url'] ?? '').toString();
-        }
+      final resolvedMime =
+          mimeType.isNotEmpty ? mimeType : 'application/octet-stream';
+
+      // Fast single-PUT path for files <= 1.6 MB (below ntfy.sh's 2.0 MB single-file limit)
+      if (bytes.length <= _kbMaxSingleUploadBytes) {
+        return await _putBinaryToNtfyFiles(
+          fileName: '${safeId}_$safeName',
+          contentType: resolvedMime,
+          bytes: bytes,
+        );
       }
+
+      // Multi-part chunked upload for > 1.6 MB files (e.g. 4.23 MB PDFs up to 25 MB)
+      final totalBytes = bytes.length;
+      final totalChunks =
+          (totalBytes + _kbChunkSizeBytes - 1) ~/ _kbChunkSizeBytes;
+      final chunkUrls = <String>[];
+      for (var i = 0; i < totalChunks; i++) {
+        final start = i * _kbChunkSizeBytes;
+        final end = min(start + _kbChunkSizeBytes, totalBytes);
+        final chunkUrl = await _putBinaryToNtfyFiles(
+          fileName: '${safeId}_part${i + 1}of$totalChunks.bin',
+          contentType: 'application/octet-stream',
+          bytes: bytes.sublist(start, end),
+        );
+        if (chunkUrl.isEmpty) return '';
+        chunkUrls.add(chunkUrl);
+      }
+
+      final manifestBytes = utf8.encode(jsonEncode({
+        'type': 'pag_kb_chunked_file_v1',
+        'version': 1,
+        'id': id,
+        'fileName': fileName,
+        'mimeType': resolvedMime,
+        'totalBytes': totalBytes,
+        'chunks': chunkUrls,
+      }));
+      return await _putBinaryToNtfyFiles(
+        fileName: '${safeId}_chunk_manifest.json',
+        contentType: 'application/json',
+        bytes: manifestBytes,
+      );
     } catch (_) {}
     return '';
   }
@@ -2832,9 +3083,9 @@ class OnboardingService extends ChangeNotifier {
           final localIdx = _localKbAttachments
               .indexWhere((a) => a['id']?.toString() == attId);
           if (localIdx >= 0) {
-            dataUrl =
-                (_localKbAttachments[localIdx]['dataUrl'] ?? '').toString();
+            dataUrl = _readLocalAttachmentDataUrl(_localKbAttachments[localIdx]);
             if ((copy['cloudUrl'] ?? '').toString().isEmpty &&
+                _localKbAttachments[localIdx]['reconstructedFallback'] != true &&
                 (_localKbAttachments[localIdx]['cloudUrl'] ?? '')
                     .toString()
                     .isNotEmpty) {
@@ -2842,7 +3093,8 @@ class OnboardingService extends ChangeNotifier {
             }
           }
         }
-        if ((copy['cloudUrl'] ?? '').toString().isEmpty &&
+        if (((copy['cloudUrl'] ?? '').toString().isEmpty ||
+                copy['reconstructedFallback'] == true) &&
             (copy['externalUrl'] ?? '').toString().isEmpty &&
             dataUrl.isNotEmpty) {
           final uploadedUrl = await _uploadAttachmentBlobToCloud(
@@ -2854,10 +3106,14 @@ class OnboardingService extends ChangeNotifier {
           );
           if (uploadedUrl.isNotEmpty) {
             copy['cloudUrl'] = uploadedUrl;
+            copy.remove('reconstructedFallback');
+            copy.remove('fallbackSizeBytes');
             final localIdx = _localKbAttachments
                 .indexWhere((a) => a['id']?.toString() == attId);
             if (localIdx >= 0) {
               _localKbAttachments[localIdx]['cloudUrl'] = uploadedUrl;
+              _localKbAttachments[localIdx].remove('reconstructedFallback');
+              _localKbAttachments[localIdx].remove('fallbackSizeBytes');
               updatedLocalCloudUrls = true;
             }
           }
@@ -4157,11 +4413,16 @@ class OnboardingService extends ChangeNotifier {
     final attId = (attMeta['id'] ?? '').toString();
     if (attId.isEmpty) return attMeta;
 
-    final localMatch =
+    Iterable<Map<String, dynamic>> localMatch =
         _localKbAttachments.where((a) => a['id']?.toString() == attId);
-    if (localMatch.isNotEmpty &&
-        (localMatch.first['dataUrl'] ?? '').toString().isNotEmpty) {
-      return Map<String, dynamic>.from(localMatch.first);
+    if (localMatch.isNotEmpty) {
+      final cachedDataUrl = _readLocalAttachmentDataUrl(localMatch.first);
+      if (cachedDataUrl.isNotEmpty) {
+        return {
+          ...localMatch.first,
+          'dataUrl': cachedDataUrl,
+        };
+      }
     }
 
     final inlineFallback = (attMeta['inlineDataUrl'] ??
@@ -4175,38 +4436,111 @@ class OnboardingService extends ChangeNotifier {
       };
     }
 
-    final cloudUrl = (attMeta['cloudUrl'] ??
-            attMeta['externalUrl'] ??
-            (localMatch.isNotEmpty
-                ? (localMatch.first['cloudUrl'] ??
-                    localMatch.first['externalUrl'])
-                : '') ??
-            '')
-        .toString();
+    String resolveCloudUrl() {
+      return (attMeta['cloudUrl'] ??
+              attMeta['externalUrl'] ??
+              (localMatch.isNotEmpty
+                  ? (localMatch.first['cloudUrl'] ??
+                      localMatch.first['externalUrl'])
+                  : '') ??
+              '')
+          .toString()
+          .trim();
+    }
+
+    var cloudUrl = resolveCloudUrl();
+    // If cloudUrl is currently blank on this device, pull latest Cloud KB snapshot + deltas immediately!
+    if (cloudUrl.isEmpty) {
+      try {
+        await _pullAndMergeCloudKb(fullSync: true);
+        localMatch =
+            _localKbAttachments.where((a) => a['id']?.toString() == attId);
+        if (localMatch.isNotEmpty) {
+          final newlyCached = _readLocalAttachmentDataUrl(localMatch.first);
+          if (newlyCached.isNotEmpty) {
+            return {
+              ...localMatch.first,
+              'dataUrl': newlyCached,
+            };
+          }
+        }
+        cloudUrl = resolveCloudUrl();
+      } catch (_) {}
+    }
+
     if (cloudUrl.isNotEmpty) {
       try {
         final resp = await http
             .get(Uri.parse(cloudUrl))
-            .timeout(const Duration(seconds: 25));
+            .timeout(const Duration(seconds: 35));
         if (resp.statusCode == 200 && resp.bodyBytes.isNotEmpty) {
-          final mime = (attMeta['mimeType'] ??
+          Uint8List finalBytes = resp.bodyBytes;
+          var mime = (attMeta['mimeType'] ??
                   resp.headers['content-type'] ??
                   'application/octet-stream')
               .toString();
-          final downloadedDataUrl =
-              'data:$mime;base64,${base64Encode(resp.bodyBytes)}';
-          final localIdx = _localKbAttachments
-              .indexWhere((a) => a['id']?.toString() == attId);
-          if (localIdx >= 0) {
-            _localKbAttachments[localIdx]['dataUrl'] = downloadedDataUrl;
-            _saveLocalState();
+
+          // Transparently reassemble multi-part chunked attachments (pag_kb_chunked_file_v1) for >2MB files
+          if (finalBytes.isNotEmpty &&
+              finalBytes.length < 65536 &&
+              finalBytes[0] == 0x7B) {
+            try {
+              final maybeManifest = jsonDecode(utf8.decode(finalBytes));
+              if (maybeManifest is Map &&
+                  maybeManifest['type'] == 'pag_kb_chunked_file_v1' &&
+                  maybeManifest['chunks'] is List &&
+                  (maybeManifest['chunks'] as List).isNotEmpty) {
+                final builder = BytesBuilder(copy: false);
+                var allOk = true;
+                for (final rawChunkUrl in maybeManifest['chunks'] as List) {
+                  final cUrl = (rawChunkUrl ?? '').toString().trim();
+                  if (cUrl.isEmpty) {
+                    allOk = false;
+                    break;
+                  }
+                  final cResp = await http
+                      .get(Uri.parse(cUrl))
+                      .timeout(const Duration(seconds: 40));
+                  if (cResp.statusCode != 200 || cResp.bodyBytes.isEmpty) {
+                    allOk = false;
+                    break;
+                  }
+                  builder.add(cResp.bodyBytes);
+                }
+                if (allOk) {
+                  finalBytes = builder.takeBytes();
+                  final mMime = (maybeManifest['mimeType'] ?? '').toString();
+                  if (mMime.isNotEmpty) mime = mMime;
+                } else {
+                  finalBytes = Uint8List(0);
+                }
+              }
+            } catch (_) {
+              // Raw file beginning with '{' (e.g. JSON file) — keep finalBytes as-is
+            }
           }
-          return {
-            ...attMeta,
-            'sizeBytes': resp.bodyBytes.length,
-            'sizeLabel': formatBytesLabel(resp.bodyBytes.length),
-            'dataUrl': downloadedDataUrl,
-          };
+
+          if (finalBytes.isNotEmpty) {
+            final downloadedDataUrl =
+                'data:$mime;base64,${base64Encode(finalBytes)}';
+            _cacheLocalAttachmentDataUrl(attId, downloadedDataUrl);
+            final localIdx = _localKbAttachments
+                .indexWhere((a) => a['id']?.toString() == attId);
+            if (localIdx >= 0) {
+              if (downloadedDataUrl.length <= 90000) {
+                _localKbAttachments[localIdx]['dataUrl'] = downloadedDataUrl;
+              } else {
+                _localKbAttachments[localIdx].remove('dataUrl');
+              }
+              _saveLocalState();
+            }
+            return {
+              ...attMeta,
+              'sizeBytes': finalBytes.length,
+              'sizeLabel': formatBytesLabel(finalBytes.length),
+              'dataUrl': downloadedDataUrl,
+            };
+          }
         }
       } catch (_) {}
     }
@@ -4215,7 +4549,7 @@ class OnboardingService extends ChangeNotifier {
         !_token.startsWith('local-session:')) {
       final res = await _apiCall(
         '/api/kb/attachments/${Uri.encodeComponent(attId)}?format=json',
-        timeout: const Duration(seconds: 25),
+        timeout: const Duration(seconds: 35),
       );
       if (res['attachment'] is Map) {
         return Map<String, dynamic>.from(res['attachment'] as Map);
@@ -4228,7 +4562,9 @@ class OnboardingService extends ChangeNotifier {
     final full = await fetchFullKbAttachment(attachment);
     final dataUrl = (full['dataUrl'] ?? '').toString();
     if (dataUrl.isEmpty) {
-      throw Exception('Attachment file content is unavailable offline.');
+      final fname = (attachment['fileName'] ?? 'this document').toString();
+      throw Exception(
+          'Unable to download "$fname" right now. Tap Sync Now or re-attach the file if the original upload was interrupted.');
     }
     final ok = await _filesChannel.invokeMethod('saveFile', {
       'fileName': (full['fileName'] ?? 'attachment.bin').toString(),
@@ -4279,6 +4615,7 @@ class OnboardingService extends ChangeNotifier {
           : int.tryParse((raw['sizeBytes'] ?? '0').toString()) ?? 0;
       final id =
           'kb-att-${DateTime.now().millisecondsSinceEpoch}-$i-${Random().nextInt(9999)}';
+      _cacheLocalAttachmentDataUrl(id, dataUrl);
       final fullRecord = <String, dynamic>{
         'id': id,
         'articleId': articleId,
@@ -4286,7 +4623,7 @@ class OnboardingService extends ChangeNotifier {
         'mimeType': (raw['mimeType'] ?? 'application/octet-stream').toString(),
         'sizeBytes': sizeBytes,
         'sizeLabel': formatBytesLabel(sizeBytes),
-        'dataUrl': dataUrl,
+        if (dataUrl.length <= 90000 || kIsWeb) 'dataUrl': dataUrl,
         'textExcerpt': (raw['textExcerpt'] ?? '').toString(),
         'uploadedByUserId': uploadedByUserId,
         'uploadedByName': uploadedByName,
@@ -4429,6 +4766,7 @@ class OnboardingService extends ChangeNotifier {
 
     final delNow = DateTime.now().toIso8601String();
     _deletedKbAttachmentIds[attachmentId] = delNow;
+    _deleteLocalCachedAttachmentFile(attachmentId);
     _localKbAttachments.removeWhere((a) => a['id']?.toString() == attachmentId);
     _rebuildOfflineArticles();
     if (currentUser?['id'] != null) {

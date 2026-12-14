@@ -223,6 +223,13 @@ class MainActivity : FlutterActivity() {
                         initialDeepLink = null
                         result.success(link)
                     }
+                    "getAttachmentCacheDir" -> {
+                        val dir = java.io.File(filesDir, "kb_attachments")
+                        if (!dir.exists()) {
+                            dir.mkdirs()
+                        }
+                        result.success(dir.absolutePath)
+                    }
                     "checkBiometricAvailable" -> {
                         result.success(checkBiometricStatus())
                     }
@@ -336,8 +343,8 @@ class MainActivity : FlutterActivity() {
                     }
                     val mimeType = contentResolver.getType(uri) ?: "application/octet-stream"
                     val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
-                    if (bytes.size > 15 * 1024 * 1024) {
-                        res.error("TOO_LARGE", "File \"$displayName\" exceeds the 15 MB per-file limit.", null)
+                    if (bytes.size > 25 * 1024 * 1024) {
+                        res.error("TOO_LARGE", "File \"$displayName\" exceeds the 25 MB per-file limit.", null)
                         return
                     }
                     val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)

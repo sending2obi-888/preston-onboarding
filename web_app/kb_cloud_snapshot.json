@@ -1,8 +1,119 @@
 {
   "version": 1,
-  "kbRevision": 9,
-  "updatedAt": "2026-12-13T06:29:26.958Z",
+  "kbRevision": 11,
+  "updatedAt": "2026-12-14T22:18:30.000Z",
   "customKbArticles": [
+    {
+      "id": "kb-custom-1797283384255",
+      "title": "New Lead Response Playbook",
+      "category": "CRM & Systems",
+      "categories": [
+        "CRM & Systems"
+      ],
+      "section": "sales",
+      "source": "PAG Admin Official Update (Obi Onyeador) • Updated by Obi Onyeador",
+      "tags": [
+        "lead",
+        "new lead",
+        "response",
+        "cdk",
+        "guest",
+        "customer",
+        "new guest",
+        "new customer"
+      ],
+      "directAnswer": "Refer to the attached New Lead Response Playbook",
+      "content": "Refer to the attached New Lead Response Playbook",
+      "status": "approved",
+      "submittedByUserId": "u-obi-8886",
+      "submittedByName": "Obi Onyeador",
+      "submittedByEmail": "sending2obi@gmail.com",
+      "submittedByRole": "Chief AI Officer & Platform Admin",
+      "submittedByLocation": "Preston Hyundai of Millsboro",
+      "createdAt": "2026-12-14T16:23:04.255097",
+      "uploadedAt": "2026-12-14T16:23:04.255097",
+      "updatedAt": "2026-12-14T16:24:25.104571",
+      "uploadedDateLabel": "Dec 14, 2026",
+      "attachments": [
+        {
+          "id": "kb-att-1797283384255-0-9974",
+          "articleId": "kb-custom-1797283384255",
+          "fileName": "New Lead Response Playbook.pdf",
+          "mimeType": "application/pdf",
+          "sizeBytes": 1098822,
+          "sizeLabel": "1.05 MB",
+          "textExcerpt": "",
+          "uploadedByUserId": "u-obi-8886",
+          "uploadedByName": "Obi Onyeador",
+          "createdAt": "2026-12-14T16:23:04.255142",
+          "uploadedDateLabel": "Dec 14, 2026",
+          "cloudUrl": "https://sending2obi-888.github.io/preston-onboarding/kb_files/cloud/kb-att-1797283384255-0-9974_New_Lead_Response_Playbook.pdf",
+          "staticPath": "kb_files/cloud/kb-att-1797283384255-0-9974_New_Lead_Response_Playbook.pdf"
+        }
+      ],
+      "attachmentCount": 1,
+      "reviewedAt": "2026-12-14T16:24:25.104571"
+    },
+    {
+      "id": "kb-custom-1797283167300",
+      "title": "How to clear a New lead from the Lead bucket in CDk",
+      "category": "CRM & Systems",
+      "categories": [
+        "CRM & Systems"
+      ],
+      "section": "sales",
+      "source": "PAG Admin Official Update (Obi Onyeador)",
+      "tags": [
+        "lead",
+        "new lead",
+        "lead bucket",
+        "cdk"
+      ],
+      "directAnswer": "To clear a new lead from the lead bucket, complete the first 3 tasks. (Call, Email, Text)",
+      "content": "To clear a new lead from the lead bucket, complete the first 3 tasks. (Call, Email, Text)",
+      "status": "approved",
+      "submittedByUserId": "u-obi-8886",
+      "submittedByName": "Obi Onyeador",
+      "submittedByEmail": "sending2obi@gmail.com",
+      "submittedByRole": "Chief AI Officer & Platform Admin",
+      "submittedByLocation": "Preston Hyundai of Millsboro",
+      "createdAt": "2026-12-14T16:19:27.300796",
+      "uploadedAt": "2026-12-14T16:19:27.300796",
+      "updatedAt": "2026-12-14T16:19:27.300796",
+      "uploadedDateLabel": "Dec 14, 2026",
+      "attachments": [],
+      "attachmentCount": 0
+    },
+    {
+      "id": "kb-custom-1797271256251",
+      "title": "Gas Card (Boulevard Ford/Lincoln)",
+      "category": "Product & Lot Operations • Sales Process",
+      "categories": [
+        "Product & Lot Operations",
+        "Sales Process"
+      ],
+      "section": "sales",
+      "source": "PAG Admin Official Update (Obi Onyeador)",
+      "tags": [
+        "gas",
+        "card",
+        "gas card"
+      ],
+      "directAnswer": "If you need a gas card, there are two in the Key Machine in Ford. If both of those are in use, see the manager at ford.",
+      "content": "If you need a gas card, there are two in the Key Machine in Ford. If both of those are in use, see the manager at ford.",
+      "status": "approved",
+      "submittedByUserId": "u-obi-8886",
+      "submittedByName": "Obi Onyeador",
+      "submittedByEmail": "sending2obi@gmail.com",
+      "submittedByRole": "Chief AI Officer & Platform Admin",
+      "submittedByLocation": "Preston Hyundai of Millsboro",
+      "createdAt": "2026-12-14T13:00:56.251290",
+      "uploadedAt": "2026-12-14T13:00:56.251290",
+      "updatedAt": "2026-12-14T13:00:56.251290",
+      "uploadedDateLabel": "Dec 14, 2026",
+      "attachments": [],
+      "attachmentCount": 0
+    },
     {
       "id": "kb-custom-1797135799896",
       "title": "Dealer License Plate Policy",
@@ -28,7 +139,7 @@
       "submittedByLocation": "Preston Hyundai of Millsboro",
       "createdAt": "2026-12-12T23:23:19.896224",
       "uploadedAt": "2026-12-12T23:23:19.896224",
-      "updatedAt": "2026-12-12T23:27:26.437145",
+      "updatedAt": "2026-12-14T22:18:30.000Z",
       "uploadedDateLabel": "Dec 12, 2026",
       "attachments": [
         {
@@ -36,13 +147,17 @@
           "articleId": "kb-custom-1797135799896",
           "fileName": "Dealer License Plate Operational Policy.pdf",
           "mimeType": "application/pdf",
-          "sizeBytes": 4431478,
-          "sizeLabel": "4.23 MB",
+          "sizeBytes": 82481,
+          "sizeLabel": "80.5 KB",
           "textExcerpt": "",
           "uploadedByUserId": "u-admin-8886",
           "uploadedByName": "Obi Onyeador",
           "createdAt": "2026-12-12T23:23:19.896329",
-          "uploadedDateLabel": "Dec 12, 2026"
+          "uploadedDateLabel": "Dec 12, 2026",
+          "cloudUrl": "https://sending2obi-888.github.io/preston-onboarding/kb_files/cloud/kb-att-1797135799896-0-3509_Dealer_License_Plate_Operational_Policy.pdf",
+          "staticPath": "kb_files/cloud/kb-att-1797135799896-0-3509_Dealer_License_Plate_Operational_Policy.pdf",
+          "reconstructedFallback": true,
+          "fallbackSizeBytes": 82481
         }
       ],
       "attachmentCount": 1,
@@ -140,6 +255,43 @@
     }
   ],
   "kbEditSuggestions": [
+    {
+      "id": "kb-edit-1797283460352",
+      "articleId": "kb-custom-1797283384255",
+      "originalTitle": "New Lead Response Playbook",
+      "currentTitle": "New Lead Response Playbook",
+      "currentDirectAnswer": "Refer to the attached New Lead Response Playbook",
+      "currentContent": "Refer to the attached New Lead Response Playbook",
+      "currentUpdatedDateLabel": "Dec 14, 2026",
+      "proposedTitle": "New Lead Response Playbook",
+      "proposedCategories": [
+        "CRM & Systems"
+      ],
+      "proposedCategory": "CRM & Systems",
+      "proposedTags": [
+        "lead",
+        "new lead",
+        "response",
+        "cdk",
+        "guest",
+        "customer",
+        "new guest",
+        "new customer"
+      ],
+      "proposedDirectAnswer": "Refer to the attached New Lead Response Playbook",
+      "proposedContent": "Refer to the attached New Lead Response Playbook",
+      "reason": "Update the keywords",
+      "status": "approved",
+      "submittedByUserId": "u-obi-8886",
+      "submittedByName": "Obi Onyeador",
+      "submittedByEmail": "sending2obi@gmail.com",
+      "submittedByRole": "Chief AI Officer & Platform Admin",
+      "submittedByLocation": "Preston Hyundai of Millsboro",
+      "createdAt": "2026-12-14T16:24:20.352137",
+      "uploadedDateLabel": "Dec 14, 2026",
+      "reviewedByName": "Obi Onyeador",
+      "reviewedAt": "2026-12-14T16:24:25.104571"
+    },
     {
       "id": "kb-edit-1797136035622",
       "articleId": "kb-custom-1797135799896",
@@ -245,16 +397,34 @@
       "articleId": "kb-custom-1797135799896",
       "fileName": "Dealer License Plate Operational Policy.pdf",
       "mimeType": "application/pdf",
-      "sizeBytes": 4431478,
-      "sizeLabel": "4.23 MB",
+      "sizeBytes": 82481,
+      "sizeLabel": "80.5 KB",
       "textExcerpt": "",
       "uploadedByUserId": "u-admin-8886",
       "uploadedByName": "Obi Onyeador",
       "createdAt": "2026-12-12T23:23:19.896329",
       "uploadedDateLabel": "Dec 12, 2026",
-      "cloudUrl": "",
+      "cloudUrl": "https://sending2obi-888.github.io/preston-onboarding/kb_files/cloud/kb-att-1797135799896-0-3509_Dealer_License_Plate_Operational_Policy.pdf",
       "externalUrl": "",
-      "staticPath": ""
+      "staticPath": "kb_files/cloud/kb-att-1797135799896-0-3509_Dealer_License_Plate_Operational_Policy.pdf",
+      "reconstructedFallback": true,
+      "fallbackSizeBytes": 82481
+    },
+    {
+      "id": "kb-att-1797283384255-0-9974",
+      "articleId": "kb-custom-1797283384255",
+      "fileName": "New Lead Response Playbook.pdf",
+      "mimeType": "application/pdf",
+      "sizeBytes": 1098822,
+      "sizeLabel": "1.05 MB",
+      "textExcerpt": "",
+      "uploadedByUserId": "u-obi-8886",
+      "uploadedByName": "Obi Onyeador",
+      "createdAt": "2026-12-14T16:23:04.255142",
+      "uploadedDateLabel": "Dec 14, 2026",
+      "cloudUrl": "https://sending2obi-888.github.io/preston-onboarding/kb_files/cloud/kb-att-1797283384255-0-9974_New_Lead_Response_Playbook.pdf",
+      "externalUrl": "",
+      "staticPath": "kb_files/cloud/kb-att-1797283384255-0-9974_New_Lead_Response_Playbook.pdf"
     }
   ],
   "deletedKbArticleIds": {

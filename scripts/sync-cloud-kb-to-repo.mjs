@@ -47,7 +47,7 @@ async function run() {
 
   let { state: merged } = mergeKbCloudPayloads(localSnap, pulled.state);
 
-  // Archive any ephemeral ntfy.sh attachment files permanently into web_app/kb_files/cloud/
+  // Archive any ephemeral ntfy.sh attachment files (including >2MB multi-part chunked manifests) permanently into web_app/kb_files/cloud/
   let archivedFiles = 0;
   for (const att of merged.kbAttachments) {
     if (!att?.id || !att.cloudUrl) continue;
@@ -56,8 +56,39 @@ async function run() {
         const resp = await fetch(att.cloudUrl);
         if (resp.ok) {
           const ab = await resp.arrayBuffer();
-          const buf = Buffer.from(ab);
-          if (buf.length > 0 && buf.length <= 15 * 1024 * 1024) {
+          let buf = Buffer.from(ab);
+          // Detect multi-part chunked attachment manifest (pag_kb_chunked_file_v1) for >2MB files
+          if (buf.length > 0 && buf.length < 65536 && buf[0] === 0x7b) {
+            try {
+              const maybeManifest = JSON.parse(buf.toString('utf8'));
+              if (
+                maybeManifest &&
+                maybeManifest.type === 'pag_kb_chunked_file_v1' &&
+                Array.isArray(maybeManifest.chunks) &&
+                maybeManifest.chunks.length > 0
+              ) {
+                const partBuffers = [];
+                let allPartsOk = true;
+                for (const chunkUrl of maybeManifest.chunks) {
+                  const cResp = await fetch(String(chunkUrl || ''));
+                  if (!cResp.ok) {
+                    allPartsOk = false;
+                    break;
+                  }
+                  partBuffers.push(Buffer.from(await cResp.arrayBuffer()));
+                }
+                if (allPartsOk && partBuffers.length === maybeManifest.chunks.length) {
+                  buf = Buffer.concat(partBuffers);
+                } else {
+                  buf = Buffer.alloc(0);
+                }
+              }
+            } catch {
+              // Raw file starting with '{' (e.g. .json attachment) — keep buf as-is
+            }
+          }
+
+          if (buf.length > 0 && buf.length <= 25 * 1024 * 1024) {
             fs.mkdirSync(CLOUD_FILES_DIR, { recursive: true });
             const safeName = `${String(att.id).replace(/[^a-zA-Z0-9_-]/g, '')}_${String(
               att.fileName || 'file.bin'
@@ -66,10 +97,30 @@ async function run() {
             fs.writeFileSync(diskPath, buf);
             att.cloudUrl = `${PAGES_BASE_URL}/kb_files/cloud/${encodeURIComponent(safeName)}`;
             att.staticPath = `kb_files/cloud/${safeName}`;
+            att.sizeBytes = buf.length;
+            delete att.reconstructedFallback;
             archivedFiles += 1;
           }
         }
       } catch {}
+    }
+  }
+
+  // Ensure embedded article.attachments[] always mirror the permanent GitHub Pages cloudUrl & staticPath
+  const byAttId = new Map((merged.kbAttachments || []).map((a) => [a.id, a]));
+  for (const art of merged.customKbArticles || []) {
+    if (!Array.isArray(art?.attachments)) continue;
+    for (const emb of art.attachments) {
+      const canonical = emb?.id ? byAttId.get(emb.id) : null;
+      if (canonical?.cloudUrl) {
+        emb.cloudUrl = canonical.cloudUrl;
+        if (canonical.staticPath) emb.staticPath = canonical.staticPath;
+        if (canonical.reconstructedFallback) {
+          emb.reconstructedFallback = true;
+        } else {
+          delete emb.reconstructedFallback;
+        }
+      }
     }
   }
 

@@ -54,6 +54,35 @@ void main() {
     await tester.tap(skipFinder);
     await tester.pump(const Duration(milliseconds: 350));
 
+    // Scroll past the Guest Mode banner on 390x844 mobile so the Ask KB card & suggested question chips are built
+    await tester.drag(find.byType(ListView).first, const Offset(0, -250));
+    await tester.pump(const Duration(milliseconds: 250));
+
+    expect(find.text('What if store internet goes down?'), findsOneWidget);
+    final autoFiChip = find.text('When do I push to AutoFi & get trade keys?');
+    await tester.ensureVisible(autoFiChip);
+    await tester.pump(const Duration(milliseconds: 100));
+
+    // Ask a question -> suggested question chips hide so answer is immediately visible without scrolling
+    await tester.runAsync(() async {
+      final chipWidget = tester.widget<ActionChip>(
+        find.ancestor(of: autoFiChip, matching: find.byType(ActionChip)),
+      );
+      chipWidget.onPressed?.call();
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+    });
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.text('What if store internet goes down?'), findsNothing);
+    expect(find.text('How do I log into CDK CRM on mobile?'), findsNothing);
+
+    // Clear the question/answer -> suggested question chips return
+    final clearBtn = find.byTooltip('Clear question & answer');
+    await tester.ensureVisible(clearBtn);
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(clearBtn);
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.text('How do I log into CDK CRM on mobile?'), findsOneWidget);
+
     // Scroll down the lazy ListView on 390x844 mobile to build and verify KB Library cards & attachment pills
     await tester.dragUntilVisible(
       find.text('Knowledge Base & SOP Library'),

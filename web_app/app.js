@@ -8,7 +8,7 @@ import {
   resetStandaloneWorkspace,
   validatePasswordPolicy,
   startStandaloneCloudKbLiveStream
-} from './engine/standalone_api.mjs?v=1.0.30';
+} from './engine/standalone_api.mjs?v=1.0.31';
 
 const state = {
   token: localStorage.getItem('pag_onboarding_token') || '',
@@ -2238,13 +2238,16 @@ function renderAskView(stage) {
       </div>
 
       <form id="form-nl-ask" class="nl-ask-bar">
-        <input type="text" id="input-nl-question" placeholder="e.g., What is the latest policy regarding Lincoln loaners?" value="${escapeHtml(state.lastQaResult?.query || '')}" required />
+        <input type="search" id="input-nl-question" placeholder="e.g., What is the latest policy regarding Lincoln loaners?" value="${escapeHtml(state.lastQaResult?.query || '')}" required />
         <button type="submit" id="btn-nl-ask" class="btn btn-primary btn-lg">Ask Preston</button>
+        ${state.lastQaResult ? `<button type="button" id="btn-clear-nl-qa" class="btn btn-secondary btn-lg" title="Clear answer">Clear</button>` : ''}
       </form>
 
-      <div class="prompt-chips">
-        ${samplePrompts.map((p) => `<button type="button" class="prompt-chip sample-q-chip" data-q="${escapeHtml(p)}">${escapeHtml(p)}</button>`).join('')}
-      </div>
+      ${!state.lastQaResult ? `
+        <div class="prompt-chips">
+          ${samplePrompts.map((p) => `<button type="button" class="prompt-chip sample-q-chip" data-q="${escapeHtml(p)}">${escapeHtml(p)}</button>`).join('')}
+        </div>
+      ` : ''}
 
       ${qaHtml}
     </section>
@@ -2407,6 +2410,25 @@ function renderAskView(stage) {
       btn.textContent = 'Ask Preston';
     }
   };
+
+  const clearQaBtn = document.getElementById('btn-clear-nl-qa');
+  if (clearQaBtn) {
+    clearQaBtn.onclick = () => {
+      state.lastQaResult = null;
+      renderAskView(stage);
+    };
+  }
+
+  const nlQuestionInput = document.getElementById('input-nl-question');
+  if (nlQuestionInput) {
+    nlQuestionInput.addEventListener('input', () => {
+      if (!nlQuestionInput.value.trim() && state.lastQaResult) {
+        state.lastQaResult = null;
+        renderAskView(stage);
+        document.getElementById('input-nl-question')?.focus();
+      }
+    });
+  }
 
   stage.querySelectorAll('.sample-q-chip').forEach((chip) => {
     chip.onclick = () => {

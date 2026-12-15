@@ -611,11 +611,31 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                         Expanded(
                           child: TextField(
                             controller: _askCtrl,
+                            onChanged: (val) {
+                              if (val.trim().isEmpty && _qaResult != null) {
+                                setState(() => _qaResult = null);
+                              } else {
+                                setState(() {});
+                              }
+                            },
                             onSubmitted: (_) => _submitQuestion(),
-                            decoration: const InputDecoration(
+                            decoration: InputDecoration(
                               hintText:
                                   'e.g., How do I transfer an existing customer in VinSolutions?',
-                              border: OutlineInputBorder(),
+                              border: const OutlineInputBorder(),
+                              suffixIcon: (_askCtrl.text.isNotEmpty ||
+                                      _qaResult != null)
+                                  ? IconButton(
+                                      tooltip: 'Clear question & answer',
+                                      icon: const Icon(Icons.close),
+                                      onPressed: () {
+                                        setState(() {
+                                          _askCtrl.clear();
+                                          _qaResult = null;
+                                        });
+                                      },
+                                    )
+                                  : null,
                             ),
                           ),
                         ),
@@ -629,20 +649,22 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: prompts
-                          .map((p) => ActionChip(
-                                label: Text(p,
-                                    style: const TextStyle(fontSize: 12)),
-                                onPressed: () => _submitQuestion(p),
-                              ))
-                          .toList(),
-                    ),
+                    if (_qaResult == null) ...[
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: prompts
+                            .map((p) => ActionChip(
+                                  label: Text(p,
+                                      style: const TextStyle(fontSize: 12)),
+                                  onPressed: () => _submitQuestion(p),
+                                ))
+                            .toList(),
+                      ),
+                    ],
                     if (_qaResult != null) ...[
-                      const Divider(height: 28),
+                      const Divider(height: 24),
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
@@ -748,14 +770,16 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 const Icon(Icons.event_available_outlined,
-                                    size: 14, color: Color(0xFF166534)),
+                                    size: 16, color: Color(0xFF166534)),
                                 const SizedBox(width: 5),
-                                Text(
-                                  'Uploaded / Updated: ${OnboardingService.formatKbDate(_qaResult)}',
-                                  style: const TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w700,
-                                    color: Color(0xFF166534),
+                                Flexible(
+                                  child: Text(
+                                    'Uploaded / Updated: ${OnboardingService.formatKbDate(_qaResult)}',
+                                    style: const TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: Color(0xFF166534),
+                                    ),
                                   ),
                                 ),
                               ],
@@ -776,7 +800,7 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                                 _qaResult!['primaryArticle']['category']
                                     .toString(),
                                 style: const TextStyle(
-                                  fontSize: 12,
+                                  fontSize: 12.5,
                                   fontWeight: FontWeight.w700,
                                   color: Color(0xFF1363C6),
                                 ),
@@ -826,7 +850,7 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                         const Text(
                           'Matched Sources (Tap to compare upload dates & full guides):',
                           style: TextStyle(
-                              fontSize: 12,
+                              fontSize: 12.5,
                               fontWeight: FontWeight.w700,
                               color: Colors.black54),
                         ),
@@ -843,7 +867,8 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                             return ActionChip(
                               label: Text(
                                 '${cit['title']} • Updated $citDate',
-                                style: const TextStyle(fontSize: 12),
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 12.5),
                               ),
                               onPressed: () {
                                 final fullArt = _svc.articles.firstWhere(

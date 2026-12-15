@@ -63,7 +63,14 @@ void main() {
     await tester.ensureVisible(autoFiChip);
     await tester.pump(const Duration(milliseconds: 100));
 
-    // Ask a question -> suggested question chips hide so answer is immediately visible without scrolling
+    expect(
+      OnboardingService.enforceMaxThreeSentences(
+        'Open launch.cdkunify.com on desktop. Enter Unify in CDK_Training.pdf on mobile! Push to AutoFi at Step 3? Fourth sentence should be dropped.',
+      ),
+      'Open launch.cdkunify.com on desktop. Enter Unify in CDK_Training.pdf on mobile! Push to AutoFi at Step 3?',
+    );
+
+    // Ask a question -> suggested question chips hide, <=3-sentence answer shows directly under query box, and Matching Knowledge Base Entries show below it
     await tester.runAsync(() async {
       final chipWidget = tester.widget<ActionChip>(
         find.ancestor(of: autoFiChip, matching: find.byType(ActionChip)),
@@ -75,7 +82,18 @@ void main() {
     expect(find.text('What if store internet goes down?'), findsNothing);
     expect(find.text('How do I log into CDK CRM on mobile?'), findsNothing);
 
+    await tester.dragUntilVisible(
+      find.textContaining('Matching Knowledge Base Entries'),
+      find.byType(ListView).first,
+      const Offset(0, -250),
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(
+        find.textContaining('Matching Knowledge Base Entries'), findsOneWidget);
+
     // Clear the question/answer -> suggested question chips return
+    await tester.drag(find.byType(ListView).first, const Offset(0, 350));
+    await tester.pump(const Duration(milliseconds: 150));
     final clearBtn = find.byTooltip('Clear question & answer');
     await tester.ensureVisible(clearBtn);
     await tester.pump(const Duration(milliseconds: 100));

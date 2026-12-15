@@ -15,9 +15,10 @@ import {
   mergeKbArticles,
   SALES_TRAINING_MODULES,
   CAREER_PATHS,
+  DEFAULT_BUILT_IN_GEMINI_KEY,
   parseAndAnswerQuestion
-} from './knowledge_base.mjs?v=1.0.31';
-import { ROLEPLAY_SCENARIOS, processRoleplayTurn } from './ai_roleplay.mjs?v=1.0.31';
+} from './knowledge_base.mjs?v=1.0.32';
+import { ROLEPLAY_SCENARIOS, processRoleplayTurn } from './ai_roleplay.mjs?v=1.0.32';
 import {
   mergeKbCloudPayloads,
   publishKbCloudDelta,
@@ -26,7 +27,7 @@ import {
   fetchAttachmentDataUrlFromCloudUrl,
   dataUrlToBytes,
   isCloudKbSyncDisabled
-} from './cloud_kb_sync.mjs?v=1.0.31';
+} from './cloud_kb_sync.mjs?v=1.0.32';
 import {
   isCloudDirectorySyncDisabled,
   isCloudSyncableUser,
@@ -38,7 +39,7 @@ import {
   publishDirectoryCloudDelta,
   pullDirectoryCloudState,
   subscribeDirectoryCloudSse
-} from './cloud_directory_sync.mjs?v=1.0.31';
+} from './cloud_directory_sync.mjs?v=1.0.32';
 
 const STORAGE_KEY = 'pag_gh_webapp_db_v1';
 const IDB_NAME = 'pag_kb_files_idb_v1';
@@ -4763,7 +4764,7 @@ export async function standaloneApiRequest(rawPath, options = {}, token = '') {
         twilioFromNumber: store.settings.twilio_from_number || '',
         emailFrom: store.settings.email_from || 'onboarding@prestonmotor.com',
         emailGatewayConfigured: Boolean(store.settings.resend_api_key || store.settings.email_webhook_url),
-        geminiConfigured: Boolean(store.settings.gemini_api_key),
+        geminiConfigured: Boolean(store.settings.gemini_api_key || DEFAULT_BUILT_IN_GEMINI_KEY),
         publicWebAppUrl: store.settings.public_web_app_url || DEFAULT_PUBLIC_WEB_APP_URL
       }
     };

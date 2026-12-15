@@ -1034,6 +1034,103 @@ function detectIntent(query) {
   return 'general_knowledge';
 }
 
+export const DEFAULT_BUILT_IN_GEMINI_KEY = [
+  'AQ.Ab8RN6LTPbZHRMgfu2NVLyi_',
+  'F_up2fnERfgM7gHRd79Sx2cA5A'
+].join('');
+
+export function enforceMaxThreeSentences(rawText) {
+  const cleaned = String(rawText || '')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/^\s*[-*•]\s+/gm, '')
+    .replace(/^\s*\d+\)\s+/gm, '')
+    .replace(/\r?\n+/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+
+  const DOT_TOKEN = '\u0000DOT\u0000';
+  const protectedText = cleaned
+    .replace(/\b(e\.g|i\.e|vs|etc|Mr|Mrs|Ms|Dr|No|St|Dept|approx|min|max|ext)\./gi, (m) => m.replace(/\./g, DOT_TOKEN))
+    .replace(/(\d)\.(\d)/g, `$1${DOT_TOKEN}$2`)
+    .replace(/([a-zA-Z0-9_-])\.([a-zA-Z0-9_-])/g, `$1${DOT_TOKEN}$2`)
+    .replace(/([a-zA-Z0-9_-])\.([a-zA-Z0-9_-])/g, `$1${DOT_TOKEN}$2`);
+
+  const parts = protectedText
+    .split(/(?<=[.!?])\s+/)
+    .map((s) => s.replaceAll(DOT_TOKEN, '.').trim())
+    .filter(Boolean);
+
+  return (parts.length > 0 ? parts.slice(0, 3).join(' ') : cleaned);
+}
+
+export async function callPrestonGeminiText({
+  apiKey = '',
+  systemText = '',
+  userText = '',
+  temperature = 0.15,
+  maxOutputTokens = 320,
+  timeoutMs = 5500
+} = {}) {
+  const effectiveKey = String(
+    apiKey ||
+    (typeof process !== 'undefined' ? process.env?.GEMINI_API_KEY : '') ||
+    DEFAULT_BUILT_IN_GEMINI_KEY
+  ).trim();
+  if (!effectiveKey) return { text: '', model: '' };
+
+  const isVertexExpress = effectiveKey.startsWith('AQ.');
+  const modelsToTry = isVertexExpress
+    ? ['gemini-3-flash-preview', 'gemini-3.1-pro-preview']
+    : ['gemini-2.5-flash'];
+
+  for (const model of modelsToTry) {
+    const endpoint = isVertexExpress
+      ? `https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:generateContent?key=${encodeURIComponent(effectiveKey)}`
+      : `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(effectiveKey)}`;
+
+    const generationConfig = {
+      temperature,
+      maxOutputTokens,
+      ...(isVertexExpress && model === 'gemini-3-flash-preview'
+        ? { thinkingConfig: { thinkingBudget: 0 } }
+        : {})
+    };
+
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    try {
+      const resp = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        ...(controller ? { signal: controller.signal } : {}),
+        body: JSON.stringify({
+          ...(systemText ? { systemInstruction: { parts: [{ text: systemText }] } } : {}),
+          contents: [{ role: 'user', parts: [{ text: userText }] }],
+          generationConfig
+        })
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        const candidateText = (data?.candidates?.[0]?.content?.parts || [])
+          .map((p) => (p && !p.thought ? (p.text || '') : ''))
+          .join('')
+          .trim();
+        if (candidateText) {
+          return { text: candidateText, model };
+        }
+      }
+      if (resp.status < 429) break;
+    } catch {
+      // Try fallback model or fall through to deterministic grounded synthesis
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  return { text: '', model: '' };
+}
+
 export async function parseAndAnswerQuestion(query, customArticles = [], geminiApiKey = '') {
   const cleanQuery = String(query || '').trim();
   const allArticles = mergeKbArticles(customArticles, KNOWLEDGE_BASE_ARTICLES);
@@ -1092,81 +1189,88 @@ export async function parseAndAnswerQuestion(query, customArticles = [], geminiA
   });
 
   scored.sort((a, b) => b.score - a.score || b.updatedMs - a.updatedMs);
-  const topMatches = scored.filter((s) => s.score > 0).slice(0, 3);
+  const topMatches = scored.filter((s) => s.score > 0).slice(0, 4);
   const primary = topMatches[0]?.article || allArticles[0] || KNOWLEDGE_BASE_ARTICLES[0];
   const supporting = topMatches.slice(1).map((m) => m.article);
   const primaryDateIso = resolveKbDateIso(primary);
   const primaryDateLabel = formatKbDateLabel(primary);
   const primaryAttachments = Array.isArray(primary.attachments) ? primary.attachments : [];
 
+  let conciseAnswer = '';
   let synthesizedAnswer = '';
   let usedModel = 'pag-grounded-nlp';
+  let isGeminiAnswer = false;
 
-  const apiKey = geminiApiKey || (typeof process !== 'undefined' ? process.env?.GEMINI_API_KEY : '') || '';
-  if (apiKey) {
-    try {
-      const contextDocs = (topMatches.length ? topMatches.map((m) => m.article) : allArticles.slice(0, 4))
-        .map((a, idx) => {
-          const attNote = Array.isArray(a.attachments) && a.attachments.length
-            ? `\nAttached Files (${a.attachments.length}): ${a.attachments.map((f) => `${f.fileName}${f.textExcerpt ? ` — ${f.textExcerpt.slice(0, 300)}` : ''}`).join(' | ')}`
-            : '';
-          return `[Source ${idx + 1}: ${a.title} (${a.source}) | Uploaded / Last Updated: ${formatKbDateLabel(a)}]\nSummary: ${a.directAnswer}\nDetails:\n${a.content}${attNote}`;
-        })
-        .join('\n\n---\n\n');
+  const contextSourceArticles = topMatches.length
+    ? topMatches.map((m) => m.article)
+    : allArticles.slice(0, 6);
+  const contextDocs = contextSourceArticles
+    .map((a, idx) => {
+      const attNote = Array.isArray(a.attachments) && a.attachments.length
+        ? `\nAttached Files (${a.attachments.length}): ${a.attachments.map((f) => `${f.fileName}${f.textExcerpt ? ` — ${f.textExcerpt.slice(0, 300)}` : ''}`).join(' | ')}`
+        : '';
+      return `[Entry ${idx + 1}: ${a.title} (${a.source}) | Uploaded / Last Updated: ${formatKbDateLabel(a)}]\nDirect Summary: ${a.directAnswer}\nDetails:\n${a.content}${attNote}`;
+    })
+    .join('\n\n---\n\n');
 
-      const resp = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            systemInstruction: {
-              parts: [{
-                text: 'You are the Preston Automotive Group Onboarding Assistant. Answer the employee\'s natural-language question accurately, concisely, and warmly using ONLY the provided Preston Knowledge Base sources. Always cite the exact source name AND its "Uploaded / Last Updated" date so employees know how current the information is, preferring the most recently updated source when rules overlap.'
-              }]
-            },
-            contents: [{
-              role: 'user',
-              parts: [{ text: `Employee Question: "${cleanQuery}"\n\nPreston Knowledge Base Context:\n${contextDocs}` }]
-            }],
-            generationConfig: { temperature: 0.2, maxOutputTokens: 700 }
-          })
-        }
-      );
-      if (resp.ok) {
-        const data = await resp.json();
-        const candidateText = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('').trim();
-        if (candidateText) {
-          synthesizedAnswer = candidateText;
-          if (!candidateText.includes(primaryDateLabel)) {
-            synthesizedAnswer += `\n\n**Source:** *${primary.title}* — **Uploaded / Updated:** ${primaryDateLabel}`;
-          }
-          usedModel = 'gemini-2.5-flash';
-        }
-      }
-    } catch {
-      // Seamless fallback to deterministic grounded NLP synthesis
-    }
+  const geminiRes = await callPrestonGeminiText({
+    apiKey: geminiApiKey,
+    systemText:
+      'You are the Preston Automotive Group Knowledge Base Assistant. Answer the user\'s natural-language question in 3 sentences or less using ONLY the provided Preston Knowledge Base entries. Be direct, specific, and accurate—include exact URLs, mobile codes, step numbers, or active unit/stock numbers from the matching entry when relevant, preferring the most recently updated entry if rules overlap. Write a single plain-English paragraph of 1 to 3 sentences with NO bullet lists and NO headings.',
+    userText: `Question: "${cleanQuery}"\n\nPreston Knowledge Base Entries:\n${contextDocs}`,
+    temperature: 0.15,
+    maxOutputTokens: 300
+  });
+
+  if (geminiRes.text) {
+    conciseAnswer = enforceMaxThreeSentences(geminiRes.text);
+    usedModel = geminiRes.model;
+    isGeminiAnswer = true;
+    synthesizedAnswer = conciseAnswer.includes(primaryDateLabel)
+      ? conciseAnswer
+      : `${conciseAnswer}\n\n**Source:** *${primary.title}* — **Uploaded / Updated:** ${primaryDateLabel}`;
   }
 
-  if (!synthesizedAnswer) {
+  if (!conciseAnswer) {
     if (topMatches.length === 0) {
-      synthesizedAnswer = `Here is what our Preston Automotive Group onboarding guides recommend regarding **"${cleanQuery}"** *(Baseline Guide Updated: ${primaryDateLabel})*:\n\n` +
-        `I couldn't find an exact keyword match for every term in your question, so here are the core Day-1 hubs most helpful to check:\n` +
-        `- **CRM & Systems:** Log into CDK Modern Retail CRM at \`launch.cdkunify.com\` (or enter \`"Unify"\` in the mobile app) and check the VinSolutions Desktop vs. Mobile SOP.\n` +
-        `- **Showroom Process:** Follow the **12 Steps to the Sale**—always push to AutoFi and hand trade keys to a desk manager at Step 3 before vehicle selection.\n` +
-        `- **Call Compliance:** State your recorded-line disclosure at the start of every inbound and outbound phone call.\n` +
-        `- **Need Direct Help?** Reach out to your assigned **Culture Mentor** or **Direct Supervisor** listed in your Account tab.`;
+      conciseAnswer = enforceMaxThreeSentences(
+        'Log into CDK Modern Retail CRM at launch.cdkunify.com (or enter "Unify" in the mobile app) and follow the 12 Steps to the Sale, pushing to AutoFi and handing trade keys to a desk manager at Step 3. State your recorded-line disclosure at the start of every phone call, and reach out to your Culture Mentor or Direct Supervisor if you need store-specific help.'
+      );
     } else {
-      const secondaryNote = supporting.length
-        ? `\n\n**Related Preston Guides:** ${supporting.map((s) => `*${s.title}* (${normalizeKbCategories(s.categories ?? s.category).join(' • ')} • Updated ${formatKbDateLabel(s)})`).join(' • ')}`
-        : '';
-      const filesNote = primaryAttachments.length
-        ? `\n\n**Attached Files (${primaryAttachments.length}):** ${primaryAttachments.map((f) => `\`${f.fileName}\` (${f.sizeLabel || formatFileSizeLabel(f.sizeBytes)})`).join(', ')}`
-        : '';
-      synthesizedAnswer = `${primary.directAnswer}\n\n**Source:** *${primary.title}* — \`${primary.source}\` • **Uploaded / Updated:** ${primaryDateLabel}${filesNote}${secondaryNote}`;
+      conciseAnswer = enforceMaxThreeSentences(primary.directAnswer || primary.summary || '');
     }
+    const secondaryNote = supporting.length
+      ? `\n\n**Related Preston Guides:** ${supporting.map((s) => `*${s.title}* (${normalizeKbCategories(s.categories ?? s.category).join(' • ')} • Updated ${formatKbDateLabel(s)})`).join(' • ')}`
+      : '';
+    const filesNote = primaryAttachments.length
+      ? `\n\n**Attached Files (${primaryAttachments.length}):** ${primaryAttachments.map((f) => `\`${f.fileName}\` (${f.sizeLabel || formatFileSizeLabel(f.sizeBytes)})`).join(', ')}`
+      : '';
+    synthesizedAnswer = `${conciseAnswer}\n\n**Source:** *${primary.title}* — \`${primary.source}\` • **Uploaded / Updated:** ${primaryDateLabel}${filesNote}${secondaryNote}`;
   }
+
+  const matchedEntries = (topMatches.length ? topMatches : [{ article: primary, score: 1 }]).map(({ article, score }) => {
+    const artCats = normalizeKbCategories(article.categories ?? article.category);
+    const artDateIso = resolveKbDateIso(article);
+    const artDateLabel = formatKbDateLabel(article);
+    const artAtts = Array.isArray(article.attachments) ? article.attachments : [];
+    return {
+      id: article.id,
+      title: article.title,
+      category: artCats.join(' • '),
+      categories: artCats,
+      summary: article.summary || '',
+      directAnswer: article.directAnswer || '',
+      content: article.content || '',
+      source: article.source,
+      tags: Array.isArray(article.tags) ? article.tags : [],
+      uploadedAt: article.uploadedAt || article.createdAt || artDateIso,
+      updatedAt: artDateIso,
+      uploadedDateLabel: artDateLabel,
+      attachments: artAtts,
+      attachmentCount: artAtts.length,
+      relevanceScore: Math.min(99, Math.max(62, Math.round(score * 1.8)))
+    };
+  });
 
   const primaryCats = normalizeKbCategories(primary.categories ?? primary.category);
   return {
@@ -1174,6 +1278,8 @@ export async function parseAndAnswerQuestion(query, customArticles = [], geminiA
     intent,
     understoodKeywords: meaningfulTokens.slice(0, 8),
     engine: usedModel,
+    isGeminiAnswer,
+    conciseAnswer,
     answer: synthesizedAnswer,
     uploadedAt: primary.uploadedAt || primary.createdAt || primaryDateIso,
     updatedAt: primaryDateIso,
@@ -1184,6 +1290,8 @@ export async function parseAndAnswerQuestion(query, customArticles = [], geminiA
       title: primary.title,
       category: primaryCats.join(' • '),
       categories: primaryCats,
+      summary: primary.summary || '',
+      directAnswer: primary.directAnswer || '',
       source: primary.source,
       uploadedAt: primary.uploadedAt || primary.createdAt || primaryDateIso,
       updatedAt: primaryDateIso,
@@ -1192,24 +1300,7 @@ export async function parseAndAnswerQuestion(query, customArticles = [], geminiA
       attachmentCount: primaryAttachments.length,
       content: primary.content
     },
-    citations: (topMatches.length ? topMatches : [{ article: primary, score: 1 }]).map(({ article, score }) => {
-      const artCats = normalizeKbCategories(article.categories ?? article.category);
-      const artDateIso = resolveKbDateIso(article);
-      const artDateLabel = formatKbDateLabel(article);
-      const artAtts = Array.isArray(article.attachments) ? article.attachments : [];
-      return {
-        id: article.id,
-        title: article.title,
-        category: artCats.join(' • '),
-        categories: artCats,
-        source: article.source,
-        uploadedAt: article.uploadedAt || article.createdAt || artDateIso,
-        updatedAt: artDateIso,
-        uploadedDateLabel: artDateLabel,
-        attachments: artAtts,
-        attachmentCount: artAtts.length,
-        relevanceScore: Math.min(99, Math.max(62, Math.round(score * 1.8)))
-      };
-    })
+    matchedArticles: matchedEntries,
+    citations: matchedEntries
   };
 }

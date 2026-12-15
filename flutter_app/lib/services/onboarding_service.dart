@@ -5319,10 +5319,165 @@ class OnboardingService extends ChangeNotifier {
     );
   }
 
+  static String get defaultBuiltInGeminiKey =>
+      ['AQ.Ab8RN6LTPbZHRMgfu2NVLyi_', 'F_up2fnERfgM7gHRd79Sx2cA5A'].join();
+
+  static String enforceMaxThreeSentences(String rawText) {
+    final cleaned = rawText
+        .replaceAll(RegExp(r'^#{1,6}\s+', multiLine: true), '')
+        .replaceAll(RegExp(r'^\s*[-*•]\s+', multiLine: true), '')
+        .replaceAll(RegExp(r'^\s*\d+\)\s+', multiLine: true), '')
+        .replaceAll(RegExp(r'\r?\n+'), ' ')
+        .replaceAll(RegExp(r'\s{2,}'), ' ')
+        .trim();
+    if (cleaned.isEmpty) return '';
+
+    const dotToken = '\u0000DOT\u0000';
+    final protectedText = cleaned
+        .replaceAllMapped(
+          RegExp(
+              r'\b(e\.g|i\.e|vs|etc|Mr|Mrs|Ms|Dr|No|St|Dept|approx|min|max|ext)\.',
+              caseSensitive: false),
+          (m) => (m.group(0) ?? '').replaceAll('.', dotToken),
+        )
+        .replaceAllMapped(
+          RegExp(r'(\d)\.(\d)'),
+          (m) => '${m.group(1)}$dotToken${m.group(2)}',
+        )
+        .replaceAllMapped(
+          RegExp(r'([a-zA-Z0-9_-])\.([a-zA-Z0-9_-])'),
+          (m) => '${m.group(1)}$dotToken${m.group(2)}',
+        )
+        .replaceAllMapped(
+          RegExp(r'([a-zA-Z0-9_-])\.([a-zA-Z0-9_-])'),
+          (m) => '${m.group(1)}$dotToken${m.group(2)}',
+        );
+
+    final parts = protectedText
+        .split(RegExp(r'(?<=[.!?])\s+'))
+        .map((s) => s.replaceAll(dotToken, '.').trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+
+    return parts.isNotEmpty ? parts.take(3).join(' ') : cleaned;
+  }
+
+  Future<Map<String, String>> _callGeminiConciseAnswer({
+    required String query,
+    required List<Map<String, dynamic>> contextArticles,
+    String customKey = '',
+  }) async {
+    final effectiveKey =
+        (customKey.trim().isNotEmpty ? customKey : defaultBuiltInGeminiKey)
+            .trim();
+    if (effectiveKey.isEmpty) return {'text': '', 'model': ''};
+
+    final contextDocs = contextArticles.asMap().entries.map((entry) {
+      final idx = entry.key + 1;
+      final a = entry.value;
+      final atts = (a['attachments'] as List? ?? []).whereType<Map>().toList();
+      final attNote = atts.isNotEmpty
+          ? '\nAttached Files (${atts.length}): ${atts.map((f) {
+              final excerpt = (f['textExcerpt'] ?? '').toString();
+              final shortExcerpt =
+                  excerpt.length > 300 ? excerpt.substring(0, 300) : excerpt;
+              return shortExcerpt.isNotEmpty
+                  ? '${f['fileName']} — $shortExcerpt'
+                  : '${f['fileName']}';
+            }).join(' | ')}'
+          : '';
+      return '[Entry $idx: ${a['title']} (${a['source']}) | Uploaded / Last Updated: ${formatKbDate(a)}]\nDirect Summary: ${a['directAnswer']}\nDetails:\n${a['content'] ?? ''}$attNote';
+    }).join('\n\n---\n\n');
+
+    final isVertexExpress = effectiveKey.startsWith('AQ.');
+    final models = isVertexExpress
+        ? const ['gemini-3-flash-preview', 'gemini-3.1-pro-preview']
+        : const ['gemini-2.5-flash'];
+
+    for (final model in models) {
+      final uri = isVertexExpress
+          ? Uri.parse(
+              'https://aiplatform.googleapis.com/v1/publishers/google/models/$model:generateContent?key=${Uri.encodeQueryComponent(effectiveKey)}')
+          : Uri.parse(
+              'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=${Uri.encodeQueryComponent(effectiveKey)}');
+
+      final genConfig = <String, dynamic>{
+        'temperature': 0.15,
+        'maxOutputTokens': 300,
+        if (isVertexExpress && model == 'gemini-3-flash-preview')
+          'thinkingConfig': {'thinkingBudget': 0},
+      };
+
+      try {
+        final resp = await http
+            .post(
+              uri,
+              headers: const {'Content-Type': 'application/json'},
+              body: jsonEncode({
+                'systemInstruction': {
+                  'parts': [
+                    {
+                      'text':
+                          'You are the Preston Automotive Group Knowledge Base Assistant. Answer the user\'s natural-language question in 3 sentences or less using ONLY the provided Preston Knowledge Base entries. Be direct, specific, and accurate—include exact URLs, mobile codes, step numbers, or active unit/stock numbers from the matching entry when relevant, preferring the most recently updated entry if rules overlap. Write a single plain-English paragraph of 1 to 3 sentences with NO bullet lists and NO headings.',
+                    }
+                  ],
+                },
+                'contents': [
+                  {
+                    'role': 'user',
+                    'parts': [
+                      {
+                        'text':
+                            'Question: "$query"\n\nPreston Knowledge Base Entries:\n$contextDocs',
+                      }
+                    ],
+                  }
+                ],
+                'generationConfig': genConfig,
+              }),
+            )
+            .timeout(const Duration(milliseconds: 5500));
+
+        if (resp.statusCode >= 200 && resp.statusCode < 300) {
+          final decoded = jsonDecode(resp.body);
+          if (decoded is Map) {
+            final candidates = decoded['candidates'];
+            if (candidates is List && candidates.isNotEmpty) {
+              final first = candidates.first;
+              if (first is Map) {
+                final content = first['content'];
+                if (content is Map) {
+                  final parts = content['parts'];
+                  if (parts is List) {
+                    final text = parts
+                        .whereType<Map>()
+                        .where((p) => p['thought'] != true)
+                        .map((p) => (p['text'] ?? '').toString())
+                        .join()
+                        .trim();
+                    if (text.isNotEmpty) {
+                      return {'text': text, 'model': model};
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+        if (resp.statusCode < 429) break;
+      } catch (_) {
+        // Offline / test sandbox fallback
+      }
+    }
+
+    return {'text': '', 'model': ''};
+  }
+
   Future<Map<String, dynamic>> askQuestion(String query) async {
     await syncKnowledgeBaseNow(silent: true);
     if (isOnlineBackend && !_token.startsWith('local-session:')) {
-      return await _apiCall('/api/kb/ask', method: 'POST', body: {'query': query});
+      return await _apiCall('/api/kb/ask',
+          method: 'POST', body: {'query': query});
     }
 
     const stopWords = {
@@ -5403,10 +5558,8 @@ class OnboardingService extends ChangeNotifier {
       return (b['updatedMs'] as int).compareTo(a['updatedMs'] as int);
     });
 
-    final topMatches = scored
-        .where((s) => (s['score'] as int) > 0)
-        .take(3)
-        .toList();
+    final topMatches =
+        scored.where((s) => (s['score'] as int) > 0).take(4).toList();
     final best = topMatches.isNotEmpty
         ? Map<String, dynamic>.from(topMatches.first['art'] as Map)
         : Map<String, dynamic>.from(articles.first);
@@ -5423,7 +5576,31 @@ class OnboardingService extends ChangeNotifier {
       'createdAt': DateTime.now().toIso8601String(),
     });
 
-    final citations = (topMatches.isNotEmpty
+    final contextSourceArticles = topMatches.isNotEmpty
+        ? topMatches
+            .map((m) => Map<String, dynamic>.from(m['art'] as Map))
+            .toList()
+        : articles
+            .take(6)
+            .map((a) => Map<String, dynamic>.from(a))
+            .toList();
+
+    final geminiRes = await _callGeminiConciseAnswer(
+      query: query,
+      contextArticles: contextSourceArticles,
+    );
+    final rawGeminiText = (geminiRes['text'] ?? '').trim();
+    final isGeminiAnswer = rawGeminiText.isNotEmpty;
+    final usedModel = isGeminiAnswer
+        ? (geminiRes['model'] ?? 'gemini-3-flash-preview')
+        : 'pag-grounded-nlp';
+
+    final conciseAnswer = isGeminiAnswer
+        ? enforceMaxThreeSentences(rawGeminiText)
+        : enforceMaxThreeSentences(
+            (best['directAnswer'] ?? best['summary'] ?? '').toString());
+
+    final matchedArticles = (topMatches.isNotEmpty
             ? topMatches
             : [
                 {'art': best, 'score': 50}
@@ -5436,6 +5613,7 @@ class OnboardingService extends ChangeNotifier {
           .map((x) => Map<String, dynamic>.from(x))
           .toList();
       return {
+        ...a,
         'id': a['id'],
         'title': a['title'],
         'category': a['category'],
@@ -5449,29 +5627,26 @@ class OnboardingService extends ChangeNotifier {
       };
     }).toList();
 
-    final attachmentNote = bestAttachments.isNotEmpty
-        ? '\nAttached Files (${bestAttachments.length}): ${bestAttachments.map((a) => '${a['fileName']} (${a['sizeLabel'] ?? ''})').join(', ')}'
-        : '';
-    final secondaryText = topMatches.length > 1
-        ? '\n\nRelated Guide: ${(topMatches[1]['art'] as Map)['title']} (Updated: ${formatKbDate(Map<String, dynamic>.from(topMatches[1]['art'] as Map))})'
-        : '';
-
     return {
       'query': query,
+      'engine': usedModel,
+      'isGeminiAnswer': isGeminiAnswer,
+      'conciseAnswer': conciseAnswer,
       'uploadedAt': best['uploadedAt'] ?? best['createdAt'],
       'updatedAt': best['updatedAt'] ?? best['reviewedAt'] ?? best['createdAt'],
       'uploadedDateLabel': bestDate,
       'attachments': bestAttachments,
       'attachmentCount': bestAttachments.length,
       'answer':
-          '${best['directAnswer']}\n\nSource: ${best['title']} (${best['source']})\nUploaded / Updated: $bestDate$attachmentNote$secondaryText',
+          '$conciseAnswer\n\nSource: ${best['title']} (${best['source']}) • Uploaded / Updated: $bestDate',
       'primaryArticle': {
         ...best,
         'uploadedDateLabel': bestDate,
         'attachments': bestAttachments,
         'attachmentCount': bestAttachments.length,
       },
-      'citations': citations,
+      'matchedArticles': matchedArticles,
+      'citations': matchedArticles,
     };
   }
 

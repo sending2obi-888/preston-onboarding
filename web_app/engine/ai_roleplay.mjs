@@ -1,4 +1,5 @@
 // Preston Automotive Group — AI Role-Play Prospect Simulator & Manager Coaching Feedback Engine
+import { callPrestonGeminiText } from './knowledge_base.mjs';
 
 export const ROLEPLAY_SCENARIOS = [
   {
@@ -205,36 +206,19 @@ export async function processRoleplayTurn({ scenarioId, messages, userMessage, c
   const shouldComplete = completeNow || userTurns >= 3;
 
   let prospectReply = '';
-  const apiKey = geminiApiKey || (typeof process !== 'undefined' ? process.env?.GEMINI_API_KEY : '') || '';
 
-  if (apiKey && userMessage) {
-    try {
-      const historyText = updatedMessages
-        .map((m) => `${m.role === 'user' ? 'Sales Consultant' : `Prospect (${scenario.prospectName})`}: ${m.text}`)
-        .join('\n');
-      const resp = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            systemInstruction: {
-              parts: [{
-                text: `You are role-playing as realistic car buyer "${scenario.prospectName}" shopping for a ${scenario.prospectVehicle} at Preston Automotive Group. Situation: ${scenario.situation}. Respond in 2-3 natural spoken sentences ONLY as the customer. ${shouldComplete ? 'This is the final turn—respond naturally to wrap up the conversation based on how well the consultant handled your concern.' : 'Keep the objection realistic but fair if the consultant uses empathy, disclosures, and discovery.'}`
-              }]
-            },
-            contents: [{ role: 'user', parts: [{ text: historyText }] }],
-            generationConfig: { temperature: 0.5, maxOutputTokens: 220 }
-          })
-        }
-      );
-      if (resp.ok) {
-        const data = await resp.json();
-        prospectReply = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('').trim() || '';
-      }
-    } catch {
-      // Fallback to built-in prospect persona
-    }
+  if (userMessage) {
+    const historyText = updatedMessages
+      .map((m) => `${m.role === 'user' ? 'Sales Consultant' : `Prospect (${scenario.prospectName})`}: ${m.text}`)
+      .join('\n');
+    const geminiTurn = await callPrestonGeminiText({
+      apiKey: geminiApiKey,
+      systemText: `You are role-playing as realistic car buyer "${scenario.prospectName}" shopping for a ${scenario.prospectVehicle} at Preston Automotive Group. Situation: ${scenario.situation}. Respond in 2-3 natural spoken sentences ONLY as the customer. ${shouldComplete ? 'This is the final turn—respond naturally to wrap up the conversation based on how well the consultant handled your concern.' : 'Keep the objection realistic but fair if the consultant uses empathy, disclosures, and discovery.'}`,
+      userText: historyText,
+      temperature: 0.45,
+      maxOutputTokens: 220
+    });
+    prospectReply = geminiTurn.text || '';
   }
 
   if (!prospectReply && userMessage) {

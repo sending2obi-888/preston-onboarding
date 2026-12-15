@@ -664,230 +664,208 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                       ),
                     ],
                     if (_qaResult != null) ...[
-                      const Divider(height: 24),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Expanded(
-                            child: Text(
-                              _qaResult!['query'].toString(),
-                              style: const TextStyle(
-                                  fontWeight: FontWeight.w700, fontSize: 15),
-                            ),
-                          ),
-                          IconButton(
-                            tooltip: 'Favorite Answer',
-                            icon: Icon(
-                              _svc.isFavorited(
-                                      'qa', _qaResult!['query'].toString())
-                                  ? Icons.star
-                                  : Icons.star_border,
-                              color: Colors.amber.shade800,
-                            ),
-                            onPressed: () async {
-                              await _svc.toggleFavorite(
-                                itemType: 'qa',
-                                itemId: _qaResult!['query'].toString(),
-                                title: 'Q: ${_qaResult!['query']}',
-                                category: 'Q&A Answer',
-                                summary: _qaResult!['answer'].toString(),
-                              );
-                              setState(() {});
-                            },
-                          ),
-                        ],
-                      ),
-                      if (_qaResult!['primaryArticle'] is Map)
-                        Wrap(
-                          spacing: 6,
-                          runSpacing: 4,
-                          children: [
-                            TextButton.icon(
-                              onPressed: () {
-                                final pa = Map<String, dynamic>.from(
-                                    _qaResult!['primaryArticle'] as Map);
-                                final fullArt = _svc.articles.firstWhere(
-                                  (a) =>
-                                      a['id'].toString() ==
-                                      pa['id'].toString(),
-                                  orElse: () => pa,
-                                );
-                                _showAddFilesToRecordDialog(context, fullArt);
-                              },
-                              icon: const Icon(Icons.attach_file, size: 17),
-                              label: const Text('Add Files'),
-                            ),
-                            TextButton.icon(
-                              onPressed: () {
-                                final pa = Map<String, dynamic>.from(
-                                    _qaResult!['primaryArticle'] as Map);
-                                final fullArt = _svc.articles.firstWhere(
-                                  (a) =>
-                                      a['id'].toString() ==
-                                      pa['id'].toString(),
-                                  orElse: () => pa,
-                                );
-                                _showSuggestEditDialog(context, fullArt);
-                              },
-                              icon: const Icon(Icons.edit_note_outlined,
-                                  size: 18),
-                              label: const Text('Suggest Edit'),
-                            ),
-                            if (_svc.currentUser?['roleType'] == 'admin')
-                              TextButton.icon(
-                                style: TextButton.styleFrom(
-                                  foregroundColor: Colors.red.shade700,
-                                ),
-                                onPressed: () {
-                                  final pa = Map<String, dynamic>.from(
-                                      _qaResult!['primaryArticle'] as Map);
-                                  final fullArt = _svc.articles.firstWhere(
-                                    (a) =>
-                                        a['id'].toString() ==
-                                        pa['id'].toString(),
-                                    orElse: () => pa,
-                                  );
-                                  _confirmDeleteKbArticle(context, fullArt);
-                                },
-                                icon: const Icon(Icons.delete_outline, size: 18),
-                                label: const Text('Delete'),
-                              ),
-                          ],
-                        ),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 6,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 10, vertical: 4),
+                      const SizedBox(height: 14),
+                      Builder(
+                        builder: (ctx) {
+                          final isGemini = _qaResult!['isGeminiAnswer'] == true ||
+                              (_qaResult!['engine'] ?? '')
+                                  .toString()
+                                  .startsWith('gemini');
+                          final conciseText =
+                              (_qaResult!['conciseAnswer'] ?? _qaResult!['answer'] ?? '')
+                                  .toString()
+                                  .trim();
+                          return Container(
+                            padding: const EdgeInsets.all(14),
                             decoration: BoxDecoration(
-                              color: const Color(0xFFDCFCE7),
-                              borderRadius: BorderRadius.circular(999),
+                              color: const Color(0xFFF0F7FF),
+                              borderRadius: BorderRadius.circular(12),
+                              border:
+                                  Border.all(color: const Color(0xFF93C5FD)),
                             ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                const Icon(Icons.event_available_outlined,
-                                    size: 16, color: Color(0xFF166534)),
-                                const SizedBox(width: 5),
-                                Flexible(
-                                  child: Text(
-                                    'Uploaded / Updated: ${OnboardingService.formatKbDate(_qaResult)}',
-                                    style: const TextStyle(
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w700,
-                                      color: Color(0xFF166534),
+                                Row(
+                                  crossAxisAlignment: CrossAxisAlignment.center,
+                                  children: [
+                                    Expanded(
+                                      child: Wrap(
+                                        spacing: 8,
+                                        runSpacing: 6,
+                                        crossAxisAlignment:
+                                            WrapCrossAlignment.center,
+                                        children: [
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                                horizontal: 10, vertical: 4),
+                                            decoration: BoxDecoration(
+                                              color: const Color(0xFFDBEAFE),
+                                              borderRadius:
+                                                  BorderRadius.circular(999),
+                                            ),
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                const Icon(
+                                                    Icons.auto_awesome,
+                                                    size: 15,
+                                                    color: Color(0xFF1363C6)),
+                                                const SizedBox(width: 5),
+                                                Flexible(
+                                                  child: Text(
+                                                    isGemini
+                                                        ? 'Gemini Answer'
+                                                        : 'Grounded Answer',
+                                                    style: const TextStyle(
+                                                      fontSize: 12.5,
+                                                      fontWeight:
+                                                          FontWeight.w800,
+                                                      color: Color(0xFF1363C6),
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                                horizontal: 10, vertical: 4),
+                                            decoration: BoxDecoration(
+                                              color: const Color(0xFFDCFCE7),
+                                              borderRadius:
+                                                  BorderRadius.circular(999),
+                                            ),
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                const Icon(
+                                                    Icons
+                                                        .event_available_outlined,
+                                                    size: 15,
+                                                    color: Color(0xFF166534)),
+                                                const SizedBox(width: 5),
+                                                Flexible(
+                                                  child: Text(
+                                                    'Updated: ${OnboardingService.formatKbDate(_qaResult)}',
+                                                    style: const TextStyle(
+                                                      fontSize: 12.5,
+                                                      fontWeight:
+                                                          FontWeight.w700,
+                                                      color: Color(0xFF166534),
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ],
+                                      ),
                                     ),
+                                    IconButton(
+                                      tooltip: 'Favorite Answer',
+                                      icon: Icon(
+                                        _svc.isFavorited('qa',
+                                                _qaResult!['query'].toString())
+                                            ? Icons.star
+                                            : Icons.star_border,
+                                        color: Colors.amber.shade800,
+                                      ),
+                                      onPressed: () async {
+                                        await _svc.toggleFavorite(
+                                          itemType: 'qa',
+                                          itemId:
+                                              _qaResult!['query'].toString(),
+                                          title: 'Q: ${_qaResult!['query']}',
+                                          category: 'Q&A Answer',
+                                          summary: conciseText,
+                                        );
+                                        setState(() {});
+                                      },
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 8),
+                                Text(
+                                  conciseText,
+                                  style: const TextStyle(
+                                    fontSize: 15.5,
+                                    height: 1.48,
+                                    color: Color(0xFF0F172A),
                                   ),
                                 ),
                               ],
                             ),
-                          ),
-                          if (_qaResult!['primaryArticle'] is Map &&
-                              (_qaResult!['primaryArticle']['category'] ?? '')
-                                  .toString()
-                                  .isNotEmpty)
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 10, vertical: 4),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFE0ECFF),
-                                borderRadius: BorderRadius.circular(999),
-                              ),
-                              child: Text(
-                                _qaResult!['primaryArticle']['category']
-                                    .toString(),
-                                style: const TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: Color(0xFF1363C6),
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      Container(
-                        padding: const EdgeInsets.all(14),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFF0F7FF),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Text(
-                          _qaResult!['answer'].toString(),
-                          style: const TextStyle(height: 1.5),
-                        ),
-                      ),
-                      Builder(
-                        builder: (ctx) {
-                          final paId = _qaResult!['primaryArticle'] is Map
-                              ? (_qaResult!['primaryArticle']['id'] ?? '')
-                                  .toString()
-                              : '';
-                          final livePrimary = paId.isNotEmpty
-                              ? _svc.articles.firstWhere(
-                                  (a) => a['id'].toString() == paId,
-                                  orElse: () => _qaResult!,
-                                )
-                              : _qaResult!;
-                          final qaAtts = extractAttachments(livePrimary);
-                          if (qaAtts.isEmpty) return const SizedBox.shrink();
-                          return Padding(
-                            padding: const EdgeInsets.only(top: 10),
-                            child: _buildAttachmentChips(
-                              context,
-                              qaAtts,
-                              articleId: paId.isNotEmpty ? paId : null,
-                            ),
                           );
                         },
                       ),
-                      if ((_qaResult!['citations'] as List? ?? [])
-                          .isNotEmpty) ...[
-                        const SizedBox(height: 10),
-                        const Text(
-                          'Matched Sources (Tap to compare upload dates & full guides):',
-                          style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w700,
-                              color: Colors.black54),
-                        ),
-                        const SizedBox(height: 6),
-                        Wrap(
-                          spacing: 6,
-                          runSpacing: 6,
-                          children: (_qaResult!['citations'] as List)
-                              .whereType<Map>()
-                              .map((rawCit) {
-                            final cit = Map<String, dynamic>.from(rawCit);
-                            final citDate =
-                                OnboardingService.formatKbDate(cit);
-                            return ActionChip(
-                              label: Text(
-                                '${cit['title']} • Updated $citDate',
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(fontSize: 12.5),
-                              ),
-                              onPressed: () {
-                                final fullArt = _svc.articles.firstWhere(
-                                  (a) =>
-                                      a['id'].toString() ==
-                                      cit['id'].toString(),
-                                  orElse: () => cit,
-                                );
-                                _showArticleDialog(context, fullArt);
-                              },
-                            );
-                          }).toList(),
-                        ),
-                      ],
                     ],
                   ],
                 ),
               ),
             ),
+            if (_qaResult != null) ...[
+              const SizedBox(height: 14),
+              Builder(
+                builder: (ctx) {
+                  final rawMatched = (_qaResult!['matchedArticles'] as List?) ??
+                      (_qaResult!['citations'] as List?) ??
+                      (_qaResult!['primaryArticle'] is Map
+                          ? [_qaResult!['primaryArticle']]
+                          : const []);
+                  final seenIds = <String>{};
+                  final correspondingArticles = <Map<String, dynamic>>[];
+                  for (final item in rawMatched) {
+                    if (item is! Map) continue;
+                    final itemMap = Map<String, dynamic>.from(item);
+                    final artId = (itemMap['id'] ?? '').toString();
+                    if (artId.isEmpty || seenIds.contains(artId)) continue;
+                    seenIds.add(artId);
+                    final liveArt = _svc.articles.firstWhere(
+                      (a) => a['id'].toString() == artId,
+                      orElse: () => itemMap,
+                    );
+                    correspondingArticles.add(liveArt);
+                  }
+
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 6,
+                        alignment: WrapAlignment.spaceBetween,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                            'Matching Knowledge Base Entries (${correspondingArticles.length})',
+                            style: const TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          TextButton.icon(
+                            onPressed: () {
+                              setState(() {
+                                _askCtrl.clear();
+                                _qaResult = null;
+                              });
+                            },
+                            icon: const Icon(Icons.library_books_outlined,
+                                size: 18),
+                            label: Text(
+                                'Browse All (${_svc.articles.length})'),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      ...correspondingArticles
+                          .map((art) => _buildKbArticleCard(context, art)),
+                    ],
+                  );
+                },
+              ),
+            ],
             if (!isAdmin &&
                 (myPending.isNotEmpty || myPendingEdits.isNotEmpty)) ...[
               const SizedBox(height: 12),
@@ -969,134 +947,131 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                 ),
               ),
             ],
-            const SizedBox(height: 16),
-            const Text(
-              'Knowledge Base & SOP Library',
-              style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
-            ),
-            const SizedBox(height: 10),
-            ..._svc.articles.map((art) {
-              final id = art['id'].toString();
-              final fav = _svc.isFavorited('kb_article', id);
-              final dateLabel = OnboardingService.formatKbDate(art);
-              final artAtts = extractAttachments(art);
-              return Card(
-                margin: const EdgeInsets.only(bottom: 14),
-                child: ListTile(
-                  title: Text(
-                    art['title'].toString(),
-                    style: const TextStyle(
-                        fontSize: 16.5, fontWeight: FontWeight.w800),
-                  ),
-                  subtitle: Padding(
-                    padding: const EdgeInsets.only(top: 6),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          '${art['category']} • Updated: $dateLabel${artAtts.isNotEmpty ? ' • ${artAtts.length} file${artAtts.length == 1 ? '' : 's'}' : ''}',
-                          style: const TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w700,
-                            color: Color(0xFF1363C6),
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          (art['directAnswer'] ?? art['summary'] ?? '')
-                              .toString(),
-                          maxLines: 3,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        if (artAtts.isNotEmpty) ...[
-                          const SizedBox(height: 10),
-                          _buildAttachmentChips(
-                            context,
-                            artAtts,
-                            articleId: id,
-                          ),
-                        ],
-                        const SizedBox(height: 10),
-                        Wrap(
-                          spacing: 10,
-                          runSpacing: 8,
-                          children: [
-                            OutlinedButton.icon(
-                              style: OutlinedButton.styleFrom(
-                                minimumSize: const Size(46, 46),
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 14, vertical: 10),
-                              ),
-                              onPressed: () =>
-                                  _showAddFilesToRecordDialog(context, art),
-                              icon: const Icon(Icons.attach_file, size: 19),
-                              label: Text(
-                                artAtts.isNotEmpty
-                                    ? 'Add Files (${artAtts.length})'
-                                    : 'Add Files',
-                                style: const TextStyle(fontSize: 13.5),
-                              ),
-                            ),
-                            OutlinedButton.icon(
-                              style: OutlinedButton.styleFrom(
-                                minimumSize: const Size(46, 46),
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 14, vertical: 10),
-                              ),
-                              onPressed: () =>
-                                  _showSuggestEditDialog(context, art),
-                              icon:
-                                  const Icon(Icons.edit_note_outlined, size: 20),
-                              label: const Text(
-                                'Suggest Edit',
-                                style: TextStyle(fontSize: 13.5),
-                              ),
-                            ),
-                            if (_svc.currentUser?['roleType'] == 'admin')
-                              OutlinedButton.icon(
-                                style: OutlinedButton.styleFrom(
-                                  minimumSize: const Size(46, 46),
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 14, vertical: 10),
-                                  foregroundColor: Colors.red.shade700,
-                                ),
-                                onPressed: () =>
-                                    _confirmDeleteKbArticle(context, art),
-                                icon:
-                                    const Icon(Icons.delete_outline, size: 20),
-                                label: const Text(
-                                  'Delete',
-                                  style: TextStyle(fontSize: 13.5),
-                                ),
-                              ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                  trailing: IconButton(
-                    icon: Icon(
-                      fav ? Icons.star : Icons.star_border,
-                      color: fav ? Colors.amber.shade800 : null,
-                    ),
-                    onPressed: () async {
-                      await _svc.toggleFavorite(
-                        itemType: 'kb_article',
-                        itemId: id,
-                        title: art['title'].toString(),
-                        category: art['category'].toString(),
-                        summary: (art['directAnswer'] ?? '').toString(),
-                      );
-                      setState(() {});
-                    },
-                  ),
-                  onTap: () => _showArticleDialog(context, art),
-                ),
-              );
-            }),
+            if (_qaResult == null) ...[
+              const SizedBox(height: 16),
+              const Text(
+                'Knowledge Base & SOP Library',
+                style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
+              ),
+              const SizedBox(height: 10),
+              ..._svc.articles.map((art) => _buildKbArticleCard(context, art)),
+            ],
           ],
         );
       },
+    );
+  }
+
+  Widget _buildKbArticleCard(BuildContext context, Map<String, dynamic> art) {
+    final id = art['id'].toString();
+    final fav = _svc.isFavorited('kb_article', id);
+    final dateLabel = OnboardingService.formatKbDate(art);
+    final artAtts = extractAttachments(art);
+    return Card(
+      margin: const EdgeInsets.only(bottom: 14),
+      child: ListTile(
+        title: Text(
+          art['title'].toString(),
+          style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800),
+        ),
+        subtitle: Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '${art['category']} • Updated: $dateLabel${artAtts.isNotEmpty ? ' • ${artAtts.length} file${artAtts.length == 1 ? '' : 's'}' : ''}',
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFF1363C6),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                (art['directAnswer'] ?? art['summary'] ?? '').toString(),
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+              ),
+              if (artAtts.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                _buildAttachmentChips(
+                  context,
+                  artAtts,
+                  articleId: id,
+                ),
+              ],
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                children: [
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(46, 46),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 10),
+                    ),
+                    onPressed: () => _showAddFilesToRecordDialog(context, art),
+                    icon: const Icon(Icons.attach_file, size: 19),
+                    label: Text(
+                      artAtts.isNotEmpty
+                          ? 'Add Files (${artAtts.length})'
+                          : 'Add Files',
+                      style: const TextStyle(fontSize: 13.5),
+                    ),
+                  ),
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(46, 46),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 10),
+                    ),
+                    onPressed: () => _showSuggestEditDialog(context, art),
+                    icon: const Icon(Icons.edit_note_outlined, size: 20),
+                    label: const Text(
+                      'Suggest Edit',
+                      style: TextStyle(fontSize: 13.5),
+                    ),
+                  ),
+                  if (_svc.currentUser?['roleType'] == 'admin')
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(46, 46),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 14, vertical: 10),
+                        foregroundColor: Colors.red.shade700,
+                      ),
+                      onPressed: () => _confirmDeleteKbArticle(context, art),
+                      icon: const Icon(Icons.delete_outline, size: 20),
+                      label: const Text(
+                        'Delete',
+                        style: TextStyle(fontSize: 13.5),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        trailing: IconButton(
+          icon: Icon(
+            fav ? Icons.star : Icons.star_border,
+            color: fav ? Colors.amber.shade800 : null,
+          ),
+          onPressed: () async {
+            await _svc.toggleFavorite(
+              itemType: 'kb_article',
+              itemId: id,
+              title: art['title'].toString(),
+              category: art['category'].toString(),
+              summary: (art['directAnswer'] ?? '').toString(),
+            );
+            setState(() {});
+          },
+        ),
+        onTap: () => _showArticleDialog(context, art),
+      ),
     );
   }
 

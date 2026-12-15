@@ -15,6 +15,7 @@ import {
   getBuiltInKbAttachmentById,
   SALES_TRAINING_MODULES,
   CAREER_PATHS,
+  DEFAULT_BUILT_IN_GEMINI_KEY,
   parseAndAnswerQuestion
 } from './knowledge_base.mjs';
 import { ROLEPLAY_SCENARIOS, processRoleplayTurn } from './ai_roleplay.mjs';
@@ -1713,7 +1714,7 @@ export const server = http.createServer(async (req, res) => {
           twilioFromNumber: db.getSetting('twilio_from_number') || process.env.TWILIO_FROM_NUMBER || '',
           emailFrom: db.getSetting('email_from') || 'onboarding@prestonmotor.com',
           emailGatewayConfigured: Boolean(db.getSetting('resend_api_key') || db.getSetting('email_webhook_url')),
-          geminiConfigured: Boolean(db.getSetting('gemini_api_key') || process.env.GEMINI_API_KEY),
+          geminiConfigured: Boolean(db.getSetting('gemini_api_key') || process.env.GEMINI_API_KEY || DEFAULT_BUILT_IN_GEMINI_KEY),
           publicWebAppUrl: db.getSetting('public_web_app_url') || process.env.PUBLIC_WEB_APP_URL || ''
         }
       });

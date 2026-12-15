@@ -8,7 +8,7 @@ import {
   resetStandaloneWorkspace,
   validatePasswordPolicy,
   startStandaloneCloudKbLiveStream
-} from './engine/standalone_api.mjs?v=1.0.31';
+} from './engine/standalone_api.mjs?v=1.0.32';
 
 const state = {
   token: localStorage.getItem('pag_onboarding_token') || '',
@@ -2065,6 +2065,58 @@ function renderAskView(stage) {
     `
     : '';
 
+  const renderKbEntryCardHtml = (art) => {
+    const fav = isFavorited('kb_article', art.id);
+    const dateLabel = getArticleDateLabel(art);
+    const atts = Array.isArray(art.attachments) ? art.attachments : [];
+    const previewText = art.directAnswer || art.summary || '';
+    return `
+      <article class="surface-card" style="margin-bottom:0;">
+        <div class="card-header-row">
+          <div style="display:flex; flex-wrap:wrap; gap:0.35rem; align-items:center;">
+            ${renderCategoryBadges(art, 'badge-neutral')}
+            <span class="badge badge-info">Updated ${escapeHtml(dateLabel)}</span>
+            ${atts.length > 0 ? `<span class="badge badge-ok">📎 ${atts.length} File${atts.length === 1 ? '' : 's'}</span>` : ''}
+          </div>
+          <button type="button" class="fav-star-btn btn-fav-article ${fav ? 'favorited' : ''}" data-id="${escapeHtml(art.id)}">
+            ${fav ? '★ Saved' : '☆ Favorite'}
+          </button>
+        </div>
+        <h3>${escapeHtml(art.title)}</h3>
+        <p style="font-size:0.9rem; color:var(--text-secondary);">${escapeHtml(previewText)}</p>
+        ${renderAttachmentListHtml(atts, art.id, { compact: true })}
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap; margin-top:0.85rem;">
+          <span style="font-size:0.8rem; color:var(--text-muted);">${escapeHtml(art.source || 'Preston Drive KB')} • Uploaded / Updated: <strong>${escapeHtml(dateLabel)}</strong></span>
+          <div style="display:flex; gap:0.4rem; flex-wrap:wrap; align-items:center;">
+            <button type="button" class="btn btn-secondary btn-sm btn-attach-files" data-id="${escapeHtml(art.id)}">📎 Add Files</button>
+            <button type="button" class="btn btn-secondary btn-sm btn-suggest-edit" data-id="${escapeHtml(art.id)}">✎ Suggest Edit</button>
+            <button type="button" class="btn btn-secondary btn-sm btn-read-article" data-id="${escapeHtml(art.id)}">Read Full Guide</button>
+            ${isAdmin ? `<button type="button" class="btn btn-danger-outline btn-sm btn-delete-kb-article" data-id="${escapeHtml(art.id)}">🗑 Delete</button>` : ''}
+          </div>
+        </div>
+      </article>
+    `;
+  };
+
+  const correspondingArticles = state.lastQaResult
+    ? (() => {
+        const rawMatches = Array.isArray(state.lastQaResult.matchedArticles) && state.lastQaResult.matchedArticles.length
+          ? state.lastQaResult.matchedArticles
+          : (Array.isArray(state.lastQaResult.citations) && state.lastQaResult.citations.length
+              ? state.lastQaResult.citations
+              : (state.lastQaResult.primaryArticle ? [state.lastQaResult.primaryArticle] : []));
+        const seen = new Set();
+        const hydrated = [];
+        for (const item of rawMatches) {
+          if (!item || !item.id || seen.has(item.id)) continue;
+          seen.add(item.id);
+          const liveArt = state.articles.find((a) => a.id === item.id);
+          hydrated.push(liveArt || item);
+        }
+        return hydrated;
+      })()
+    : [];
+
   const qaHtml = state.lastQaResult
     ? (() => {
         const qaId = `qa-${state.lastQaResult.query.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 48)}`;
@@ -2073,38 +2125,20 @@ function renderAskView(stage) {
           ? (state.articles.find((a) => a.id === state.lastQaResult.primaryArticle.id) || state.lastQaResult.primaryArticle)
           : state.lastQaResult.primaryArticle;
         const primaryDate = getArticleDateLabel(livePrimary || state.lastQaResult);
-        const qaAttachments = livePrimary?.attachments || state.lastQaResult.attachments || [];
+        const conciseText = (state.lastQaResult.conciseAnswer || state.lastQaResult.answer || '').trim();
+        const isGemini = Boolean(state.lastQaResult.isGeminiAnswer || String(state.lastQaResult.engine || '').startsWith('gemini'));
         return `
-          <article class="answer-result-box" id="nl-answer-card">
-            <div class="card-header-row">
-              <div>
-                <div class="badge-row">
-                  <span class="badge badge-info">Grounded Answer</span>
-                  <span class="badge badge-ok">Uploaded / Updated: ${escapeHtml(primaryDate)}</span>
-                  ${getArticleCategories(livePrimary).map((c) => `<span class="badge badge-neutral">${escapeHtml(c)}</span>`).join('')}
-                  ${qaAttachments.length > 0 ? `<span class="badge badge-info">📎 ${qaAttachments.length} Attached File${qaAttachments.length === 1 ? '' : 's'}</span>` : ''}
-                </div>
-                <h3 style="margin-top:0.45rem;">${escapeHtml(state.lastQaResult.query)}</h3>
+          <article class="answer-result-box" id="nl-answer-card" style="margin-top:0.85rem; padding:1.15rem 1.35rem;">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem; margin-bottom:0.55rem;">
+              <div class="badge-row">
+                <span class="badge badge-info">${isGemini ? '✨ Gemini Answer' : 'Grounded Answer'}</span>
+                <span class="badge badge-ok">Updated: ${escapeHtml(primaryDate)}</span>
               </div>
-              <div style="display:flex; gap:0.45rem; flex-wrap:wrap; align-items:center;">
-                ${livePrimary?.id ? `<button type="button" class="btn btn-secondary btn-sm btn-attach-files" data-id="${escapeHtml(livePrimary.id)}">📎 Add Files</button>` : ''}
-                ${livePrimary?.id ? `<button type="button" class="btn btn-secondary btn-sm btn-suggest-edit" data-id="${escapeHtml(livePrimary.id)}">✎ Suggest Edit</button>` : ''}
-                ${isAdmin && livePrimary?.id ? `<button type="button" class="btn btn-danger-outline btn-sm btn-delete-kb-article" data-id="${escapeHtml(livePrimary.id)}">🗑 Delete</button>` : ''}
-                <button type="button" id="btn-fav-qa" class="fav-star-btn ${fav ? 'favorited' : ''}">
-                  ${fav ? '★ Favorited' : '☆ Favorite Answer'}
-                </button>
-              </div>
+              <button type="button" id="btn-fav-qa" class="fav-star-btn ${fav ? 'favorited' : ''}">
+                ${fav ? '★ Favorited' : '☆ Favorite'}
+              </button>
             </div>
-            <div class="formatted-md">${formatSimpleMarkdown(state.lastQaResult.answer)}</div>
-            ${qaAttachments.length > 0 ? renderAttachmentListHtml(qaAttachments, livePrimary?.id || '', { compact: true }) : ''}
-            <div style="margin-top:0.9rem; padding-top:0.75rem; border-top:1px solid var(--border-subtle); display:flex; flex-wrap:wrap; gap:0.45rem; align-items:center;">
-              <span style="font-size:0.78rem; color:var(--text-secondary); font-weight:600;">Matched Sources:</span>
-              ${state.lastQaResult.citations.map((c) => `
-                <button type="button" class="prompt-chip btn-open-citation" data-article-id="${escapeHtml(c.id)}">
-                  ${escapeHtml(c.title)} • Updated ${escapeHtml(getArticleDateLabel(c))}${c.attachmentCount ? ` • 📎 ${c.attachmentCount}` : ''} (${c.relevanceScore}%)
-                </button>
-              `).join('')}
-            </div>
+            <div class="formatted-md" style="font-size:1.02rem; line-height:1.58; color:var(--text-primary);">${formatSimpleMarkdown(conciseText)}</div>
           </article>
         `;
       })()
@@ -2219,6 +2253,53 @@ function renderAskView(stage) {
     `
     : '';
 
+  const correspondingKbSectionHtml = state.lastQaResult
+    ? `
+      <section class="surface-card" id="corresponding-kb-entries-section">
+        <div class="card-header-row">
+          <div>
+            <h2 style="margin-bottom:0.15rem;">Matching Knowledge Base Entries (${correspondingArticles.length})</h2>
+            <p class="stage-subtitle">Official Preston Knowledge Base records corresponding to your question.</p>
+          </div>
+          <button type="button" id="btn-show-all-kb-entries" class="btn btn-secondary btn-sm">
+            Browse All Entries (${state.articles.length})
+          </button>
+        </div>
+        <div class="grid-2">
+          ${correspondingArticles.map(renderKbEntryCardHtml).join('')}
+        </div>
+      </section>
+    `
+    : '';
+
+  const fullLibrarySectionHtml = !state.lastQaResult
+    ? `
+      <section class="surface-card">
+        <div class="card-header-row">
+          <div>
+            <h2>Knowledge Base &amp; SOP Library</h2>
+            <p class="stage-subtitle">Sourced from Preston Drive Knowledge Base, CDK &amp; VinSolutions SOPs, 12 Steps to the Sale, and Employee Handbook — showing upload/update dates, attached files, <strong>📎 Add Files</strong>, and <strong>✎ Suggest Edit</strong> on every entry.</p>
+          </div>
+          <div style="min-width:min(100%, 240px);">
+            <input type="text" id="input-kb-filter" placeholder="Filter guides or files by keyword..." value="${escapeHtml(state.kbSearchFilter)}" />
+          </div>
+        </div>
+
+        <div class="sub-tabs">
+          ${categories.map((cat) => `
+            <button type="button" class="sub-tab kb-cat-tab ${state.kbCategoryFilter === cat ? 'active' : ''}" data-cat="${escapeHtml(cat)}">
+              ${escapeHtml(cat)}
+            </button>
+          `).join('')}
+        </div>
+
+        <div class="grid-2">
+          ${filteredArticles.map(renderKbEntryCardHtml).join('')}
+        </div>
+      </section>
+    `
+    : '';
+
   stage.innerHTML = `
     ${guestBannerHtml}
 
@@ -2252,62 +2333,10 @@ function renderAskView(stage) {
       ${qaHtml}
     </section>
 
+    ${correspondingKbSectionHtml}
     ${addKbFormHtml}
     ${myPendingHtml}
-
-    <section class="surface-card">
-      <div class="card-header-row">
-        <div>
-          <h2>Knowledge Base &amp; SOP Library</h2>
-          <p class="stage-subtitle">Sourced from Preston Drive Knowledge Base, CDK &amp; VinSolutions SOPs, 12 Steps to the Sale, and Employee Handbook — showing upload/update dates, attached files, <strong>📎 Add Files</strong>, and <strong>✎ Suggest Edit</strong> on every entry.</p>
-        </div>
-        <div style="min-width:min(100%, 240px);">
-          <input type="text" id="input-kb-filter" placeholder="Filter guides or files by keyword..." value="${escapeHtml(state.kbSearchFilter)}" />
-        </div>
-      </div>
-
-      <div class="sub-tabs">
-        ${categories.map((cat) => `
-          <button type="button" class="sub-tab kb-cat-tab ${state.kbCategoryFilter === cat ? 'active' : ''}" data-cat="${escapeHtml(cat)}">
-            ${escapeHtml(cat)}
-          </button>
-        `).join('')}
-      </div>
-
-      <div class="grid-2">
-        ${filteredArticles.map((art) => {
-          const fav = isFavorited('kb_article', art.id);
-          const dateLabel = getArticleDateLabel(art);
-          const atts = Array.isArray(art.attachments) ? art.attachments : [];
-          return `
-            <article class="surface-card" style="margin-bottom:0;">
-              <div class="card-header-row">
-                <div style="display:flex; flex-wrap:wrap; gap:0.35rem; align-items:center;">
-                  ${renderCategoryBadges(art, 'badge-neutral')}
-                  <span class="badge badge-info">Updated ${escapeHtml(dateLabel)}</span>
-                  ${atts.length > 0 ? `<span class="badge badge-ok">📎 ${atts.length} File${atts.length === 1 ? '' : 's'}</span>` : ''}
-                </div>
-                <button type="button" class="fav-star-btn btn-fav-article ${fav ? 'favorited' : ''}" data-id="${escapeHtml(art.id)}">
-                  ${fav ? '★ Saved' : '☆ Favorite'}
-                </button>
-              </div>
-              <h3>${escapeHtml(art.title)}</h3>
-              <p style="font-size:0.88rem; color:var(--text-secondary);">${escapeHtml(art.summary || art.directAnswer.slice(0, 150))}</p>
-              ${renderAttachmentListHtml(atts, art.id, { compact: true })}
-              <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap; margin-top:0.85rem;">
-                <span style="font-size:0.76rem; color:var(--text-muted);">${escapeHtml(art.source)} • Uploaded / Updated: <strong>${escapeHtml(dateLabel)}</strong></span>
-                <div style="display:flex; gap:0.4rem; flex-wrap:wrap; align-items:center;">
-                  <button type="button" class="btn btn-secondary btn-sm btn-attach-files" data-id="${escapeHtml(art.id)}">📎 Add Files</button>
-                  <button type="button" class="btn btn-secondary btn-sm btn-suggest-edit" data-id="${escapeHtml(art.id)}">✎ Suggest Edit</button>
-                  <button type="button" class="btn btn-secondary btn-sm btn-read-article" data-id="${escapeHtml(art.id)}">Read Full Guide</button>
-                  ${isAdmin ? `<button type="button" class="btn btn-danger-outline btn-sm btn-delete-kb-article" data-id="${escapeHtml(art.id)}">🗑 Delete</button>` : ''}
-                </div>
-              </div>
-            </article>
-          `;
-        }).join('')}
-      </div>
-    </section>
+    ${fullLibrarySectionHtml}
   `;
 
   wireAttachmentActions(stage, () => renderAskView(stage));
@@ -2396,7 +2425,7 @@ function renderAskView(stage) {
     if (!q) return;
     const btn = document.getElementById('btn-nl-ask');
     btn.disabled = true;
-    btn.textContent = 'Parsing...';
+    btn.textContent = 'Asking Gemini...';
     try {
       await syncKnowledgeBaseNow({ forceRender: false });
       state.lastQaResult = await api('/api/kb/ask', {
@@ -2411,12 +2440,19 @@ function renderAskView(stage) {
     }
   };
 
+  const clearQaFn = () => {
+    state.lastQaResult = null;
+    renderAskView(stage);
+  };
+
   const clearQaBtn = document.getElementById('btn-clear-nl-qa');
   if (clearQaBtn) {
-    clearQaBtn.onclick = () => {
-      state.lastQaResult = null;
-      renderAskView(stage);
-    };
+    clearQaBtn.onclick = clearQaFn;
+  }
+
+  const showAllKbBtn = document.getElementById('btn-show-all-kb-entries');
+  if (showAllKbBtn) {
+    showAllKbBtn.onclick = clearQaFn;
   }
 
   const nlQuestionInput = document.getElementById('input-nl-question');
@@ -2446,19 +2482,24 @@ function renderAskView(stage) {
         itemId: qaId,
         title: `Q: ${state.lastQaResult.query}`,
         category: getArticleCategories(state.lastQaResult.primaryArticle).join(' • '),
-        summary: state.lastQaResult.answer,
+        summary: state.lastQaResult.conciseAnswer || state.lastQaResult.answer,
         payload: state.lastQaResult
       });
     };
   }
 
-  document.getElementById('input-kb-filter').oninput = (e) => {
-    state.kbSearchFilter = e.target.value;
-    renderAskView(stage);
-    const input = document.getElementById('input-kb-filter');
-    input.focus();
-    input.setSelectionRange(input.value.length, input.value.length);
-  };
+  const kbFilterEl = document.getElementById('input-kb-filter');
+  if (kbFilterEl) {
+    kbFilterEl.oninput = (e) => {
+      state.kbSearchFilter = e.target.value;
+      renderAskView(stage);
+      const input = document.getElementById('input-kb-filter');
+      if (input) {
+        input.focus();
+        input.setSelectionRange(input.value.length, input.value.length);
+      }
+    };
+  }
 
   stage.querySelectorAll('.kb-cat-tab').forEach((btn) => {
     btn.onclick = () => {

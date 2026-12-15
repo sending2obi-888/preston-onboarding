@@ -401,11 +401,29 @@ class _WorkspaceShellState extends State<WorkspaceShell>
       appBar: AppBar(
         backgroundColor: const Color(0xFF121E2F),
         foregroundColor: Colors.white,
-        title: Text(
-          'Preston Auto • ${navSpecs[_selectedIndex].label}',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 17.5),
+        title: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: Image.asset(
+                'assets/app_icon.png',
+                width: 34,
+                height: 34,
+                fit: BoxFit.cover,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Flexible(
+              child: Text(
+                'Preston Auto • ${navSpecs[_selectedIndex].label}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style:
+                    const TextStyle(fontWeight: FontWeight.w800, fontSize: 17.5),
+              ),
+            ),
+          ],
         ),
         actions: [
           if (isGuest) ...[

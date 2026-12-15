@@ -8,7 +8,7 @@ import {
   resetStandaloneWorkspace,
   validatePasswordPolicy,
   startStandaloneCloudKbLiveStream
-} from './engine/standalone_api.mjs?v=1.0.28';
+} from './engine/standalone_api.mjs?v=1.0.29';
 
 const state = {
   token: localStorage.getItem('pag_onboarding_token') || '',

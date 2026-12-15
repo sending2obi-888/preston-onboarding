@@ -8,7 +8,7 @@ import {
   resetStandaloneWorkspace,
   validatePasswordPolicy,
   startStandaloneCloudKbLiveStream
-} from './engine/standalone_api.mjs?v=1.0.29';
+} from './engine/standalone_api.mjs?v=1.0.30';
 
 const state = {
   token: localStorage.getItem('pag_onboarding_token') || '',
@@ -2225,8 +2225,7 @@ function renderAskView(stage) {
     <section class="surface-card">
       <div class="card-header-row">
         <div>
-          <h2>Ask Any Question in Natural Language</h2>
-          <p class="stage-subtitle">Your question is parsed automatically against live-synced Preston Automotive Group procedures, scripts, policies, and attached documents with upload/update dates.</p>
+          <h2 style="margin-bottom:0;">Ask Any Question in Plain English</h2>
         </div>
         <div style="display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center;">
           <button type="button" id="btn-sync-kb-now" class="btn btn-secondary btn-sm" title="Refresh Knowledge Base now">

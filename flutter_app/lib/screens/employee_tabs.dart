@@ -305,21 +305,10 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                       alignment: WrapAlignment.spaceBetween,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        const Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Ask Any Question in Plain English',
-                              style: TextStyle(
-                                  fontSize: 18, fontWeight: FontWeight.w800),
-                            ),
-                            SizedBox(height: 4),
-                            Text(
-                              'Parsed against Preston SOPs, CDK & VinSolutions guides, 12 Steps to the Sale, and Employee Handbook.',
-                              style: TextStyle(
-                                  color: Colors.black54, fontSize: 13),
-                            ),
-                          ],
+                        const Text(
+                          'Ask Any Question in Plain English',
+                          style: TextStyle(
+                              fontSize: 18, fontWeight: FontWeight.w800),
                         ),
                         Wrap(
                           spacing: 8,

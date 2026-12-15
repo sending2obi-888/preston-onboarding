@@ -903,37 +903,36 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Row(
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 6,
+                                crossAxisAlignment: WrapCrossAlignment.center,
                                 children: [
-                                  Expanded(
-                                    child: Text(
-                                      '[New Entry] ${p['title']} (${p['category']}) • Uploaded ${OnboardingService.formatKbDate(p)} — Sent to Admins',
-                                      style: const TextStyle(
-                                          fontSize: 13,
-                                          fontWeight: FontWeight.w600),
-                                    ),
+                                  Text(
+                                    '[New Entry] ${p['title']} (${p['category']}) • Uploaded ${OnboardingService.formatKbDate(p)} — Sent to Admins',
+                                    style: const TextStyle(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w600),
                                   ),
-                                  TextButton.icon(
-                                    style: TextButton.styleFrom(
+                                  OutlinedButton.icon(
+                                    style: OutlinedButton.styleFrom(
+                                      minimumSize: const Size(46, 46),
                                       padding: const EdgeInsets.symmetric(
-                                          horizontal: 8, vertical: 2),
-                                      minimumSize: const Size(0, 28),
-                                      tapTargetSize:
-                                          MaterialTapTargetSize.shrinkWrap,
+                                          horizontal: 14, vertical: 10),
                                     ),
                                     onPressed: () =>
                                         _showAddFilesToRecordDialog(context, p),
                                     icon:
-                                        const Icon(Icons.attach_file, size: 15),
+                                        const Icon(Icons.attach_file, size: 19),
                                     label: const Text(
                                       'Add Files',
-                                      style: TextStyle(fontSize: 12),
+                                      style: TextStyle(fontSize: 13.5),
                                     ),
                                   ),
                                 ],
                               ),
                               if (pAtts.isNotEmpty) ...[
-                                const SizedBox(height: 6),
+                                const SizedBox(height: 8),
                                 _buildAttachmentChips(
                                   context,
                                   pAtts,
@@ -945,10 +944,10 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                         );
                       }),
                       ...myPendingEdits.map((s) => Padding(
-                            padding: const EdgeInsets.only(bottom: 6),
+                            padding: const EdgeInsets.only(bottom: 8),
                             child: Text(
                               '• [Suggested Edit] ${s['proposedTitle'] ?? s['originalTitle']} • Submitted ${OnboardingService.formatKbDate(s)} — In Admin Alerts queue',
-                              style: const TextStyle(fontSize: 13),
+                              style: const TextStyle(fontSize: 13.5),
                             ),
                           )),
                     ],
@@ -956,38 +955,39 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                 ),
               ),
             ],
-            const SizedBox(height: 14),
+            const SizedBox(height: 16),
             const Text(
               'Knowledge Base & SOP Library',
-              style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+              style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 10),
             ..._svc.articles.map((art) {
               final id = art['id'].toString();
               final fav = _svc.isFavorited('kb_article', id);
               final dateLabel = OnboardingService.formatKbDate(art);
               final artAtts = extractAttachments(art);
               return Card(
-                margin: const EdgeInsets.only(bottom: 10),
+                margin: const EdgeInsets.only(bottom: 14),
                 child: ListTile(
                   title: Text(
                     art['title'].toString(),
-                    style: const TextStyle(fontWeight: FontWeight.w700),
+                    style: const TextStyle(
+                        fontSize: 16.5, fontWeight: FontWeight.w800),
                   ),
                   subtitle: Padding(
-                    padding: const EdgeInsets.only(top: 4),
+                    padding: const EdgeInsets.only(top: 6),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
                           '${art['category']} • Updated: $dateLabel${artAtts.isNotEmpty ? ' • ${artAtts.length} file${artAtts.length == 1 ? '' : 's'}' : ''}',
                           style: const TextStyle(
-                            fontSize: 12,
+                            fontSize: 13,
                             fontWeight: FontWeight.w700,
                             color: Color(0xFF1363C6),
                           ),
                         ),
-                        const SizedBox(height: 4),
+                        const SizedBox(height: 6),
                         Text(
                           (art['directAnswer'] ?? art['summary'] ?? '')
                               .toString(),
@@ -995,68 +995,64 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                           overflow: TextOverflow.ellipsis,
                         ),
                         if (artAtts.isNotEmpty) ...[
-                          const SizedBox(height: 6),
+                          const SizedBox(height: 10),
                           _buildAttachmentChips(
                             context,
                             artAtts,
                             articleId: id,
                           ),
                         ],
-                        const SizedBox(height: 6),
+                        const SizedBox(height: 10),
                         Wrap(
-                          spacing: 6,
-                          runSpacing: 4,
+                          spacing: 10,
+                          runSpacing: 8,
                           children: [
-                            TextButton.icon(
-                              style: TextButton.styleFrom(
+                            OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                minimumSize: const Size(46, 46),
                                 padding: const EdgeInsets.symmetric(
-                                    horizontal: 8, vertical: 2),
-                                minimumSize: const Size(0, 28),
-                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                    horizontal: 14, vertical: 10),
                               ),
                               onPressed: () =>
                                   _showAddFilesToRecordDialog(context, art),
-                              icon: const Icon(Icons.attach_file, size: 16),
+                              icon: const Icon(Icons.attach_file, size: 19),
                               label: Text(
                                 artAtts.isNotEmpty
                                     ? 'Add Files (${artAtts.length})'
                                     : 'Add Files',
-                                style: const TextStyle(fontSize: 12.5),
+                                style: const TextStyle(fontSize: 13.5),
                               ),
                             ),
-                            TextButton.icon(
-                              style: TextButton.styleFrom(
+                            OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                minimumSize: const Size(46, 46),
                                 padding: const EdgeInsets.symmetric(
-                                    horizontal: 8, vertical: 2),
-                                minimumSize: const Size(0, 28),
-                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                    horizontal: 14, vertical: 10),
                               ),
                               onPressed: () =>
                                   _showSuggestEditDialog(context, art),
                               icon:
-                                  const Icon(Icons.edit_note_outlined, size: 16),
+                                  const Icon(Icons.edit_note_outlined, size: 20),
                               label: const Text(
                                 'Suggest Edit',
-                                style: TextStyle(fontSize: 12.5),
+                                style: TextStyle(fontSize: 13.5),
                               ),
                             ),
                             if (_svc.currentUser?['roleType'] == 'admin')
-                              TextButton.icon(
-                                style: TextButton.styleFrom(
+                              OutlinedButton.icon(
+                                style: OutlinedButton.styleFrom(
+                                  minimumSize: const Size(46, 46),
                                   padding: const EdgeInsets.symmetric(
-                                      horizontal: 8, vertical: 2),
-                                  minimumSize: const Size(0, 28),
-                                  tapTargetSize:
-                                      MaterialTapTargetSize.shrinkWrap,
+                                      horizontal: 14, vertical: 10),
                                   foregroundColor: Colors.red.shade700,
                                 ),
                                 onPressed: () =>
                                     _confirmDeleteKbArticle(context, art),
                                 icon:
-                                    const Icon(Icons.delete_outline, size: 16),
+                                    const Icon(Icons.delete_outline, size: 20),
                                 label: const Text(
                                   'Delete',
-                                  style: TextStyle(fontSize: 12.5),
+                                  style: TextStyle(fontSize: 13.5),
                                 ),
                               ),
                           ],
@@ -1146,8 +1142,8 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
   }) {
     if (attachments.isEmpty) return const SizedBox.shrink();
     return Wrap(
-      spacing: 6,
-      runSpacing: 6,
+      spacing: 8,
+      runSpacing: 8,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         ...attachments.map((att) {
@@ -1157,51 +1153,61 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
             decoration: BoxDecoration(
               color: const Color(0xFFF0F7FF),
               borderRadius: BorderRadius.circular(999),
-              border: Border.all(color: const Color(0xFFBFDBFE)),
+              border: Border.all(color: const Color(0xFF93C5FD), width: 1.3),
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                InkWell(
-                  borderRadius: const BorderRadius.horizontal(
-                    left: Radius.circular(999),
-                  ),
-                  onTap: () => _showAttachmentPreviewDialog(
-                    context,
-                    att,
-                    articleId: articleId ?? (att['articleId'] ?? '').toString(),
-                  ),
-                  child: Padding(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          iconForMime((att['mimeType'] ?? '').toString(), fName),
-                          size: 15,
-                          color: const Color(0xFF1363C6),
-                        ),
-                        const SizedBox(width: 5),
-                        ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 195),
-                          child: Text(
-                            sizeLbl.isNotEmpty ? '$fName ($sizeLbl)' : fName,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w600,
+                Flexible(
+                  child: InkWell(
+                    borderRadius: const BorderRadius.horizontal(
+                      left: Radius.circular(999),
+                    ),
+                    onTap: () => _showAttachmentPreviewDialog(
+                      context,
+                      att,
+                      articleId:
+                          articleId ?? (att['articleId'] ?? '').toString(),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 13, vertical: 11),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            iconForMime(
+                                (att['mimeType'] ?? '').toString(), fName),
+                            size: 19,
+                            color: const Color(0xFF1363C6),
+                          ),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: ConstrainedBox(
+                              constraints:
+                                  const BoxConstraints(maxWidth: 220),
+                              child: Text(
+                                sizeLbl.isNotEmpty
+                                    ? '$fName ($sizeLbl)'
+                                    : fName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
                             ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                 ),
                 Container(
-                  width: 1,
-                  height: 22,
-                  color: const Color(0xFFBFDBFE),
+                  width: 1.2,
+                  height: 36,
+                  color: const Color(0xFF93C5FD),
                 ),
                 InkWell(
                   borderRadius: const BorderRadius.horizontal(
@@ -1210,20 +1216,20 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
                   onTap: () => _downloadSingleAttachment(context, att),
                   child: const Padding(
                     padding:
-                        EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                        EdgeInsets.symmetric(horizontal: 12, vertical: 11),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Icon(
                           Icons.download_rounded,
-                          size: 14,
+                          size: 18,
                           color: Color(0xFF1363C6),
                         ),
-                        SizedBox(width: 3),
+                        SizedBox(width: 4),
                         Text(
                           'Download',
                           style: TextStyle(
-                            fontSize: 11,
+                            fontSize: 12.5,
                             fontWeight: FontWeight.w800,
                             color: Color(0xFF1363C6),
                           ),
@@ -1240,14 +1246,14 @@ class _AskPrestonTabState extends State<AskPrestonTab> {
           ActionChip(
             avatar: const Icon(
               Icons.download_for_offline_outlined,
-              size: 16,
+              size: 19,
               color: Color(0xFF166534),
             ),
             backgroundColor: const Color(0xFFDCFCE7),
             label: Text(
               'Download All (${attachments.length})',
               style: const TextStyle(
-                fontSize: 11.5,
+                fontSize: 13,
                 fontWeight: FontWeight.w700,
                 color: Color(0xFF166534),
               ),
@@ -2319,6 +2325,7 @@ class _CultureComplianceTabState extends State<CultureComplianceTab> {
                   onChanged: (v) => setState(() => _anon = v),
                 ),
                 DropdownButtonFormField<String>(
+                  isExpanded: true,
                   initialValue: _category,
                   decoration: const InputDecoration(
                     labelText: 'Category',
@@ -2327,16 +2334,28 @@ class _CultureComplianceTabState extends State<CultureComplianceTab> {
                   items: const [
                     DropdownMenuItem(
                         value: 'Workplace Respect & Conduct',
-                        child: Text('Workplace Respect & Conduct')),
+                        child: Text(
+                          'Workplace Respect & Conduct',
+                          overflow: TextOverflow.ellipsis,
+                        )),
                     DropdownMenuItem(
                         value: 'Payroll / Split-Deal Fairness',
-                        child: Text('Payroll / Split-Deal Fairness')),
+                        child: Text(
+                          'Payroll / Split-Deal Fairness',
+                          overflow: TextOverflow.ellipsis,
+                        )),
                     DropdownMenuItem(
                         value: 'Shop / Lot Safety Hazard',
-                        child: Text('Shop / Lot Safety Hazard')),
+                        child: Text(
+                          'Shop / Lot Safety Hazard',
+                          overflow: TextOverflow.ellipsis,
+                        )),
                     DropdownMenuItem(
                         value: 'Disclosure / Privacy Compliance',
-                        child: Text('Disclosure / Privacy Compliance')),
+                        child: Text(
+                          'Disclosure / Privacy Compliance',
+                          overflow: TextOverflow.ellipsis,
+                        )),
                   ],
                   onChanged: (v) => setState(() => _category = v ?? _category),
                 ),

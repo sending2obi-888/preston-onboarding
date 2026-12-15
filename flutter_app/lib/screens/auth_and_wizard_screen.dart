@@ -328,156 +328,161 @@ class _AuthScreenState extends State<AuthScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: const Color(0xFF121E2F),
-      body: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(20),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 480),
-            child: Card(
-              elevation: 4,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(18),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
-                      children: [
-                        Container(
-                          width: 44,
-                          height: 44,
-                          decoration: BoxDecoration(
-                            color: const Color(0xFF121E2F),
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          alignment: Alignment.center,
-                          child: const Text(
-                            'P',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.w800,
-                              fontSize: 22,
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 22),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 560),
+              child: Card(
+                elevation: 4,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 22, vertical: 26),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          Container(
+                            width: 52,
+                            height: 52,
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF121E2F),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            alignment: Alignment.center,
+                            child: const Text(
+                              'P',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.w800,
+                                fontSize: 25,
+                              ),
                             ),
                           ),
+                          const SizedBox(width: 14),
+                          const Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'PRESTON AUTOMOTIVE GROUP',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: 0.7,
+                                    color: Color(0xFF1363C6),
+                                  ),
+                                ),
+                                SizedBox(height: 2),
+                                Text(
+                                  'Onboarding & AI Coaching',
+                                  style: TextStyle(
+                                    fontSize: 20,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 20),
+                      if (_mode == 'login' ||
+                          _mode == 'new_emp' ||
+                          _mode == 'admin_invite')
+                        SegmentedButton<String>(
+                          showSelectedIcon: false,
+                          segments: const [
+                            ButtonSegment(
+                                value: 'login', label: Text('Sign In')),
+                            ButtonSegment(
+                                value: 'new_emp', label: Text('New Hire')),
+                            ButtonSegment(
+                                value: 'admin_invite',
+                                label: Text('Admin Invite')),
+                          ],
+                          selected: {_mode},
+                          onSelectionChanged: (s) {
+                            setState(() {
+                              _mode = s.first;
+                              _error = null;
+                              _successMessage = null;
+                              _matchedEmployee = null;
+                            });
+                          },
                         ),
-                        const SizedBox(width: 12),
-                        const Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'PRESTON AUTOMOTIVE GROUP',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w700,
-                                  letterSpacing: 0.8,
-                                  color: Color(0xFF1363C6),
-                                ),
-                              ),
-                              Text(
-                                'Onboarding & AI Coaching',
-                                style: TextStyle(
-                                  fontSize: 18,
-                                  fontWeight: FontWeight.w800,
-                                ),
-                              ),
-                            ],
+                      if (_error != null) ...[
+                        const SizedBox(height: 16),
+                        Container(
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFFEE2E2),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Text(
+                            _error!,
+                            style: const TextStyle(
+                                color: Color(0xFFB91C1C), fontSize: 14),
                           ),
                         ),
                       ],
-                    ),
-                    const SizedBox(height: 18),
-                    if (_mode == 'login' ||
-                        _mode == 'new_emp' ||
-                        _mode == 'admin_invite')
-                      SegmentedButton<String>(
-                        segments: const [
-                          ButtonSegment(value: 'login', label: Text('Sign In')),
-                          ButtonSegment(
-                              value: 'new_emp', label: Text('New Employee')),
-                          ButtonSegment(
-                              value: 'admin_invite', label: Text('Admin Invite')),
-                        ],
-                        selected: {_mode},
-                        onSelectionChanged: (s) {
-                          setState(() {
-                            _mode = s.first;
-                            _error = null;
-                            _successMessage = null;
-                            _matchedEmployee = null;
-                          });
-                        },
-                      ),
-                    if (_error != null) ...[
-                      const SizedBox(height: 14),
-                      Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFFEE2E2),
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Text(
-                          _error!,
-                          style: const TextStyle(
-                              color: Color(0xFFB91C1C), fontSize: 13),
-                        ),
-                      ),
-                    ],
-                    if (_successMessage != null) ...[
-                      const SizedBox(height: 14),
-                      Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFDCFCE7),
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: const Color(0xFF86EFAC)),
-                        ),
-                        child: Text(
-                          _successMessage!,
-                          style: const TextStyle(
-                            color: Color(0xFF166534),
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
+                      if (_successMessage != null) ...[
+                        const SizedBox(height: 16),
+                        Container(
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFDCFCE7),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: const Color(0xFF86EFAC)),
+                          ),
+                          child: Text(
+                            _successMessage!,
+                            style: const TextStyle(
+                              color: Color(0xFF166534),
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                         ),
-                      ),
-                    ],
-                    const SizedBox(height: 18),
-                    if (_mode == 'login') _buildLoginForm(),
-                    if (_mode == 'forgot_request') _buildForgotRequestForm(),
-                    if (_mode == 'forgot_confirm') _buildForgotConfirmForm(),
-                    if (_mode == 'new_emp') _buildNewEmployeeForm(),
-                    if (_mode == 'admin_invite') _buildAdminInviteForm(),
-                    if (_mode == 'otp') _buildOtpForm(),
-                    const SizedBox(height: 16),
-                    const Divider(),
-                    const SizedBox(height: 10),
-                    OutlinedButton.icon(
-                      onPressed: _busy
-                          ? null
-                          : () => _svc.skipLoginToKnowledgeBase(),
-                      icon: const Icon(Icons.search_outlined, size: 19),
-                      label: const Padding(
-                        padding: EdgeInsets.symmetric(vertical: 11),
-                        child: Text(
+                      ],
+                      const SizedBox(height: 20),
+                      if (_mode == 'login') _buildLoginForm(),
+                      if (_mode == 'forgot_request') _buildForgotRequestForm(),
+                      if (_mode == 'forgot_confirm') _buildForgotConfirmForm(),
+                      if (_mode == 'new_emp') _buildNewEmployeeForm(),
+                      if (_mode == 'admin_invite') _buildAdminInviteForm(),
+                      if (_mode == 'otp') _buildOtpForm(),
+                      const SizedBox(height: 18),
+                      const Divider(),
+                      const SizedBox(height: 12),
+                      OutlinedButton.icon(
+                        onPressed: _busy
+                            ? null
+                            : () => _svc.skipLoginToKnowledgeBase(),
+                        icon: const Icon(Icons.search_outlined, size: 22),
+                        label: const Text(
                           'Skip Login — Search Knowledge Base',
+                          textAlign: TextAlign.center,
                           style: TextStyle(fontWeight: FontWeight.w700),
                         ),
                       ),
-                    ),
-                    const SizedBox(height: 8),
-                    const Text(
-                      'No login required to search SOPs & ask questions. If you skip login, you won\'t receive personal notifications or onboarding milestone updates.',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: Colors.black54,
-                        height: 1.4,
+                      const SizedBox(height: 10),
+                      const Text(
+                        'No login required to search SOPs & ask questions. If you skip login, you won\'t receive personal notifications or onboarding milestone updates.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: Colors.black54,
+                          height: 1.45,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -507,7 +512,7 @@ class _AuthScreenState extends State<AuthScreen> {
             border: OutlineInputBorder(),
           ),
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 14),
         TextField(
           controller: _loginPwCtrl,
           obscureText: _obscureLoginPw,
@@ -527,20 +532,27 @@ class _AuthScreenState extends State<AuthScreen> {
             ),
           ),
         ),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        const SizedBox(height: 6),
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
+          runSpacing: 4,
           children: [
             if (!kIsWeb)
-              Expanded(
-                child: InkWell(
-                  onTap: () => setState(
-                    () => _enableBiometricOnLogin = !_enableBiometricOnLogin,
-                  ),
+              InkWell(
+                borderRadius: BorderRadius.circular(8),
+                onTap: () => setState(
+                  () => _enableBiometricOnLogin = !_enableBiometricOnLogin,
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
                   child: Row(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
                       SizedBox(
-                        width: 28,
-                        height: 28,
+                        width: 36,
+                        height: 36,
                         child: Checkbox(
                           value: _enableBiometricOnLogin,
                           onChanged: (v) => setState(
@@ -548,12 +560,12 @@ class _AuthScreenState extends State<AuthScreen> {
                           ),
                         ),
                       ),
-                      const SizedBox(width: 4),
+                      const SizedBox(width: 6),
                       const Flexible(
                         child: Text(
                           'Enable Fingerprint / Face',
                           style: TextStyle(
-                            fontSize: 12.5,
+                            fontSize: 13.5,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
@@ -561,9 +573,7 @@ class _AuthScreenState extends State<AuthScreen> {
                     ],
                   ),
                 ),
-              )
-            else
-              const SizedBox.shrink(),
+              ),
             TextButton(
               onPressed: () {
                 setState(() {
@@ -580,16 +590,13 @@ class _AuthScreenState extends State<AuthScreen> {
             ),
           ],
         ),
-        const SizedBox(height: 4),
+        const SizedBox(height: 8),
         FilledButton(
           onPressed: _busy ? null : _submitLogin,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 12),
-            child: Text(_busy ? 'Verifying...' : 'Continue with Phone 2FA'),
-          ),
+          child: Text(_busy ? 'Verifying...' : 'Continue with Phone 2FA'),
         ),
         if (!kIsWeb) ...[
-          const SizedBox(height: 12),
+          const SizedBox(height: 14),
           Row(
             children: [
               const Expanded(child: Divider()),
@@ -598,7 +605,7 @@ class _AuthScreenState extends State<AuthScreen> {
                 child: Text(
                   'OR BIOMETRIC LOGIN',
                   style: TextStyle(
-                    fontSize: 11,
+                    fontSize: 12,
                     fontWeight: FontWeight.w700,
                     letterSpacing: 0.6,
                     color: Colors.grey.shade600,
@@ -608,34 +615,32 @@ class _AuthScreenState extends State<AuthScreen> {
               const Expanded(child: Divider()),
             ],
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           OutlinedButton.icon(
             style: OutlinedButton.styleFrom(
+              minimumSize: const Size(56, 56),
               foregroundColor: const Color(0xFF1363C6),
               backgroundColor: const Color(0xFFF0F7FF),
-              side: const BorderSide(color: Color(0xFF60A5FA), width: 1.4),
+              side: const BorderSide(color: Color(0xFF60A5FA), width: 1.5),
             ),
             onPressed: _busy ? null : _submitBiometricLogin,
-            icon: const Icon(Icons.fingerprint, size: 21),
-            label: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 12),
-              child: Text(
-                bioBtnLabel,
-                textAlign: TextAlign.center,
-                style: const TextStyle(fontWeight: FontWeight.w700),
-              ),
+            icon: const Icon(Icons.fingerprint, size: 25),
+            label: Text(
+              bioBtnLabel,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontWeight: FontWeight.w700),
             ),
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 8),
           Text(
             _svc.isBiometricEnrolledOnDevice
                 ? 'Tap above to authenticate with your phone\'s Fingerprint or Face Unlock.'
                 : 'First time? Enter your username & password above and tap here (or check Enable Fingerprint / Face) to link biometrics.',
             textAlign: TextAlign.center,
             style: const TextStyle(
-              fontSize: 11.5,
+              fontSize: 12.5,
               color: Colors.black54,
-              height: 1.35,
+              height: 1.4,
             ),
           ),
         ],
@@ -846,18 +851,19 @@ class _AuthScreenState extends State<AuthScreen> {
         if (_outboxCode != null && _outboxCode!.isNotEmpty) ...[
           const SizedBox(height: 12),
           Container(
-            padding: const EdgeInsets.all(10),
+            padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
               color: const Color(0xFFDBEAFE),
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.circular(10),
             ),
             child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  'Instant Outbox SMS Code: $_outboxCode',
-                  style: const TextStyle(
-                      fontWeight: FontWeight.w700, fontSize: 13),
+                Expanded(
+                  child: Text(
+                    'Instant Outbox SMS Code: $_outboxCode',
+                    style: const TextStyle(
+                        fontWeight: FontWeight.w700, fontSize: 13.5),
+                  ),
                 ),
                 TextButton(
                   onPressed: () => setState(() => _otpCtrl.text = _outboxCode!),
@@ -878,35 +884,40 @@ class _AuthScreenState extends State<AuthScreen> {
           ),
         ),
         if (!kIsWeb) ...[
-          const SizedBox(height: 4),
+          const SizedBox(height: 6),
           InkWell(
+            borderRadius: BorderRadius.circular(8),
             onTap: () => setState(
               () => _enableBiometricOnLogin = !_enableBiometricOnLogin,
             ),
-            child: Row(
-              children: [
-                SizedBox(
-                  width: 28,
-                  height: 28,
-                  child: Checkbox(
-                    value: _enableBiometricOnLogin,
-                    onChanged: (v) => setState(
-                      () => _enableBiometricOnLogin = v == true,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Row(
+                children: [
+                  SizedBox(
+                    width: 36,
+                    height: 36,
+                    child: Checkbox(
+                      value: _enableBiometricOnLogin,
+                      onChanged: (v) => setState(
+                        () => _enableBiometricOnLogin = v == true,
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 6),
-                const Expanded(
-                  child: Text(
-                    'Enable Fingerprint / Face Sign-In on this device',
-                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      'Enable Fingerprint / Face Sign-In on this device',
+                      style:
+                          TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ],
-        const SizedBox(height: 12),
+        const SizedBox(height: 14),
         Row(
           children: [
             OutlinedButton(
@@ -917,10 +928,7 @@ class _AuthScreenState extends State<AuthScreen> {
             Expanded(
               child: FilledButton(
                 onPressed: _busy ? null : _submitOtp,
-                child: const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 12),
-                  child: Text('Verify & Sign In'),
-                ),
+                child: const Text('Verify & Sign In'),
               ),
             ),
           ],
@@ -935,14 +943,14 @@ class _AuthScreenState extends State<AuthScreen> {
       children: [
         const Text(
           'Password Recovery',
-          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+          style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
         ),
-        const SizedBox(height: 4),
+        const SizedBox(height: 6),
         const Text(
           'Enter your account email address. We will send a 6-digit recovery code to your registered 2FA phone via SMS and to your email.',
-          style: TextStyle(fontSize: 13, color: Colors.black54),
+          style: TextStyle(fontSize: 13.5, color: Colors.black54),
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 16),
         TextField(
           controller: _forgotEmailCtrl,
           decoration: const InputDecoration(
@@ -950,7 +958,7 @@ class _AuthScreenState extends State<AuthScreen> {
             border: OutlineInputBorder(),
           ),
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 18),
         Row(
           children: [
             OutlinedButton(
@@ -964,10 +972,7 @@ class _AuthScreenState extends State<AuthScreen> {
             Expanded(
               child: FilledButton(
                 onPressed: _busy ? null : _requestPasswordRecovery,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  child: Text(_busy ? 'Sending...' : 'Send Recovery Code'),
-                ),
+                child: Text(_busy ? 'Sending...' : 'Send Recovery Code'),
               ),
             ),
           ],
@@ -982,28 +987,29 @@ class _AuthScreenState extends State<AuthScreen> {
       children: [
         const Text(
           'Reset Your Password',
-          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+          style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
         ),
-        const SizedBox(height: 4),
+        const SizedBox(height: 6),
         Text(
           'Enter the 6-digit recovery code sent to $_resetDestinationSummary.',
-          style: const TextStyle(fontSize: 13, color: Colors.black54),
+          style: const TextStyle(fontSize: 13.5, color: Colors.black54),
         ),
         if (_resetOutboxCode != null && _resetOutboxCode!.isNotEmpty) ...[
           const SizedBox(height: 12),
           Container(
-            padding: const EdgeInsets.all(10),
+            padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
               color: const Color(0xFFDBEAFE),
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.circular(10),
             ),
             child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  'Instant Outbox Code: $_resetOutboxCode',
-                  style: const TextStyle(
-                      fontWeight: FontWeight.w700, fontSize: 13),
+                Expanded(
+                  child: Text(
+                    'Instant Outbox Code: $_resetOutboxCode',
+                    style: const TextStyle(
+                        fontWeight: FontWeight.w700, fontSize: 13.5),
+                  ),
                 ),
                 TextButton(
                   onPressed: () =>
@@ -1024,7 +1030,7 @@ class _AuthScreenState extends State<AuthScreen> {
             border: OutlineInputBorder(),
           ),
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 12),
         TextField(
           controller: _forgotNewPwCtrl,
           obscureText: true,
@@ -1034,7 +1040,7 @@ class _AuthScreenState extends State<AuthScreen> {
             border: OutlineInputBorder(),
           ),
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 14),
         TextField(
           controller: _forgotConfirmPwCtrl,
           obscureText: true,
@@ -1043,7 +1049,7 @@ class _AuthScreenState extends State<AuthScreen> {
             border: OutlineInputBorder(),
           ),
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 18),
         Row(
           children: [
             OutlinedButton(
@@ -1057,10 +1063,7 @@ class _AuthScreenState extends State<AuthScreen> {
             Expanded(
               child: FilledButton(
                 onPressed: _busy ? null : _confirmPasswordRecovery,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  child: Text(_busy ? 'Updating...' : 'Reset & Sign In'),
-                ),
+                child: Text(_busy ? 'Updating...' : 'Reset & Sign In'),
               ),
             ),
           ],
@@ -1140,7 +1143,7 @@ class _OnboardingWizardScreenState extends State<OnboardingWizardScreen> {
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(20),
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 640),
+            constraints: const BoxConstraints(maxWidth: 700),
             child: Card(
               child: Padding(
                 padding: const EdgeInsets.all(24),
@@ -1150,28 +1153,34 @@ class _OnboardingWizardScreenState extends State<OnboardingWizardScreen> {
                     const Text(
                       'Complete Your 6 Onboarding Questions',
                       style:
-                          TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
+                          TextStyle(fontSize: 21, fontWeight: FontWeight.w800),
                     ),
-                    const SizedBox(height: 6),
+                    const SizedBox(height: 8),
                     const Text(
                       'This configures your dealership profile, provisions CRM/DMS/Dialer logins, pairs your Culture Mentor, and dispatches your Day 1 Welcome Packet.',
                       style: TextStyle(color: Colors.black54),
                     ),
-                    const SizedBox(height: 20),
+                    const SizedBox(height: 22),
                     DropdownButtonFormField<String>(
+                      isExpanded: true,
                       initialValue: _location,
                       decoration: const InputDecoration(
                         labelText: '1. What location are you at?',
                         border: OutlineInputBorder(),
                       ),
                       items: OnboardingService.prestonLocations
-                          .map((l) =>
-                              DropdownMenuItem(value: l, child: Text(l)))
+                          .map((l) => DropdownMenuItem(
+                                value: l,
+                                child: Text(
+                                  l,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ))
                           .toList(),
                       onChanged: (v) =>
                           setState(() => _location = v ?? _location),
                     ),
-                    const SizedBox(height: 14),
+                    const SizedBox(height: 16),
                     TextField(
                       controller: _startDateCtrl,
                       decoration: const InputDecoration(
@@ -1179,7 +1188,7 @@ class _OnboardingWizardScreenState extends State<OnboardingWizardScreen> {
                         border: OutlineInputBorder(),
                       ),
                     ),
-                    const SizedBox(height: 14),
+                    const SizedBox(height: 16),
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       title: const Text('3. Have you sold cars before?'),
@@ -1204,20 +1213,26 @@ class _OnboardingWizardScreenState extends State<OnboardingWizardScreen> {
                             setState(() => _soldAtPrestonBefore = v ?? false),
                       ),
                     ],
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 14),
                     DropdownButtonFormField<String>(
+                      isExpanded: true,
                       initialValue: _role,
                       decoration: const InputDecoration(
                         labelText: '5. What is your role?',
                         border: OutlineInputBorder(),
                       ),
                       items: OnboardingService.prestonRoles
-                          .map((r) =>
-                              DropdownMenuItem(value: r, child: Text(r)))
+                          .map((r) => DropdownMenuItem(
+                                value: r,
+                                child: Text(
+                                  r,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ))
                           .toList(),
                       onChanged: (v) => setState(() => _role = v ?? _role),
                     ),
-                    const SizedBox(height: 14),
+                    const SizedBox(height: 16),
                     TextField(
                       controller: _supervisorCtrl,
                       decoration: const InputDecoration(
@@ -1225,14 +1240,14 @@ class _OnboardingWizardScreenState extends State<OnboardingWizardScreen> {
                         border: OutlineInputBorder(),
                       ),
                     ),
-                    const SizedBox(height: 20),
+                    const SizedBox(height: 22),
                     FilledButton(
                       onPressed: _saving ? null : _submit,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        child: Text(_saving
+                      child: Text(
+                        _saving
                             ? 'Provisioning Access...'
-                            : 'Provision Logins, Assign Buddy & Launch App'),
+                            : 'Provision Logins, Assign Buddy & Launch App',
+                        textAlign: TextAlign.center,
                       ),
                     ),
                   ],

@@ -16,8 +16,8 @@ import {
   SALES_TRAINING_MODULES,
   CAREER_PATHS,
   parseAndAnswerQuestion
-} from './knowledge_base.mjs?v=1.0.27';
-import { ROLEPLAY_SCENARIOS, processRoleplayTurn } from './ai_roleplay.mjs?v=1.0.27';
+} from './knowledge_base.mjs?v=1.0.28';
+import { ROLEPLAY_SCENARIOS, processRoleplayTurn } from './ai_roleplay.mjs?v=1.0.28';
 import {
   mergeKbCloudPayloads,
   publishKbCloudDelta,
@@ -26,7 +26,7 @@ import {
   fetchAttachmentDataUrlFromCloudUrl,
   dataUrlToBytes,
   isCloudKbSyncDisabled
-} from './cloud_kb_sync.mjs?v=1.0.27';
+} from './cloud_kb_sync.mjs?v=1.0.28';
 import {
   isCloudDirectorySyncDisabled,
   isCloudSyncableUser,
@@ -38,7 +38,7 @@ import {
   publishDirectoryCloudDelta,
   pullDirectoryCloudState,
   subscribeDirectoryCloudSse
-} from './cloud_directory_sync.mjs?v=1.0.27';
+} from './cloud_directory_sync.mjs?v=1.0.28';
 
 const STORAGE_KEY = 'pag_gh_webapp_db_v1';
 const IDB_NAME = 'pag_kb_files_idb_v1';

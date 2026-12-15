@@ -972,6 +972,7 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
                   ],
                   const SizedBox(height: 12),
                   DropdownButtonFormField<String>(
+                    isExpanded: true,
                     initialValue: selectedRole,
                     decoration: const InputDecoration(
                       labelText: 'Account Access Role *',
@@ -980,15 +981,24 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
                     items: const [
                       DropdownMenuItem(
                         value: 'employee',
-                        child: Text('Employee'),
+                        child: Text(
+                          'Employee',
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
                       DropdownMenuItem(
                         value: 'manager',
-                        child: Text('Manager'),
+                        child: Text(
+                          'Manager',
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
                       DropdownMenuItem(
                         value: 'admin',
-                        child: Text('Administrator (Full Admin Back-End)'),
+                        child: Text(
+                          'Administrator (Full Admin Back-End)',
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
                     ],
                     onChanged: (val) {
@@ -1802,25 +1812,31 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
                         (art['uploadedDateLabel'] ?? '').toString();
                     final cat = (art['category'] ?? 'General').toString();
                     return ListTile(
-                      dense: true,
                       contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 4, vertical: 2),
+                          horizontal: 10, vertical: 6),
                       title: Text(
                         (art['title'] ?? '').toString(),
                         style: const TextStyle(
-                            fontWeight: FontWeight.w700, fontSize: 13.5),
+                            fontWeight: FontWeight.w700, fontSize: 15),
                       ),
-                      subtitle: Text(
-                        uploaded.isNotEmpty ? '$cat • Updated $uploaded' : cat,
-                        style: const TextStyle(fontSize: 12),
+                      subtitle: Padding(
+                        padding: const EdgeInsets.only(top: 3),
+                        child: Text(
+                          uploaded.isNotEmpty
+                              ? '$cat • Updated $uploaded'
+                              : cat,
+                          style: const TextStyle(fontSize: 13),
+                        ),
                       ),
                       trailing: OutlinedButton.icon(
                         style: OutlinedButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
+                          minimumSize: const Size(46, 46),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 10),
                           foregroundColor: Colors.red.shade700,
                         ),
                         onPressed: () => _confirmDeleteKbEntry(art),
-                        icon: const Icon(Icons.delete_outline, size: 16),
+                        icon: const Icon(Icons.delete_outline, size: 19),
                         label: const Text('Delete'),
                       ),
                     );
@@ -2334,55 +2350,65 @@ class _AdminPortalTabState extends State<AdminPortalTab> {
                           ),
                         ],
                       ),
-                      const SizedBox(height: 4),
+                      const SizedBox(height: 6),
                       Text(
                         '${uname.isNotEmpty ? 'Username: $uname • ' : ''}${u['email']}\nRole: ${u['jobRole'] ?? (isAdminRole ? 'Platform Administrator' : 'Sales Consultant')} ($roleDisplay) • Mentor: ${u['assignedMentorName']} • Searches: ${u['searchCount'] ?? 0} • Coaching: ${u['coachingSessionCount'] ?? 0}',
                         style: const TextStyle(
-                            fontSize: 13, color: Colors.black87),
+                            fontSize: 13.8,
+                            height: 1.45,
+                            color: Colors.black87),
                       ),
-                      const SizedBox(height: 8),
+                      const SizedBox(height: 12),
                       Wrap(
-                        spacing: 8,
-                        runSpacing: 6,
+                        spacing: 10,
+                        runSpacing: 8,
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           OutlinedButton.icon(
                             style: OutlinedButton.styleFrom(
-                              visualDensity: VisualDensity.compact,
+                              minimumSize: const Size(48, 48),
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 15, vertical: 11),
                             ),
                             onPressed: () =>
                                 _inspectUser(u['id'].toString()),
                             icon: const Icon(Icons.person_search_outlined,
-                                size: 17),
+                                size: 20),
                             label: const Text('Inspect'),
                           ),
                           OutlinedButton.icon(
                             style: OutlinedButton.styleFrom(
-                              visualDensity: VisualDensity.compact,
+                              minimumSize: const Size(48, 48),
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 15, vertical: 11),
                             ),
                             onPressed: () => _showEditCredentialsDialog(u),
                             icon:
-                                const Icon(Icons.lock_reset_outlined, size: 17),
+                                const Icon(Icons.lock_reset_outlined, size: 20),
                             label: const Text('Edit Login'),
                           ),
                           OutlinedButton.icon(
                             style: OutlinedButton.styleFrom(
-                              visualDensity: VisualDensity.compact,
+                              minimumSize: const Size(48, 48),
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 15, vertical: 11),
                             ),
                             onPressed: () => _resendWelcomeEmail(u),
                             icon: const Icon(
                                 Icons.forward_to_inbox_outlined,
-                                size: 17),
+                                size: 20),
                             label: const Text('Resend Welcome'),
                           ),
                           if (!isSelf)
                             OutlinedButton.icon(
                               style: OutlinedButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
+                                minimumSize: const Size(48, 48),
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 15, vertical: 11),
                                 foregroundColor: Colors.red.shade700,
                               ),
                               onPressed: () => _confirmDeleteUser(u),
-                              icon: const Icon(Icons.delete_outline, size: 17),
+                              icon: const Icon(Icons.delete_outline, size: 20),
                               label: const Text('Delete'),
                             ),
                         ],

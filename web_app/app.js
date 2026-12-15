@@ -8,7 +8,7 @@ import {
   resetStandaloneWorkspace,
   validatePasswordPolicy,
   startStandaloneCloudKbLiveStream
-} from './engine/standalone_api.mjs?v=1.0.27';
+} from './engine/standalone_api.mjs?v=1.0.28';
 
 const state = {
   token: localStorage.getItem('pag_onboarding_token') || '',
@@ -1722,22 +1722,22 @@ function renderAttachmentListHtml(attachments = [], articleId = '', { compact = 
   if (list.length === 0) return '';
   if (compact) {
     return `
-      <div style="margin-top:0.65rem; display:flex; flex-wrap:wrap; gap:0.45rem; align-items:center;">
-        <span style="font-size:0.76rem; font-weight:700; color:var(--brand-cobalt);">📎 Files (${list.length}):</span>
+      <div style="margin-top:0.8rem; display:flex; flex-wrap:wrap; gap:0.55rem; align-items:center;">
+        <span style="font-size:0.88rem; font-weight:700; color:var(--brand-cobalt);">📎 Files (${list.length}):</span>
         ${list.map((att) => `
-          <span style="display:inline-flex; align-items:center; background:hsl(214, 95%, 97%); border:1px solid hsl(214, 65%, 82%); border-radius:999px; overflow:hidden; max-width:100%;">
-            <button type="button" class="btn-preview-kb-att" data-att-id="${escapeHtml(att.id)}" title="Preview ${escapeHtml(att.fileName)}" style="border:none; background:transparent; cursor:pointer; font-size:0.76rem; font-weight:600; color:var(--text-primary); padding:0.22rem 0.55rem; display:inline-flex; align-items:center; gap:0.3rem; max-width:260px;">
+          <span style="display:inline-flex; align-items:stretch; background:hsl(214, 95%, 97%); border:1.5px solid hsl(214, 65%, 82%); border-radius:999px; overflow:hidden; max-width:100%;">
+            <button type="button" class="btn-preview-kb-att" data-att-id="${escapeHtml(att.id)}" title="Preview ${escapeHtml(att.fileName)}" style="border:none; background:transparent; cursor:pointer; min-height:44px; font-size:0.88rem; font-weight:600; color:var(--text-primary); padding:0.48rem 0.85rem; display:inline-flex; align-items:center; gap:0.4rem; max-width:320px;">
               <span>${getAttachmentIcon(att.fileName, att.mimeType)}</span>
               <span style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(att.fileName)}</span>
               <span style="color:var(--text-muted); font-weight:500; white-space:nowrap;">(${escapeHtml(att.sizeLabel || formatBytesLabel(att.sizeBytes))})</span>
             </button>
-            <button type="button" class="btn-download-kb-att" data-att-id="${escapeHtml(att.id)}" data-file-name="${escapeHtml(att.fileName)}" title="Download ${escapeHtml(att.fileName)}" style="border:none; border-left:1px solid hsl(214, 65%, 82%); background:hsl(214, 88%, 92%); color:var(--brand-cobalt); cursor:pointer; font-size:0.74rem; font-weight:700; padding:0.22rem 0.58rem; white-space:nowrap;">
+            <button type="button" class="btn-download-kb-att" data-att-id="${escapeHtml(att.id)}" data-file-name="${escapeHtml(att.fileName)}" title="Download ${escapeHtml(att.fileName)}" style="border:none; border-left:1.5px solid hsl(214, 65%, 82%); background:hsl(214, 88%, 92%); color:var(--brand-cobalt); cursor:pointer; min-height:44px; font-size:0.86rem; font-weight:700; padding:0.48rem 0.9rem; display:inline-flex; align-items:center; white-space:nowrap;">
               ⬇ Download
             </button>
           </span>
         `).join('')}
         ${articleId && list.length > 1 ? `
-          <button type="button" class="btn btn-secondary btn-sm btn-download-all-kb-att" data-art-id="${escapeHtml(articleId)}" style="font-size:0.74rem; padding:0.18rem 0.55rem;">
+          <button type="button" class="btn btn-secondary btn-sm btn-download-all-kb-att" data-art-id="${escapeHtml(articleId)}">
             ⬇ Download All (${list.length})
           </button>
         ` : ''}
@@ -1750,24 +1750,24 @@ function renderAttachmentListHtml(attachments = [], articleId = '', { compact = 
     Boolean(state.user && (state.user.roleType === 'admin' || (att.uploadedByUserId && att.uploadedByUserId === state.user.id)));
 
   return `
-    <div style="display:flex; flex-direction:column; gap:0.45rem; margin-top:0.55rem;">
+    <div style="display:flex; flex-direction:column; gap:0.6rem; margin-top:0.7rem;">
       ${articleId && list.length > 1 ? `
         <div style="display:flex; justify-content:flex-end;">
           <button type="button" class="btn btn-secondary btn-sm btn-download-all-kb-att" data-art-id="${escapeHtml(articleId)}">⬇ Download All Files (${list.length})</button>
         </div>
       ` : ''}
       ${list.map((att) => `
-        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem; padding:0.55rem 0.8rem; background:#ffffff; border:1px solid var(--border-subtle); border-radius:8px; font-size:0.83rem;">
-          <div style="display:flex; align-items:center; gap:0.5rem; min-width:0;">
-            <span style="font-size:1.1rem;">${getAttachmentIcon(att.fileName, att.mimeType)}</span>
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.7rem; padding:0.8rem 1rem; background:#ffffff; border:1px solid var(--border-subtle); border-radius:10px; font-size:0.94rem;">
+          <div style="display:flex; align-items:center; gap:0.65rem; min-width:0;">
+            <span style="font-size:1.3rem;">${getAttachmentIcon(att.fileName, att.mimeType)}</span>
             <div>
               <strong style="word-break:break-all;">${escapeHtml(att.fileName)}</strong>
-              <div style="font-size:0.76rem; color:var(--text-muted);">
+              <div style="font-size:0.86rem; color:var(--text-muted);">
                 ${escapeHtml(att.sizeLabel || formatBytesLabel(att.sizeBytes))} • ${att.isBuiltIn ? `Official Source (${escapeHtml(att.uploadedByName || 'Preston Drive KB')})` : `Added by ${escapeHtml(att.uploadedByName || 'Team Member')}`} • ${escapeHtml(att.uploadedDateLabel || '')}
               </div>
             </div>
           </div>
-          <div style="display:flex; gap:0.4rem; align-items:center;">
+          <div style="display:flex; flex-wrap:wrap; gap:0.5rem; align-items:center;">
             <button type="button" class="btn btn-secondary btn-sm btn-preview-kb-att" data-att-id="${escapeHtml(att.id)}">Preview</button>
             <button type="button" class="btn btn-primary btn-sm btn-download-kb-att" data-att-id="${escapeHtml(att.id)}" data-file-name="${escapeHtml(att.fileName)}">⬇ Download</button>
             ${articleId && canDeleteFn(att) ? `

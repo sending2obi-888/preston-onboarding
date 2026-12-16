@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "kbRevision": 12,
-  "updatedAt": "2026-12-15T05:21:51.345Z",
+  "kbRevision": 13,
+  "updatedAt": "2026-12-16T01:33:04.146Z",
   "customKbArticles": [
     {
       "id": "kb-custom-1797135799896",
@@ -43,9 +43,8 @@
           "uploadedByName": "Obi Onyeador",
           "createdAt": "2026-12-12T23:23:19.896329",
           "uploadedDateLabel": "Dec 12, 2026",
-          "cloudUrl": "https://sending2obi-888.github.io/preston-onboarding/kb_files/cloud/kb-att-1797135799896-0-3509_Dealer_License_Plate_Operational_Policy.pdf",
+          "cloudUrl": "https://ntfy.sh/file/cbcdru0xl5iR.json",
           "staticPath": "kb_files/cloud/kb-att-1797135799896-0-3509_Dealer_License_Plate_Operational_Policy.pdf",
-          "reconstructedFallback": true,
           "fallbackSizeBytes": 82481
         }
       ],
@@ -401,17 +400,16 @@
       "articleId": "kb-custom-1797135799896",
       "fileName": "Dealer License Plate Operational Policy.pdf",
       "mimeType": "application/pdf",
-      "sizeBytes": 82481,
-      "sizeLabel": "80.5 KB",
+      "sizeBytes": 4431478,
+      "sizeLabel": "4.23 MB",
       "textExcerpt": "",
       "uploadedByUserId": "u-admin-8886",
       "uploadedByName": "Obi Onyeador",
       "createdAt": "2026-12-12T23:23:19.896329",
       "uploadedDateLabel": "Dec 12, 2026",
-      "cloudUrl": "https://sending2obi-888.github.io/preston-onboarding/kb_files/cloud/kb-att-1797135799896-0-3509_Dealer_License_Plate_Operational_Policy.pdf",
+      "cloudUrl": "https://ntfy.sh/file/cbcdru0xl5iR.json",
       "externalUrl": "",
-      "staticPath": "kb_files/cloud/kb-att-1797135799896-0-3509_Dealer_License_Plate_Operational_Policy.pdf",
-      "reconstructedFallback": true,
+      "staticPath": "",
       "fallbackSizeBytes": 82481
     },
     {

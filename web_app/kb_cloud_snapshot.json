@@ -1,8 +1,53 @@
 {
   "version": 1,
-  "kbRevision": 13,
-  "updatedAt": "2026-12-16T01:33:04.146Z",
+  "kbRevision": 14,
+  "updatedAt": "2026-12-18T23:53:39.083Z",
   "customKbArticles": [
+    {
+      "id": "kb-custom-1797625562869",
+      "title": "Checking New Car Incentive",
+      "category": "Sales Consultants • Sales Process",
+      "categories": [
+        "Sales Consultants",
+        "Sales Process"
+      ],
+      "section": "sales",
+      "source": "PAG Admin Official Update (Obi Onyeador)",
+      "tags": [
+        "new car",
+        "incentive",
+        "smart vincent"
+      ],
+      "directAnswer": "To see incentives for a new vehicle, consult Smart Vincent in Vehicle Locator",
+      "content": "To see incentives for a new vehicle, consult Smart Vincent in Vehicle Locator",
+      "status": "approved",
+      "submittedByUserId": "u-obi-8886",
+      "submittedByName": "Obi Onyeador",
+      "submittedByEmail": "sending2obi@gmail.com",
+      "submittedByRole": "Chief AI Officer & Platform Admin",
+      "submittedByLocation": "Preston Hyundai of Millsboro",
+      "createdAt": "2026-12-18T15:26:02.869496",
+      "uploadedAt": "2026-12-18T15:26:02.869496",
+      "updatedAt": "2026-12-18T15:26:02.869496",
+      "uploadedDateLabel": "Dec 18, 2026",
+      "attachments": [
+        {
+          "id": "kb-att-1797625562870-0-1870",
+          "articleId": "kb-custom-1797625562869",
+          "fileName": "SOP - Checking New Car Incentives (Smart Vincent)",
+          "mimeType": "application/pdf",
+          "sizeBytes": 133615,
+          "sizeLabel": "130.5 KB",
+          "textExcerpt": "",
+          "uploadedByUserId": "u-obi-8886",
+          "uploadedByName": "Obi Onyeador",
+          "createdAt": "2026-12-18T15:26:02.870706",
+          "uploadedDateLabel": "Dec 18, 2026",
+          "cloudUrl": "https://ntfy.sh/file/Q0UhDsPtsBbR.pdf"
+        }
+      ],
+      "attachmentCount": 1
+    },
     {
       "id": "kb-custom-1797135799896",
       "title": "Dealer License Plate Policy",
@@ -427,6 +472,22 @@
       "cloudUrl": "https://sending2obi-888.github.io/preston-onboarding/kb_files/cloud/kb-att-1797283384255-0-9974_New_Lead_Response_Playbook.pdf",
       "externalUrl": "",
       "staticPath": "kb_files/cloud/kb-att-1797283384255-0-9974_New_Lead_Response_Playbook.pdf"
+    },
+    {
+      "id": "kb-att-1797625562870-0-1870",
+      "articleId": "kb-custom-1797625562869",
+      "fileName": "SOP - Checking New Car Incentives (Smart Vincent)",
+      "mimeType": "application/pdf",
+      "sizeBytes": 133615,
+      "sizeLabel": "130.5 KB",
+      "textExcerpt": "",
+      "uploadedByUserId": "u-obi-8886",
+      "uploadedByName": "Obi Onyeador",
+      "createdAt": "2026-12-18T15:26:02.870706",
+      "uploadedDateLabel": "Dec 18, 2026",
+      "cloudUrl": "https://ntfy.sh/file/Q0UhDsPtsBbR.pdf",
+      "externalUrl": "",
+      "staticPath": ""
     }
   ],
   "deletedKbArticleIds": {
